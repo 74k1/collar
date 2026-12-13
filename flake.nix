@@ -1,0 +1,164 @@
+{
+  description = "scsh — minimal single-shell Scheme TUI agent harness (Freehand PoC)";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  };
+
+  outputs = { self, nixpkgs }:
+    let
+      forAllSystems = nixpkgs.lib.genAttrs [
+        "x86_64-linux"
+        "aarch64-linux"
+        "x86_64-darwin"
+        "aarch64-darwin"
+      ];
+    in
+    {
+      packages = forAllSystems (system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+        in
+        rec {
+          scsh-core = pkgs.callPackage ./nix/scsh.nix { source = self; };
+          scsh = self.lib.mkScsh { inherit pkgs; };
+          default = scsh;
+        });
+
+      lib.mkScsh = { pkgs, ... }@args:
+        pkgs.callPackage ./nix/mk-scsh.nix ({
+          scshCore = self.packages.${pkgs.stdenv.hostPlatform.system}.scsh-core;
+        } // removeAttrs args [ "pkgs" ]);
+
+      templates.default = {
+        path = ./templates/scsh;
+        description = "A config flake that builds your own configured scsh";
+      };
+
+      devShells = forAllSystems (system:
+        let pkgs = nixpkgs.legacyPackages.${system}; in {
+          default = pkgs.mkShell {
+            packages = with pkgs; [
+              chicken
+              gcc
+              gnumake
+              curl
+              bash
+              nushell
+              jq
+              util-linux
+            ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ wl-clipboard ];
+          };
+        });
+
+      checks = forAllSystems (system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          core = self.packages.${system}.scsh-core;
+        in
+        {
+          scsh-package-configured = self.lib.mkScsh {
+            inherit pkgs;
+            name = "fh";
+            shell = "nu";
+            extraShellPackages = [ pkgs.nushell ];
+            settings = {
+              spinner = "pendulum";
+              spinnerLabel = "random";
+              nsfw = false;
+              copyOnSelect = true;
+              showHardwareCursor = false;
+              defaultTimeoutS = 120;
+            };
+            secretEnv.ANTHROPIC_API_KEY = "/run/agenix/anthropic";
+            providers.local = {
+              baseUrl = "http://127.0.0.1:8080/v1";
+              api = "openai-chat";
+              apiKeyFile = "/run/agenix/local";
+              models = [ "local-model" ];
+            };
+          };
+
+          scsh-runtime-path-guards =
+            let
+              secretStore = builtins.tryEval (self.lib.mkScsh {
+                inherit pkgs;
+                secretEnv.LEAK = "${self}/Makefile";
+              });
+              providerStore = builtins.tryEval (self.lib.mkScsh {
+                inherit pkgs;
+                providers.bad = {
+                  baseUrl = "http://localhost";
+                  api = "openai-chat";
+                  apiKeyFile = "${self}/Makefile";
+                };
+              });
+              inlineKey = builtins.tryEval (self.lib.mkScsh {
+                inherit pkgs;
+                providers.bad = {
+                  baseUrl = "http://localhost";
+                  api = "openai-chat";
+                  apiKey = "sk-inline-secret";
+                };
+              });
+            in
+            if secretStore.success then
+              throw "scsh: mkScsh accepted a store path for secretEnv"
+            else if providerStore.success then
+              throw "scsh: mkScsh accepted a store path for providers.*.apiKeyFile"
+            else if inlineKey.success then
+              throw "scsh: mkScsh accepted an inline providers.*.apiKey"
+            else
+              pkgs.runCommand "scsh-runtime-path-guards" { } "mkdir -p $out";
+
+          scsh-unit-tests = pkgs.runCommand "scsh-unit-tests"
+            {
+              nativeBuildInputs = [
+                pkgs.chicken pkgs.gcc pkgs.gnumake pkgs.bash pkgs.curl pkgs.coreutils
+              ];
+            } ''
+            export HOME="$TMPDIR"
+            cp -r ${self} src
+            chmod -R u+w src
+            cd src
+            make test \
+              CSC="${pkgs.chicken}/bin/csc" \
+              SCSH_DEFAULT_CURL="${pkgs.curl}/bin/curl" \
+              SCSH_DEFAULT_BASH="${pkgs.bash}/bin/bash"
+            mkdir -p "$out"
+          '';
+
+          scsh-tui-smoke = pkgs.runCommand "scsh-tui-smoke"
+            {
+              nativeBuildInputs = [
+                pkgs.bash pkgs.coreutils pkgs.util-linux pkgs.chicken pkgs.gcc
+                core self.packages.${system}.scsh
+              ];
+            } ''
+            export HOME="$TMPDIR"
+            cp -r ${self} src
+            chmod -R u+w src
+            cd src
+            bash ./tests/tui-smoke.sh "${core}/bin/scsh"
+            bash ./tests/tui-smoke.sh "${self.packages.${system}.scsh}/bin/scsh"
+            mkdir -p "$out"
+          '';
+
+          scsh-startup-bench = pkgs.runCommand "scsh-startup-bench"
+            {
+              nativeBuildInputs = [
+                pkgs.bash pkgs.coreutils pkgs.gcc
+                core self.packages.${system}.scsh
+              ];
+            } ''
+            export HOME="$TMPDIR"
+            cp -r ${self} src
+            chmod -R u+w src
+            cd src
+            bash ./tests/startup-bench.sh "${core}/bin/scsh"
+            bash ./tests/startup-bench.sh "${self.packages.${system}.scsh}/bin/scsh"
+            mkdir -p "$out"
+          '';
+        });
+    };
+}

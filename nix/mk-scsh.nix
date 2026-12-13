@@ -1,0 +1,140 @@
+# Configurable scsh wrapper with zero-shell-overhead C execv shim.
+#
+# Secrets never enter the Nix store: `secretEnv` and `providers.<p>.apiKeyFile`
+# must be runtime paths (e.g. /run/agenix/...) and are validated at eval time.
+# Secret files are read lazily inside scsh only when making an API request, so
+# frame-0 startup latency stays unaffected even with multiple secret files.
+{
+  lib,
+  stdenv,
+  writeText,
+  scshCore,
+  name ? "scsh",
+  shell ? "bash",
+  settings ? {
+    spinner = "random";
+    spinnerLabel = "random";
+    nsfw = true;
+    copyOnSelect = true;
+    showHardwareCursor = false;
+    defaultTimeoutS = 120;
+  },
+  defaultProvider ? null,
+  defaultModel ? null,
+  providers ? null,
+  secretEnv ? { },
+  extraShellPackages ? [ ],
+}:
+
+assert lib.assertMsg (builtins.match "[a-zA-Z][a-zA-Z0-9_-]*" name != null)
+  "scsh: name must be a command name (letters, digits, _ or -), got \"${name}\"";
+assert lib.assertMsg (builtins.isString shell && shell != "")
+  "scsh: shell must be a non-empty string";
+
+let
+  runtimePath = what: path:
+    lib.throwIf (lib.isPath path || lib.hasPrefix builtins.storeDir (toString path))
+      "scsh: ${what} must be a runtime path (e.g. config.age.secrets.<name>.path); a store path would leak the secret"
+      (toString path);
+
+  escapeStr = s:
+    "\"" + (lib.replaceStrings [ "\\" "\"" "\n" "\r" "\t" ] [ "\\\\" "\\\"" "\\n" "\\r" "\\t" ] s) + "\"";
+
+  toSexp = v:
+    if v == null then "#f"
+    else if builtins.isBool v then (if v then "#t" else "#f")
+    else if builtins.isInt v || builtins.isFloat v then toString v
+    else if builtins.isString v then escapeStr v
+    else if builtins.isList v then "(" + lib.concatMapStringsSep " " toSexp v + ")"
+    else if builtins.isAttrs v then
+      "(" + lib.concatStringsSep " " (lib.mapAttrsToList (k: val: "(${escapeStr k} . ${toSexp val})") v) + ")"
+    else throw "scsh: unsupported config value type";
+
+  checkedSecretEnv = lib.mapAttrs
+    (var: path: runtimePath "secretEnv.${var}" path)
+    secretEnv;
+
+  checkedProviders =
+    if providers == null then null
+    else
+      lib.mapAttrs
+        (pname: pcfg:
+          if pcfg ? apiKey then
+            throw "scsh: providers.${pname}.apiKey must not contain an inline secret; use apiKeyFile with a runtime path"
+          else
+            (removeAttrs pcfg [ "apiKeyFile" ])
+            // lib.optionalAttrs (pcfg ? apiKeyFile && pcfg.apiKeyFile != null) {
+              apiKeyFile = runtimePath "providers.${pname}.apiKeyFile" pcfg.apiKeyFile;
+            })
+        providers;
+
+  configSexp = writeText "${name}-config.sexp" ''
+    (scsh-config-v1
+      (name . ${escapeStr name})
+      (shell . ${escapeStr shell})
+      (default-provider . ${toSexp defaultProvider})
+      (default-model . ${toSexp defaultModel})
+      (settings . ${toSexp settings})
+      (providers . ${toSexp checkedProviders})
+      (secret-env . ${toSexp checkedSecretEnv}))
+  '';
+
+  extraPath = lib.makeBinPath extraShellPackages;
+
+  shimSource = writeText "${name}-shim.c" ''
+    #include <stdio.h>
+    #include <stdlib.h>
+    #include <string.h>
+    #include <unistd.h>
+
+    int main(int argc, char **argv) {
+        (void)argc;
+        setenv("SCSH_DECLARED_CONFIG", SCSH_CONFIG_PATH, 0);
+        setenv("SCSH_BIN_NAME", SCSH_NAME, 0);
+        if (SCSH_EXTRA_PATH[0] != '\0') {
+            const char *old = getenv("PATH");
+            size_t len = strlen(SCSH_EXTRA_PATH) + (old ? strlen(old) + 2 : 1);
+            char *buf = malloc(len);
+            if (buf != NULL) {
+                if (old != NULL && old[0] != '\0')
+                    snprintf(buf, len, "%s:%s", SCSH_EXTRA_PATH, old);
+                else
+                    snprintf(buf, len, "%s", SCSH_EXTRA_PATH);
+                setenv("PATH", buf, 1);
+            }
+        }
+        execv(SCSH_CORE_BIN, argv);
+        perror("scsh: execv");
+        return 127;
+    }
+  '';
+in
+assert builtins.deepSeq checkedSecretEnv true;
+assert builtins.deepSeq checkedProviders true;
+stdenv.mkDerivation {
+  pname = name;
+  version = scshCore.version;
+  dontUnpack = true;
+
+  buildPhase = ''
+    runHook preBuild
+    $CC -O2 -Wall -Wextra -Werror \
+      -DSCSH_CONFIG_PATH='"${configSexp}"' \
+      -DSCSH_NAME='"${name}"' \
+      -DSCSH_CORE_BIN='"${scshCore}/bin/scsh-core"' \
+      -DSCSH_EXTRA_PATH='"${extraPath}"' \
+      ${shimSource} -o "${name}"
+    runHook postBuild
+  '';
+
+  installPhase = ''
+    runHook preInstall
+    mkdir -p "$out/bin"
+    install -m 0755 "${name}" "$out/bin/${name}"
+    runHook postInstall
+  '';
+
+  meta = scshCore.meta // {
+    mainProgram = name;
+  };
+}

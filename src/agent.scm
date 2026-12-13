@@ -1,0 +1,567 @@
+;;;; agent.scm — Freehand core: singular shell tool, mutable native transcript.json,
+;;;; resource meter + RLM meter.json rollup, and observe-reason-act state machine.
+
+(import (chicken base)
+        (chicken file)
+        (chicken format)
+        (chicken pathname)
+        (chicken process-context)
+        (chicken string)
+        (srfi 4))
+
+;;; ---------------------------------------------------------------------------
+;;; Singular shell tool execution
+;;; ---------------------------------------------------------------------------
+
+(define *shell-max-result-bytes* 51200)    ;; 50 KiB retained inline in tool result
+(define *shell-max-mem-bytes*    2097152)  ;; 2 MiB hard memory cap while streaming
+
+(define (shell-command-argv shell-name command)
+  (cond
+    ((string=? shell-name "bash")
+     (list (or (get-environment-variable "SCSH_BASH_BIN") (sys-default-bash))
+           "-lc" command))
+    ((string=? shell-name "nu")
+     (list "nu" "--no-config-file" "-c" command))
+    ((string=? shell-name "zsh")
+     (list "zsh" "-lc" command))
+    (else
+     (list shell-name "-c" command))))
+
+(define-record-type shell-job
+  (make-shell-job call-id command timeout-s pid fd start-ms deadline-ms
+                  chunks total-bytes truncated-mem? exit-code timed-out?
+                  killed-sigterm? done?)
+  shell-job?
+  (call-id        sj-call-id)
+  (command        sj-command)
+  (timeout-s      sj-timeout-s)
+  (pid            sj-pid)
+  (fd             sj-fd             sj-fd-set!)
+  (start-ms       sj-start-ms)
+  (deadline-ms    sj-deadline-ms)
+  (chunks         sj-chunks         sj-chunks-set!)
+  (total-bytes    sj-total-bytes    sj-total-bytes-set!)
+  (truncated-mem? sj-truncated-mem? sj-truncated-mem?-set!)
+  (exit-code      sj-exit-code      sj-exit-code-set!)
+  (timed-out?     sj-timed-out?     sj-timed-out?-set!)
+  (killed-sigterm? sj-killed-sigterm? sj-killed-sigterm?-set!)
+  (done?          sj-done?          sj-done?-set!))
+
+(define (shell-job-start! call-id shell-name command timeout-s env-alist)
+  (let* ((clamped-s (max 1 (min 86400 (if (and (integer? timeout-s) (> timeout-s 0)) timeout-s 120))))
+         (now (now-ms))
+         (argv (shell-command-argv shell-name command))
+         (proc (proc-spawn argv env-alist #t #f)))
+    (if (not proc)
+        (make-shell-job call-id command clamped-s -1 -1 now now
+                        (list (string-append "scsh: failed to exec " shell-name))
+                        0 #f 127 #f #f #t)
+        (make-shell-job call-id command clamped-s
+                        (vector-ref proc 0) (vector-ref proc 1)
+                        now (+ now (* clamped-s 1000))
+                        '() 0 #f #f #f #f #f))))
+
+(define (shell-job-output-string sj)
+  (apply string-append (reverse (sj-chunks sj))))
+
+;; Pump non-blocking stdout/stderr and enforce deadline. Returns #t when finished.
+(define (shell-job-pump! sj)
+  (if (sj-done? sj)
+      #t
+      (begin
+        ;; Check timeout deadline
+        (when (and (>= (now-ms) (sj-deadline-ms sj)) (not (sj-timed-out? sj)))
+          (sj-timed-out?-set! sj #t)
+          (when (> (sj-pid sj) 0)
+            (proc-kill-group! (sj-pid sj) SIGTERM)
+            (sj-killed-sigterm?-set! sj #t)))
+        (when (and (sj-timed-out? sj)
+                   (>= (now-ms) (+ (sj-deadline-ms sj) 1500))
+                   (> (sj-pid sj) 0))
+          (proc-kill-group! (sj-pid sj) SIGKILL))
+        ;; Drain pipe
+        (when (>= (sj-fd sj) 0)
+          (let loop ()
+            (let ((chunk (fd-read-nb (sj-fd sj) 16384)))
+              (cond
+                ((not chunk)
+                 (fd-close! (sj-fd sj))
+                 (sj-fd-set! sj -1))
+                ((string=? chunk "") #f)
+                (else
+                 (let ((new-total (+ (sj-total-bytes sj) (string-length chunk))))
+                   (sj-total-bytes-set! sj new-total)
+                   (if (<= new-total *shell-max-mem-bytes*)
+                       (sj-chunks-set! sj (cons chunk (sj-chunks sj)))
+                       (begin
+                         ;; Keep only tail chunks bounded in memory
+                         (sj-truncated-mem?-set! sj #t)
+                         (sj-chunks-set! sj (cons chunk (take (sj-chunks sj) (min 8 (length (sj-chunks sj)))))))))
+                 (loop))))))
+        ;; Reap child if exited
+        (let ((code (if (> (sj-pid sj) 0) (proc-wait-nb (sj-pid sj)) 127)))
+          (when (and code (< (sj-fd sj) 0))
+            (sj-exit-code-set! sj code)
+            (sj-done?-set! sj #t))
+          (when (and code (>= (sj-fd sj) 0) (sj-timed-out? sj))
+            (fd-close! (sj-fd sj))
+            (sj-fd-set! sj -1)
+            (sj-exit-code-set! sj code)
+            (sj-done?-set! sj #t))
+          (sj-done? sj)))))
+
+(define (shell-job-abort! sj)
+  (when (and sj (not (sj-done? sj)))
+    (when (> (sj-pid sj) 0)
+      (proc-kill-group! (sj-pid sj) SIGTERM)
+      (proc-kill-group! (sj-pid sj) SIGKILL)
+      (proc-wait-nb (sj-pid sj)))
+    (when (>= (sj-fd sj) 0)
+      (fd-close! (sj-fd sj))
+      (sj-fd-set! sj -1))
+    (sj-exit-code-set! sj 130)
+    (sj-done?-set! sj #t)))
+
+;; Format completed shell output for the model, tail-truncating cleanly if >50KB
+;; and persisting full output to $SCSH_SESSION/logs/ when truncated.
+(define (shell-job-format-result sj session-dir cmd-seq)
+  (let* ((raw (shell-job-output-string sj))
+         (len (string-length raw))
+         (code (or (sj-exit-code sj) 0))
+         (body
+          (if (<= len *shell-max-result-bytes*)
+              raw
+              (let* ((logs-dir (make-pathname session-dir "logs"))
+                     (log-path (make-pathname logs-dir (string-append "cmd-" (number->string cmd-seq) ".log")))
+                     (tail (substring raw (- len *shell-max-result-bytes*))))
+                (mkdir-p-mode! logs-dir #o700)
+                (write-file-atomic! log-path raw #o600)
+                (string-append "[output truncated to last 50KB of "
+                               (number->string (sj-total-bytes sj))
+                               " bytes; full log: " log-path "]\n" tail))))
+         (status-line
+          (if (sj-timed-out? sj)
+              (string-append "\n[timed out after " (number->string (sj-timeout-s sj)) "s; exit " (number->string code) "]")
+              (string-append "\n[exit " (number->string code) "]"))))
+    (string-append body status-line)))
+
+;;; ---------------------------------------------------------------------------
+;;; Mutable native transcript.json + resource meter (Freehand Appendix B)
+;;; ---------------------------------------------------------------------------
+
+(define-record-type session-state
+  (make-session-state dir transcript-path meter-path proto model provider base-url api-key
+                      shell-name start-ms turn-count items-vec last-hash last-mtime
+                      prev-items-vec
+                      context-tokens total-in total-cached total-out total-cost
+                      rlm-seen-in rlm-seen-out rlm-seen-cost
+                      cmd-seq interactive?)
+  session-state?
+  (dir             ss-dir)
+  (transcript-path ss-transcript-path)
+  (meter-path      ss-meter-path)
+  (proto           ss-proto           ss-proto-set!)
+  (model           ss-model           ss-model-set!)
+  (provider        ss-provider        ss-provider-set!)
+  (base-url        ss-base-url        ss-base-url-set!)
+  (api-key         ss-api-key         ss-api-key-set!)
+  (shell-name      ss-shell-name      ss-shell-name-set!)
+  (start-ms        ss-start-ms)
+  (turn-count      ss-turn-count      ss-turn-count-set!)
+  (items-vec       ss-items-vec       ss-items-vec-set!)
+  (last-hash       ss-last-hash       ss-last-hash-set!)
+  (last-mtime      ss-last-mtime      ss-last-mtime-set!)
+  (prev-items-vec  ss-prev-items-vec  ss-prev-items-vec-set!)
+  (context-tokens  ss-context-tokens  ss-context-tokens-set!)
+  (total-in        ss-total-in        ss-total-in-set!)
+  (total-cached    ss-total-cached    ss-total-cached-set!)
+  (total-out       ss-total-out       ss-total-out-set!)
+  (total-cost      ss-total-cost      ss-total-cost-set!)
+  (rlm-seen-in     ss-rlm-seen-in     ss-rlm-seen-in-set!)
+  (rlm-seen-out    ss-rlm-seen-out    ss-rlm-seen-out-set!)
+  (rlm-seen-cost   ss-rlm-seen-cost   ss-rlm-seen-cost-set!)
+  (cmd-seq         ss-cmd-seq         ss-cmd-seq-set!)
+  (interactive?    ss-interactive?))
+
+;; Estimate USD cost from model family (list prices per 1M tokens).
+(define (estimate-cost-usd model in-tok cached-tok out-tok)
+  (let* ((m (string-downcase model))
+         (uncached (max 0 (- in-tok cached-tok)))
+         (rates
+          (cond
+            ((str-contains? m "opus")   '(15.0  1.5   75.0))
+            ((str-contains? m "haiku")  '(0.8   0.08  4.0))
+            ((str-contains? m "sonnet") '(3.0   0.3   15.0))
+            ((str-contains? m "gpt-5")  '(1.25  0.125 10.0))
+            ((str-contains? m "gpt-6")  '(2.5   0.25  15.0))
+            ((str-contains? m "gemini") '(1.25  0.31  10.0))
+            (else                       '(3.0   0.3   15.0)))))
+    (+ (* (/ uncached 1000000.0) (car rates))
+       (* (/ cached-tok 1000000.0) (cadr rates))
+       (* (/ out-tok 1000000.0) (caddr rates)))))
+
+(define (estimate-context-window model)
+  (let ((m (string-downcase model)))
+    (cond
+      ((str-contains? m "gemini") 1000000)
+      ((str-contains? m "gpt-5")  400000)
+      ((str-contains? m "gpt-6")  400000)
+      (else 200000))))
+
+;; Create session lazily (called only when user actually submits first prompt).
+(define (session-create! cfg interactive?)
+  (receive (proto base-url model api-key provider) (cfg-resolve-endpoint cfg)
+    (let* ((sdir (or (cfg-session-dir cfg)
+                     (make-pathname
+                      (list (scsh-state-dir) "sessions")
+                      (string-append "s-" (number->string (now-epoch)) "-" (number->string (sys-getpid))))))
+           (tpath (make-pathname sdir "transcript.json"))
+           (mpath (make-pathname sdir "meter.json")))
+      (mkdir-p-mode! sdir #o700)
+      (make-session-state sdir tpath mpath proto model provider base-url api-key
+                          (cfg-shell cfg) (now-ms) 0 (vector) #f #f (vector)
+                          0 0 0 0 0.0
+                          0 0 0.0
+                          0 interactive?))))
+
+;; Validate native transcript items array for the active provider.
+(define (transcript-items-valid? proto items)
+  (and (vector? items)
+       (let ((n (vector-length items)))
+         (let loop ((i 0))
+           (or (= i n)
+               (let ((it (vector-ref items i)))
+                 (and (json-object? it)
+                      (case proto
+                        ((anthropic)
+                         (let ((role (json-alist-ref it "role" #f)))
+                           (and (string? role)
+                                (or (string=? role "user") (string=? role "assistant"))
+                                (assoc "content" it))))
+                        ((openai-responses)
+                         (or (string? (json-alist-ref it "type" #f))
+                             (string? (json-alist-ref it "role" #f))))
+                        (else
+                         (string? (json-alist-ref it "role" #f))))
+                      (loop (+ i 1)))))))))
+
+;; Write transcript.json atomically and record its hash + mtime.
+(define (session-write-transcript! ss)
+  (let* ((doc `(("items" . ,(ss-items-vec ss))))
+         (json-str (string-append (json->pretty-string doc) "\n")))
+    (write-file-atomic! (ss-transcript-path ss) json-str #o600)
+    (ss-last-hash-set! ss (fnv1a-hash json-str))
+    (ss-last-mtime-set! ss (file-mtime-ms (ss-transcript-path ss)))))
+
+;; Check if the model edited transcript.json during its bash call.
+;; Accepts either `{"items": [...]}` or a bare JSON array `[...]`.
+;; Returns #f (unchanged), 'adopted (valid edit adopted), or error-string (reverted).
+(define (session-check-transcript-edit! ss)
+  (let* ((path (ss-transcript-path ss))
+         (mtime (file-mtime-ms path)))
+    (if (not mtime)
+        #f
+        (let ((raw (read-file-string path)))
+          (if (or (not raw) (equal? (fnv1a-hash raw) (ss-last-hash ss)))
+              #f
+              (let ((parsed (json-parse-safe raw)))
+                (let ((candidate
+                       (cond
+                         ((vector? parsed) parsed)
+                         ((and (json-object? parsed) (vector? (json-alist-ref parsed "items" #f)))
+                          (json-alist-ref parsed "items" #f))
+                         (else #f))))
+                  (if (and candidate (transcript-items-valid? (ss-proto ss) candidate))
+                      (begin
+                        (ss-prev-items-vec-set! ss (ss-items-vec ss))
+                        (ss-items-vec-set! ss candidate)
+                        (ss-last-hash-set! ss (fnv1a-hash raw))
+                        (ss-last-mtime-set! ss mtime)
+                        'adopted)
+                      (begin
+                        ;; Malformed edit: revert file immediately and report error
+                        (session-write-transcript! ss)
+                        "transcript.json edit rejected (malformed JSON or invalid native message schema); reverted to previous valid transcript.")))))))))
+
+;; Fold external RLM token/cost usage from $SCSH_SESSION/meter.json into session totals.
+(define (session-sync-rlm-meter! ss)
+  (let ((raw (read-file-string (ss-meter-path ss))))
+    (when raw
+      (let ((obj (json-parse-safe raw)))
+        (when (and obj (json-object? obj))
+          (let* ((ri (json-alist-ref obj "in" 0))
+                 (ro (json-alist-ref obj "out" 0))
+                 (rc (json-alist-ref obj "cost" 0.0))
+                 (di (max 0 (- (if (number? ri) ri 0) (ss-rlm-seen-in ss))))
+                 (do (max 0 (- (if (number? ro) ro 0) (ss-rlm-seen-out ss))))
+                 (dc (max 0.0 (- (if (number? rc) rc 0.0) (ss-rlm-seen-cost ss)))))
+            (when (or (> di 0) (> do 0) (> dc 0.0))
+              (ss-total-in-set! ss (+ (ss-total-in ss) di))
+              (ss-total-out-set! ss (+ (ss-total-out ss) do))
+              (ss-total-cost-set! ss (+ (ss-total-cost ss) dc))
+              (ss-rlm-seen-in-set! ss (+ (ss-rlm-seen-in ss) di))
+              (ss-rlm-seen-out-set! ss (+ (ss-rlm-seen-out ss) do))
+              (ss-rlm-seen-cost-set! ss (+ (ss-rlm-seen-cost ss) dc)))))))))
+
+(define (fmt-fixed n decimals)
+  (let* ((scale (expt 10 decimals))
+         (rounded (inexact->exact (round (* n scale))))
+         (whole (quotient rounded scale))
+         (frac (abs (remainder rounded scale)))
+         (fstr (number->string frac))
+         (pad (make-string (max 0 (- decimals (string-length fstr))) #\0)))
+    (string-append (number->string whole) "." pad fstr)))
+
+;; Freehand Appendix B status footer:
+;; [harness] turn <t> | context <c> tokens | total in <i> (cached <k>) out <o> | $<d> | <m> min elapsed
+(define (session-meter-line ss)
+  (session-sync-rlm-meter! ss)
+  (let ((elapsed-min (/ (max 0 (- (now-ms) (ss-start-ms ss))) 60000.0)))
+    (string-append
+     "[harness] turn " (number->string (ss-turn-count ss))
+     " | context " (number->string (ss-context-tokens ss)) " tokens"
+     " | total in " (number->string (ss-total-in ss))
+     " (cached " (number->string (ss-total-cached ss)) ")"
+     " out " (number->string (ss-total-out ss))
+     " | $" (fmt-fixed (ss-total-cost ss) 4)
+     " | " (fmt-fixed elapsed-min 1) " min elapsed")))
+
+;;; Native transcript append helpers per protocol
+
+(define (vec-append-list vec lst)
+  (list->vector (append (vector->list vec) lst)))
+
+(define (session-append-user! ss text)
+  (ss-prev-items-vec-set! ss (ss-items-vec ss))
+  (let ((item
+         (case (ss-proto ss)
+           ((anthropic)
+            `(("role" . "user") ("content" . ,text)))
+           ((openai-responses)
+            `(("type" . "message") ("role" . "user")
+              ("content" . ,(vector `(("type" . "input_text") ("text" . ,text))))))
+           (else
+            `(("role" . "user") ("content" . ,text))))))
+    (ss-items-vec-set! ss (vec-append-list (ss-items-vec ss) (list item)))
+    (session-write-transcript! ss)))
+
+(define (session-append-assistant! ss text thinking tool-calls)
+  (ss-prev-items-vec-set! ss (ss-items-vec ss))
+  (let ((new-items
+         (case (ss-proto ss)
+           ((anthropic)
+            (let ((blocks
+                   (append
+                    (if (> (string-length text) 0)
+                        (list `(("type" . "text") ("text" . ,text)))
+                        '())
+                    (map (lambda (tc)
+                           `(("type" . "tool_use")
+                             ("id" . ,(vector-ref tc 0))
+                             ("name" . ,(vector-ref tc 1))
+                             ("input" . ,(vector-ref tc 2))))
+                         tool-calls))))
+              (list `(("role" . "assistant")
+                      ("content" . ,(if (null? blocks) "" (list->vector blocks)))))))
+           ((openai-responses)
+            (append
+             (if (> (string-length text) 0)
+                 (list `(("type" . "message") ("role" . "assistant")
+                         ("content" . ,(vector `(("type" . "output_text") ("text" . ,text))))))
+                 '())
+             (map (lambda (tc)
+                    `(("type" . "function_call")
+                      ("call_id" . ,(vector-ref tc 0))
+                      ("name" . ,(vector-ref tc 1))
+                      ("arguments" . ,(let ((r (vector-ref tc 3)))
+                                        (if (> (string-length r) 0) r "{}")))))
+                  tool-calls)))
+           (else
+            ;; openai-chat
+            (list
+             (append
+              `(("role" . "assistant")
+                ("content" . ,(if (> (string-length text) 0) text 'null)))
+              (if (pair? tool-calls)
+                  `(("tool_calls"
+                     . ,(list->vector
+                         (map (lambda (tc)
+                                `(("id" . ,(vector-ref tc 0))
+                                  ("type" . "function")
+                                  ("function" . (("name" . ,(vector-ref tc 1))
+                                                 ("arguments" . ,(let ((r (vector-ref tc 3)))
+                                                                   (if (> (string-length r) 0) r "{}")))))))
+                              tool-calls))))
+                  '())))))))
+    (ss-items-vec-set! ss (vec-append-list (ss-items-vec ss) new-items))
+    (session-write-transcript! ss)))
+
+;; Append tool results + per-turn [harness] meter line.
+;; results: list of (cons call-id result-string)
+;; edited?: #t if session-check-transcript-edit! adopted a model edit right before this.
+(define (session-append-tool-results! ss results edit-note #!optional (edited? #f))
+  (let* ((meter (session-meter-line ss))
+         (note (if (string? edit-note) (string-append "\n[harness warning] " edit-note) ""))
+         (last-idx (- (length results) 1))
+         (new-items
+          (case (ss-proto ss)
+            ((anthropic)
+             (list
+              `(("role" . "user")
+                ("content"
+                 . ,(list->vector
+                     (let loop ((rs results) (i 0) (acc '()))
+                       (if (null? rs)
+                           (reverse acc)
+                           (let* ((cid (caar rs))
+                                  (body (cdar rs))
+                                  (full (if (= i last-idx)
+                                            (string-append body note "\n" meter)
+                                            body)))
+                             (loop (cdr rs) (+ i 1)
+                                   (cons `(("type" . "tool_result")
+                                           ("tool_use_id" . ,cid)
+                                           ("content" . ,full))
+                                         acc))))))))))
+            ((openai-responses)
+             (let loop ((rs results) (i 0) (acc '()))
+               (if (null? rs)
+                   (reverse acc)
+                   (let* ((cid (caar rs))
+                          (body (cdar rs))
+                          (full (if (= i last-idx)
+                                    (string-append body note "\n" meter)
+                                    body)))
+                     (loop (cdr rs) (+ i 1)
+                           (cons `(("type" . "function_call_output")
+                                   ("call_id" . ,cid)
+                                   ("output" . ,full))
+                                 acc))))))
+            (else
+             ;; openai-chat
+             (let loop ((rs results) (i 0) (acc '()))
+               (if (null? rs)
+                   (reverse acc)
+                   (let* ((cid (caar rs))
+                          (body (cdar rs))
+                          (full (if (= i last-idx)
+                                    (string-append body note "\n" meter)
+                                    body)))
+                     (loop (cdr rs) (+ i 1)
+                           (cons `(("role" . "tool")
+                                   ("tool_call_id" . ,cid)
+                                   ("content" . ,full))
+                                 acc)))))))))
+    ;; Preserve a valid pre-edit rollback snapshot (with tool results attached) for HTTP 400 recovery.
+    (when edited?
+      (ss-prev-items-vec-set! ss (vec-append-list (ss-prev-items-vec ss) new-items)))
+    (ss-items-vec-set! ss (vec-append-list (ss-items-vec ss) new-items))
+    (session-write-transcript! ss)))
+
+(define (session-record-usage! ss usage-vec)
+  (let* ((in-t (vector-ref usage-vec 0))
+         (ca-t (vector-ref usage-vec 1))
+         (out-t (vector-ref usage-vec 2))
+         (cost (estimate-cost-usd (ss-model ss) in-t ca-t out-t)))
+    (ss-turn-count-set! ss (+ (ss-turn-count ss) 1))
+    (when (> in-t 0) (ss-context-tokens-set! ss (+ in-t out-t)))
+    (ss-total-in-set! ss (+ (ss-total-in ss) in-t))
+    (ss-total-cached-set! ss (+ (ss-total-cached ss) ca-t))
+    (ss-total-out-set! ss (+ (ss-total-out ss) out-t))
+    (ss-total-cost-set! ss (+ (ss-total-cost ss) cost))))
+
+(define (session-child-env ss)
+  `(("SCSH_SESSION"    . ,(ss-dir ss))
+    ("SCSH_TRANSCRIPT" . ,(ss-transcript-path ss))
+    ("SCSH_METER"      . ,(ss-meter-path ss))
+    ("SCSH_SHELL"      . ,(ss-shell-name ss))
+    ("SCSH_PROVIDER"   . ,(ss-provider ss))
+    ("SCSH_MODEL"      . ,(ss-model ss))
+    ("SCSH_BASE_URL"   . ,(ss-base-url ss))
+    ("SCSH_BIN"        . ,(self-exe-path))))
+
+;;; ---------------------------------------------------------------------------
+;;; Headless (-p / --print) Freehand agent loop
+;;; ---------------------------------------------------------------------------
+
+(define (agent-run-headless! cfg prompt)
+  (let ((ss (session-create! cfg #f)))
+    (session-append-user! ss prompt)
+    (let turn-loop ((reverted-once? #f))
+      (let* ((sys-prompt (build-system-prompt (ss-shell-name ss)
+                                              (ss-transcript-path ss)
+                                              (ss-proto ss)
+                                              #f))
+             (req (prov-build-request (ss-proto ss) (ss-model ss) sys-prompt
+                                      (ss-items-vec ss) (ss-shell-name ss)
+                                      stream?: #t include-tool?: #t))
+             (res (prov-run-sync! (ss-proto ss) (ss-base-url ss)
+                                  (ss-api-key ss) req (ss-dir ss))))
+        (cond
+          ;; HTTP 400 after transcript edit: revert automatically & retry once (Appendix B)
+          ((and (not (cdr (assoc 'ok? res)))
+                (= (cdr (assoc 'status res)) 400)
+                (not reverted-once?)
+                (> (vector-length (ss-prev-items-vec ss)) 0))
+           (ss-items-vec-set! ss (ss-prev-items-vec ss))
+           (session-write-transcript! ss)
+           (turn-loop #t))
+          ((not (cdr (assoc 'ok? res)))
+           (fprintf (current-error-port) "scsh: ~A\n" (cdr (assoc 'error res)))
+           1)
+          (else
+           (let ((text (cdr (assoc 'text res)))
+                 (thinking (cdr (assoc 'thinking res)))
+                 (tcs (cdr (assoc 'tool-calls res)))
+                 (usage (cdr (assoc 'usage res))))
+             (session-record-usage! ss usage)
+             (session-append-assistant! ss text thinking tcs)
+             (if (pair? tcs)
+                 ;; Execute each shell tool call sequentially
+                 (let* ((env (session-child-env ss))
+                        (results
+                         (map (lambda (tc)
+                                (let* ((cid (vector-ref tc 0))
+                                       (args (vector-ref tc 2))
+                                       (cmd (or (json-alist-ref args "command" #f) ""))
+                                       (to (json-alist-ref args "timeout_s" (cfg-default-timeout-s cfg))))
+                                  (ss-cmd-seq-set! ss (+ (ss-cmd-seq ss) 1))
+                                  (let ((sj (shell-job-start! cid (ss-shell-name ss) cmd to env))
+                                        (fds (make-s32vector 1 0))
+                                        (evs (make-s32vector 1 POLLIN))
+                                        (revs (make-s32vector 1 0)))
+                                    (let wait-loop ()
+                                      (if (shell-job-pump! sj)
+                                          (cons cid (shell-job-format-result sj (ss-dir ss) (ss-cmd-seq ss)))
+                                          (begin
+                                            (if (>= (sj-fd sj) 0)
+                                                (begin
+                                                  (s32vector-set! fds 0 (sj-fd sj))
+                                                  (sys-poll fds evs revs 1 100))
+                                                (sys-poll fds evs revs 0 50))
+                                            (wait-loop)))))))
+                              tcs))
+                        (edit-status (session-check-transcript-edit! ss)))
+                   (session-append-tool-results! ss results (and (string? edit-status) edit-status)
+                                                 (eq? edit-status 'adopted))
+                   (turn-loop #f))
+                 ;; No tool call: check autonomous goal verification before stopping
+                 (let ((gcheck (goal-verify-and-advance! (ss-dir ss))))
+                   (cond
+                     ((and (pair? gcheck) (eq? (car gcheck) 'continue))
+                      (let ((prompt-msg (cadr gcheck))
+                            (delay-s (caddr gcheck)))
+                        (when (> delay-s 0)
+                          ;; Sleep using poll(0) in 100ms increments
+                          (let ((fds (make-s32vector 1 0))
+                                (evs (make-s32vector 1 0))
+                                (revs (make-s32vector 1 0)))
+                            (sys-poll fds evs revs 0 (* delay-s 1000))))
+                        (session-append-user! ss prompt-msg)
+                        (turn-loop #f)))
+                     (else
+                      (when (> (string-length text) 0)
+                        (display text)
+                        (unless (str-suffix? "\n" text) (newline)))
+                      0)))))))))))

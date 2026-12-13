@@ -1,0 +1,1321 @@
+;;;; render.scm — snqn truecolor theme, ANSI Shadow logo, Markdown renderer,
+;;;; clean-copy markers, and cell-aware box-table selection/extraction.
+;;;;
+;;;; Co-located by design so emitted clean-copy markers and selection extraction
+;;;; stay permanently in lockstep. Fenced code blocks use `lines` style only.
+
+(import (chicken base)
+        (chicken port)
+        (chicken sort)
+        (chicken string))
+
+;;; ---------------------------------------------------------------------------
+;;; snqn truecolor palette (from ../pi-agent/themes/snqn.json)
+;;; ---------------------------------------------------------------------------
+
+(define *snqn-palette*
+  '((bg        . #(7   6   11))
+    (bg-alt    . #(28  27  40))
+    (bg-dim    . #(50  50  70))
+    (dim       . #(76  75  105))
+    (muted     . #(114 112 142))
+    (text      . #(191 189 202))
+    (strong    . #(235 233 241))
+    (bright    . #(245 243 250))
+    (error     . #(254 88  124))
+    (warning   . #(255 131 124))
+    (change    . #(252 230 111))
+    (success   . #(98  255 144))
+    (literal   . #(98  255 144))
+    (teal      . #(88  231 226))
+    (accent    . #(114 133 254))
+    (purple    . #(140 107 255))
+    (comment   . #(185 103 255))
+    ;; Semantic aliases matching snqn.json
+    (user-bg   . #(28  27  40))
+    (sel-bg    . #(50  50  70))
+    (tool-title . #(235 233 241))
+    (tool-out  . #(114 112 142))
+    (thinking  . #(76  75  105))))
+
+(define (palette-rgb slot)
+  (let ((p (assq slot *snqn-palette*)))
+    (if p (cdr p) #(191 189 202))))
+
+(define (rgb-fg-code rgb)
+  (string-append "\x1b[38;2;"
+                 (number->string (vector-ref rgb 0)) ";"
+                 (number->string (vector-ref rgb 1)) ";"
+                 (number->string (vector-ref rgb 2)) "m"))
+
+(define (rgb-bg-code rgb)
+  (string-append "\x1b[48;2;"
+                 (number->string (vector-ref rgb 0)) ";"
+                 (number->string (vector-ref rgb 1)) ";"
+                 (number->string (vector-ref rgb 2)) "m"))
+
+;; Reset foreground only (\x1b[39m) so outer bold / background stays intact.
+(define (theme-fg slot text)
+  (if (string=? text "")
+      ""
+      (string-append (rgb-fg-code (palette-rgb slot)) text "\x1b[39m")))
+
+(define (theme-bg slot text)
+  (string-append (rgb-bg-code (palette-rgb slot)) text "\x1b[49m"))
+
+(define (theme-bold text)      (string-append "\x1b[1m" text "\x1b[22m"))
+(define (theme-italic text)    (string-append "\x1b[3m" text "\x1b[23m"))
+(define (theme-underline text) (string-append "\x1b[4m" text "\x1b[24m"))
+(define (theme-strike text)    (string-append "\x1b[9m" text "\x1b[29m"))
+
+;; Re-inject background color after any SGR full reset inside a shaded card row.
+(define (padded-bg-row slot content width)
+  (if (< width 2)
+      (make-string (max 0 width) #\space)
+      (let* ((inner (- width 2))
+             (clipped (truncate-to-width content inner ""))
+             (pad (make-string (max 0 (- inner (visible-width clipped))) #\space))
+             (row (string-append " " clipped pad " "))
+             (bg-code (rgb-bg-code (palette-rgb slot)))
+             (stable (str-replace-all (str-replace-all row "\x1b[0m" (string-append "\x1b[0m" bg-code))
+                                      "\x1b[m" (string-append "\x1b[m" bg-code))))
+        (string-append bg-code stable "\x1b[49m"))))
+
+;;; ---------------------------------------------------------------------------
+;;; RGB gradient & ANSI Shadow startup logo (from ../pi-agent/extensions/startup-header)
+;;; ---------------------------------------------------------------------------
+
+(define (clamp-byte x)
+  (max 0 (min 255 (inexact->exact (round x)))))
+
+(define (mix-rgb a b factor)
+  (vector (clamp-byte (+ (vector-ref a 0) (* (- (vector-ref b 0) (vector-ref a 0)) factor)))
+          (clamp-byte (+ (vector-ref a 1) (* (- (vector-ref b 1) (vector-ref a 1)) factor)))
+          (clamp-byte (+ (vector-ref a 2) (* (- (vector-ref b 2) (vector-ref a 2)) factor)))))
+
+(define (build-accent-gradient-palette accent)
+  (let ((steps 24)
+        (white #(255 255 255))
+        (black #(0 0 0))
+        (pi 3.141592653589793))
+    (let ((vec (make-vector steps)))
+      (do ((i 0 (+ i 1)))
+          ((= i steps) vec)
+        (let* ((progress (/ i steps))
+               (wave (- (cos (* progress pi 2.0)))))
+          (vector-set! vec i
+                       (if (< wave 0.0)
+                           (mix-rgb accent black (* 0.18 (- wave)))
+                           (mix-rgb accent white (* 0.18 wave)))))))))
+
+(define (sample-gradient palette pos)
+  (let* ((n (vector-length palette))
+         (wrapped (- pos (floor pos)))
+         (scaled (* wrapped n))
+         (base (modulo (inexact->exact (floor scaled)) n))
+         (next (modulo (+ base 1) n))
+         (frac (- scaled (floor scaled))))
+    (mix-rgb (vector-ref palette base) (vector-ref palette next) frac)))
+
+(define *ansi-shadow-glyphs*
+  '((#\a . #(" █████╗ " "██╔══██╗" "███████║" "██╔══██║" "██║  ██║" "╚═╝  ╚═╝"))
+    (#\b . #("██████╗ " "██╔══██╗" "██████╔╝" "██╔══██╗" "██████╔╝" "╚═════╝ "))
+    (#\c . #(" ██████╗" "██╔════╝" "██║     " "██║     " "╚██████╗" " ╚═════╝"))
+    (#\d . #("██████╗ " "██╔══██╗" "██║  ██║" "██║  ██║" "██████╔╝" "╚═════╝ "))
+    (#\e . #("███████╗" "██╔════╝" "█████╗  " "██╔══╝  " "███████╗" "╚══════╝"))
+    (#\f . #("███████╗" "██╔════╝" "█████╗  " "██╔══╝  " "██║     " "╚═╝     "))
+    (#\g . #(" ██████╗ " "██╔════╝ " "██║  ███╗" "██║   ██║" "╚██████╔╝" " ╚═════╝ "))
+    (#\h . #("██╗  ██╗" "██║  ██║" "███████║" "██╔══██║" "██║  ██║" "╚═╝  ╚═╝"))
+    (#\i . #("██╗" "██║" "██║" "██║" "██║" "╚═╝"))
+    (#\j . #("     ██╗" "     ██║" "     ██║" "██   ██║" "╚█████╔╝" " ╚════╝ "))
+    (#\k . #("██╗  ██╗" "██║ ██╔╝" "█████╔╝ " "██╔═██╗ " "██║  ██╗" "╚═╝  ╚═╝"))
+    (#\l . #("██╗     " "██║     " "██║     " "██║     " "███████╗" "╚══════╝"))
+    (#\m . #("███╗   ███╗" "████╗ ████║" "██╔████╔██║" "██║╚██╔╝██║" "██║ ╚═╝ ██║" "╚═╝     ╚═╝"))
+    (#\n . #("███╗   ██╗" "████╗  ██║" "██╔██╗ ██║" "██║╚██╗██║" "██║ ╚████║" "╚═╝  ╚═══╝"))
+    (#\o . #(" ██████╗ " "██╔═══██╗" "██║   ██║" "██║   ██║" "╚██████╔╝" " ╚═════╝ "))
+    (#\p . #("██████╗ " "██╔══██╗" "██████╔╝" "██╔═══╝ " "██║     " "╚═╝     "))
+    (#\q . #(" ██████╗ " "██╔═══██╗" "██║   ██║" "██║▄▄ ██║" "╚██████╔╝" " ╚══▀▀═╝ "))
+    (#\r . #("██████╗ " "██╔══██╗" "██████╔╝" "██╔══██╗" "██║  ██║" "╚═╝  ╚═╝"))
+    (#\s . #("███████╗" "██╔════╝" "███████╗" "╚════██║" "███████║" "╚══════╝"))
+    (#\t . #("████████╗" "╚══██╔══╝" "   ██║   " "   ██║   " "   ██║   " "   ╚═╝   "))
+    (#\u . #("██╗   ██╗" "██║   ██║" "██║   ██║" "██║   ██║" "╚██████╔╝" " ╚═════╝ "))
+    (#\v . #("██╗   ██╗" "██║   ██║" "██║   ██║" "╚██╗ ██╔╝" " ╚████╔╝ " "  ╚═══╝  "))
+    (#\w . #("██╗    ██╗" "██║    ██║" "██║ █╗ ██║" "██║███╗██║" "╚███╔███╔╝" " ╚══╝╚══╝ "))
+    (#\x . #("██╗  ██╗" "╚██╗██╔╝" " ╚███╔╝ " " ██╔██╗ " "██╔╝ ██╗" "╚═╝  ╚═╝"))
+    (#\y . #("██╗   ██╗" "╚██╗ ██╔╝" " ╚████╔╝ " "  ╚██╔╝  " "   ██║   " "   ╚═╝   "))
+    (#\z . #("███████╗" "╚══███╔╝" "  ███╔╝ " " ███╔╝  " "███████╗" "╚══════╝"))))
+
+(define (block-logo-lines name)
+  (let* ((lower (string-downcase name))
+         (len (string-length lower))
+         (glyphs
+          (let loop ((i 0) (acc '()))
+            (if (>= i len)
+                (reverse acc)
+                (let ((p (assv (string-ref lower i) *ansi-shadow-glyphs*)))
+                  (loop (+ i 1) (if p (cons (cdr p) acc) acc)))))))
+    (if (null? glyphs)
+        (block-logo-lines "scsh")
+        (let loop ((r 0) (acc '()))
+          (if (= r 6)
+              (reverse acc)
+              (loop (+ r 1)
+                    (cons (apply string-append (map (lambda (g) (vector-ref g r)) glyphs)) acc)))))))
+
+(define (render-gradient-line line palette phase)
+  (let* ((len (string-length line))
+         (chars
+          (let loop ((i 0) (acc '()))
+            (if (>= i len)
+                (reverse acc)
+                (receive (_ next) (utf8-decode-at line i)
+                  (loop next (cons (substring line i next) acc))))))
+         (span (max 1 (- (length chars) 1))))
+    (let loop ((cs chars) (idx 0) (acc '()))
+      (if (null? cs)
+          (apply string-append (reverse acc))
+          (let ((ch (car cs)))
+            (if (string=? ch " ")
+                (loop (cdr cs) (+ idx 1) (cons " " acc))
+                (let ((rgb (sample-gradient palette (+ (/ idx span) phase))))
+                  (loop (cdr cs) (+ idx 1)
+                        (cons (string-append (rgb-fg-code rgb) ch "\x1b[39m") acc)))))))))
+
+(define (render-startup-header name width)
+  (let* ((raw-lines (block-logo-lines name))
+         (block-w (apply max (map visible-width raw-lines)))
+         (palette (build-accent-gradient-palette (palette-rgb 'accent)))
+         (lpad (make-string (max 0 (quotient (- width block-w) 2)) #\space)))
+    (append
+     (list "")
+     (let loop ((ls raw-lines) (row 0) (acc '()))
+       (if (null? ls)
+           (reverse acc)
+           (let* ((phased (render-gradient-line (car ls) palette (* row 0.12)))
+                  (line (string-append lpad phased)))
+             (loop (cdr ls) (+ row 1)
+                   (cons (if (<= (visible-width line) width)
+                             line
+                             (slice-by-column line 0 width #t))
+                         acc)))))
+     (list ""))))
+
+;;; ---------------------------------------------------------------------------
+;;; Clean-copy zero-width OSC-8 markers (verbatim semantics from clean-copy.ts)
+;;; ---------------------------------------------------------------------------
+
+(define CC-MARK "\x1b]8;id=pcc;\x07")
+(define CC-END  "\x1b]8;id=pce;\x07")
+(define CC-SKIP "\x1b]8;id=pcs;\x07")
+(define CC-JOIN "\x1b]8;id=pcj;\x07")
+(define CC-WRAP "\x1b]8;id=pcw;\x07")
+(define CC-WORD "\x1b]8;id=pcb;\x07")
+;; Private intra-wrap markers; never leave cc-wrap-prose.
+(define CC-SPACE "\x1b]7377;pcs\x07")
+(define CC-LINE  "\x1b]7377;pcl\x07")
+
+(define (cc-table-mark id line-idx)
+  (string-append "\x1b]8;id=pct" id "." (number->string line-idx) ";\x07"))
+
+;; Parse \x1b]8;id=pct<id>.<idx>;\x07 from line.
+;; Returns (vector table-id line-index table-left-col) or #f.
+(define (cc-parse-table-mark line)
+  (let ((pos (str-index-of line "\x1b]8;id=pct")))
+    (if (not pos)
+        #f
+        (let* ((start (+ pos 10))
+               (semi (str-index-of line ";\x07" start)))
+          (if (not semi)
+              #f
+              (let* ((payload (substring line start semi))
+                     (dot (str-index-of payload ".")))
+                (if (not dot)
+                    #f
+                    (let ((tid (substring payload 0 dot))
+                          (idx (string->number (substring payload (+ dot 1)))))
+                      (if (not idx)
+                          #f
+                          (vector tid idx (visible-width (substring line 0 pos))))))))))))
+
+(define (cc-has-table-mark? line)
+  (str-contains? line "\x1b]8;id=pct"))
+
+;; Mark runs of spaces between visible text and line starts for cc-wrap-prose.
+(define (cc-mark-spaces line)
+  (let ((len (string-length line)))
+    (let loop ((i 0) (seen-vis? #f) (acc (list CC-LINE)))
+      (if (>= i len)
+          (apply string-append (reverse acc))
+          (let ((esc-end (ansi-seq-end line i)))
+            (if esc-end
+                (loop esc-end seen-vis? (cons (substring line i esc-end) acc))
+                (let ((c (string-ref line i)))
+                  (cond
+                    ((char=? c #\space)
+                     (let scan ((j i))
+                       (if (and (< j len) (char=? (string-ref line j) #\space))
+                           (scan (+ j 1))
+                           (let ((has-next? (and (< j len)
+                                                 (not (char=? (string-ref line j) #\newline))
+                                                 (not (char=? (string-ref line j) #\return)))))
+                             (loop j seen-vis?
+                                   (cons (substring line i j)
+                                         (if (and seen-vis? has-next?)
+                                             (cons CC-SPACE acc)
+                                             acc)))))))
+                    ((char=? c #\newline)
+                     (loop (+ i 1) #f (cons CC-LINE (cons "\n" acc))))
+                    (else
+                     (loop (+ i 1) #t (cons (string c) acc)))))))))))
+
+;; Does row end with CC-SPACE followed only by ANSI sequences / spaces?
+(define (cc-wrapped-end? row)
+  (let ((pos (str-last-index-of row CC-SPACE)))
+    (if (not pos)
+        #f
+        (let ((tail (substring row (+ pos (string-length CC-SPACE)))))
+          (string=? (str-trim (strip-terminal-sequences tail)) "")))))
+
+(define (cc-wrap-prose line width)
+  (let ((wrapped (wrap-text-with-ansi (cc-mark-spaces line) (max 1 width))))
+    (let loop ((rows wrapped) (prev "") (acc '()))
+      (if (null? rows)
+          (reverse acc)
+          (let* ((row (car rows))
+                 (clean (str-replace-all (str-replace-all row CC-SPACE "") CC-LINE ""))
+                 (has-line? (str-contains? row CC-LINE))
+                 (blank? (string=? (str-trim (strip-terminal-sequences clean)) ""))
+                 (marked (if (or has-line? blank?)
+                             clean
+                             (string-append (if (cc-wrapped-end? prev) CC-WRAP CC-WORD) clean))))
+            (loop (cdr rows) row (cons marked acc)))))))
+
+;; Hard-wrap code line keeping every character and carrying active SGR.
+(define (cc-hard-wrap line width)
+  (if (or (<= width 0) (<= (visible-width line) width))
+      (list line)
+      (let ((len (string-length line)))
+        (let loop ((i 0) (row "") (cells 0) (active "") (rows '()))
+          (if (>= i len)
+              (reverse (cons row rows))
+              (let ((esc-end (ansi-seq-end line i)))
+                (if esc-end
+                    (let* ((seq (substring line i esc-end))
+                           (next-active (if (ansi-sgr? seq)
+                                            (sgr-accumulate active seq)
+                                            active)))
+                      (loop esc-end (string-append row seq) cells next-active rows))
+                    (receive (cp next) (utf8-decode-at line i)
+                      (let ((ch (substring line i next))
+                            (w (char-wcwidth cp)))
+                        (if (and (> (+ cells w) width) (> cells 0))
+                            (let ((closed (if (string=? active "") row (string-append row "\x1b[0m"))))
+                              (loop next (string-append active ch) w active (cons closed rows)))
+                            (loop next (string-append row ch) (+ cells w) active rows)))))))))))
+
+;; Insert CC-MARK after leading `col` margin spaces (or at start when col=0).
+(define (cc-mark-margin line col)
+  (if (<= col 0)
+      (string-append CC-MARK line)
+      (let ((len (string-length line)))
+        (let loop ((i 0) (cells 0))
+          (cond
+            ((>= cells col)
+             (string-append (substring line 0 i) CC-MARK (substring line i)))
+            ((>= i len) line)
+            (else
+             (let ((esc-end (ansi-seq-end line i)))
+               (if esc-end
+                   (loop esc-end cells)
+                   (if (char=? (string-ref line i) #\space)
+                       (loop (+ i 1) (+ cells 1))
+                       line)))))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Box-drawn Markdown table registry & cell-aware selection (table-selection.ts)
+;;; ---------------------------------------------------------------------------
+
+(define-record-type table-source
+  (make-table-source id markdown rows plain-rows align-cells align-row
+                     line-row last-border-line borders)
+  table-source?
+  (id               tbl-id)
+  (markdown         tbl-markdown)
+  (rows             tbl-rows)             ;; vector of vectors of markdown-escaped strings
+  (plain-rows       tbl-plain-rows)       ;; vector of vectors of plain rendered cell strings
+  (align-cells      tbl-align-cells)      ;; vector of "---" | ":---" | ":---:" | "---:"
+  (align-row        tbl-align-row)        ;; "| :--- | ... |"
+  (line-row         tbl-line-row)         ;; vector: logical row idx (0=hdr, 1..N=body, -1=border)
+  (last-border-line tbl-last-border-line)
+  (borders          tbl-borders))         ;; vector of table-relative column indices of ┌/┬/┐
+
+(define *max-tables* 256)
+(define *table-map* (make-hash-table equal?))
+(define *table-order* '())
+
+(define (tbl-lookup id)
+  (hash-table-ref/default *table-map* id #f))
+
+(define (tbl-register! src)
+  (let ((id (tbl-id src)))
+    (hash-table-set! *table-map* id src)
+    (set! *table-order* (cons id (filter (lambda (x) (not (string=? x id))) *table-order*)))
+    (when (> (length *table-order*) *max-tables*)
+      (let* ((rev (reverse *table-order*))
+             (evict (car rev)))
+        (hash-table-delete! *table-map* evict)
+        (set! *table-order* (reverse (cdr rev)))))
+    id))
+
+(define (tbl-format-pipe-row cells-list)
+  (string-append "| " (str-join cells-list " | ") " |"))
+
+(define (tbl-align-spec align)
+  (case align
+    ((left)   ":---")
+    ((center) ":---:")
+    ((right)  "---:")
+    (else     "---")))
+
+(define (tbl-align-cell text width align)
+  (let* ((space (max 0 (- width (visible-width text))))
+         (left (case align
+                 ((right)  space)
+                 ((center) (quotient space 2))
+                 (else     0))))
+    (string-append (make-string left #\space) text (make-string (- space left) #\space))))
+
+(define (tbl-escape-md-cell s)
+  (let* ((t (str-trim (str-replace-all (str-replace-all s "\r\n" " ") "\n" " ")))
+         (len (string-length t)))
+    (let loop ((i 0) (acc '()))
+      (if (>= i len)
+          (apply string-append (reverse acc))
+          (let ((c (string-ref t i)))
+            (if (and (char=? c #\|)
+                     (not (and (> i 0) (char=? (string-ref t (- i 1)) #\\))))
+                (loop (+ i 1) (cons "\\|" acc))
+                (loop (+ i 1) (cons (string c) acc))))))))
+
+(define (tbl-unescape-pipe s)
+  (str-replace-all s "\\|" "|"))
+
+(define (tbl-col-at-left-edge borders rel-col)
+  (let ((ncols (- (vector-length borders) 1)))
+    (cond
+      ((>= rel-col (vector-ref borders ncols)) ncols)
+      ((<= rel-col (vector-ref borders 0)) 0)
+      (else
+       (let loop ((c 0))
+         (cond
+           ((= c ncols) ncols)
+           ((< rel-col (vector-ref borders (+ c 1))) c)
+           (else (loop (+ c 1)))))))))
+
+(define (tbl-col-at-right-edge borders rel-col)
+  (let ((ncols (- (vector-length borders) 1)))
+    (cond
+      ((<= rel-col (vector-ref borders 0)) -1)
+      ((>= rel-col (vector-ref borders ncols)) (- ncols 1))
+      (else
+       (let loop ((c 0))
+         (cond
+           ((= c ncols) (- ncols 1))
+           ((<= rel-col (vector-ref borders (+ c 1))) c)
+           (else (loop (+ c 1)))))))))
+
+;; Selection point: (vector row col boundary? scroll?)
+(define (sel-pt row col #!optional (boundary? #f))
+  (vector row col boundary?))
+(define (sel-pt-row p) (vector-ref p 0))
+(define (sel-pt-col p) (vector-ref p 1))
+(define (sel-pt-boundary? p) (vector-ref p 2))
+
+(define (sel-normalize a b)
+  (if (or (< (sel-pt-row a) (sel-pt-row b))
+          (and (= (sel-pt-row a) (sel-pt-row b))
+               (< (sel-pt-col a) (sel-pt-col b))))
+      (cons a b)
+      (cons b a)))
+
+(define (sel-columns line row sel-start sel-end min-col max-col)
+  (let* ((lw (visible-width line))
+         (s0 (max 0 min-col))
+         (e0 (min lw max-col))
+         (start (if (= row (sel-pt-row sel-start))
+                    (min (sel-pt-col sel-start) lw)
+                    s0))
+         (end (if (= row (sel-pt-row sel-end))
+                  (if (sel-pt-boundary? sel-end)
+                      (min (sel-pt-col sel-end) lw)
+                      (min (+ (sel-pt-col sel-end) 1) lw))
+                  e0)))
+    (cons (max min-col start) (min max-col end))))
+
+;; Resolve selection inside one box-drawn table.
+;; source-vec: vector of lines.
+;; Returns: #f | 'empty
+;;        | (vector 'substring table-top src line-idx cell-min cell-max)
+;;        | (vector 'cells table-top table-left src row-from row-to col-from col-to full-table?)
+(define (resolve-table-selection source-vec sel-start sel-end)
+  (let ((n (vector-length source-vec))
+        (sr (sel-pt-row sel-start))
+        (er (sel-pt-row sel-end)))
+    (if (or (< sr 0) (>= sr n) (< er 0) (>= er n))
+        #f
+        (let ((sm (cc-parse-table-mark (vector-ref source-vec sr)))
+              (em (cc-parse-table-mark (vector-ref source-vec er))))
+          (if (or (not sm) (not em) (not (string=? (vector-ref sm 0) (vector-ref em 0))))
+              #f
+              (let* ((tid (vector-ref sm 0))
+                     (sli (vector-ref sm 1))
+                     (eli (vector-ref em 1))
+                     (table-top (- sr sli))
+                     (src (tbl-lookup tid)))
+                (if (or (not (= (- er eli) table-top))
+                        (not src)
+                        (< (vector-length (tbl-borders src)) 2)
+                        (= (vector-length (tbl-rows src)) 0)
+                        (> sli eli))
+                    #f
+                    (if (and (= sr er)
+                             (sel-pt-boundary? sel-end)
+                             (<= (sel-pt-col sel-end) (sel-pt-col sel-start)))
+                        'empty
+                        (let* ((lrow (tbl-line-row src))
+                               (lrow-len (vector-length lrow))
+                               (bounds
+                                (let loop ((i sli) (rf 1000000) (rt -1))
+                                  (if (> i eli)
+                                      (cons rf rt)
+                                      (let ((r (if (and (>= i 0) (< i lrow-len))
+                                                   (vector-ref lrow i) -1)))
+                                        (if (>= r 0)
+                                            (loop (+ i 1) (min rf r) (max rt r))
+                                            (loop (+ i 1) rf rt))))))
+                               (row-from (car bounds))
+                               (row-to (cdr bounds)))
+                          (if (< row-to 0)
+                              'empty
+                              (let* ((borders (tbl-borders src))
+                                     (ncols (- (vector-length borders) 1))
+                                     (last-col (- ncols 1))
+                                     (table-left (vector-ref sm 2))
+                                     (rel-start (- (sel-pt-col sel-start) table-left))
+                                     (end-scol (if (sel-pt-boundary? sel-end)
+                                                   (- (sel-pt-col sel-end) 1)
+                                                   (sel-pt-col sel-end)))
+                                     (rel-end (- end-scol table-left))
+                                     (left-rel (if (= sli eli) rel-start (min rel-start rel-end)))
+                                     (right-rel (if (= sli eli) rel-end (max rel-start rel-end)))
+                                     (col-from (tbl-col-at-left-edge borders left-rel))
+                                     (col-to (tbl-col-at-right-edge borders right-rel))
+                                     (valid-cols (and (<= col-from col-to) (>= col-from 0) (< col-to ncols)))
+                                     (full-table?
+                                      (and (= sli 0)
+                                           (>= eli (tbl-last-border-line src))
+                                           (>= (tbl-last-border-line src) 0)
+                                           (not (and valid-cols (= col-from col-to) (> ncols 1))))))
+                                (cond
+                                  ((< row-from row-to)
+                                   (if (and valid-cols (= col-from col-to))
+                                       (vector 'cells table-top table-left src row-from row-to col-from col-to #f)
+                                       (vector 'cells table-top table-left src row-from row-to 0 last-col full-table?)))
+                                  (full-table?
+                                   (vector 'cells table-top table-left src row-from row-to 0 last-col #t))
+                                  ((not valid-cols) 'empty)
+                                  (else
+                                   (let ((full-line-1col?
+                                          (and (= ncols 1)
+                                               (sel-pt-boundary? sel-end)
+                                               (<= left-rel (vector-ref borders 0))
+                                               (>= right-rel (vector-ref borders 1)))))
+                                     (if (and (= sli eli) (= col-from col-to) (not full-line-1col?))
+                                         (vector 'substring table-top src sli
+                                                 (+ table-left (vector-ref borders col-from) 1)
+                                                 (+ table-left (vector-ref borders (+ col-from 1))))
+                                         (vector 'cells table-top table-left src row-from row-to col-from col-to #f))))))))))))))))
+
+(define (tbl-format-selection plan)
+  (let* ((src (vector-ref plan 3))
+         (row-from (vector-ref plan 4))
+         (row-to (vector-ref plan 5))
+         (col-from (vector-ref plan 6))
+         (col-to (vector-ref plan 7))
+         (full? (vector-ref plan 8))
+         (rows (tbl-rows src))
+         (plain (tbl-plain-rows src))
+         (nrows (vector-length rows))
+         (ncols (- (vector-length (tbl-borders src)) 1))
+         (all-cols? (and (= col-from 0) (= col-to (- ncols 1))))
+         (every-row? (and (> nrows 1) (= row-from 0) (= row-to (- nrows 1)))))
+    (define (row-slice r c1 c2)
+      (let ((rv (vector-ref rows r)))
+        (let loop ((c c1) (acc '()))
+          (if (> c c2) (reverse acc) (loop (+ c 1) (cons (vector-ref rv c) acc))))))
+    (cond
+      ((or full? (and all-cols? every-row?)) (tbl-markdown src))
+      ((= row-from row-to)
+       (if (= col-from col-to)
+           (vector-ref (vector-ref plain row-from) col-from)
+           (tbl-format-pipe-row (row-slice row-from col-from col-to))))
+      ((= col-from col-to)
+       (if (> row-from 0)
+           (str-join
+            (let loop ((r row-from) (acc '()))
+              (if (> r row-to)
+                  (reverse acc)
+                  (loop (+ r 1) (cons (vector-ref (vector-ref plain r) col-from) acc))))
+            "\n")
+           (let ((hdr (tbl-format-pipe-row (list (vector-ref (vector-ref rows 0) col-from))))
+                 (aln (tbl-format-pipe-row (list (vector-ref (tbl-align-cells src) col-from)))))
+             (str-join
+              (cons hdr
+                    (cons aln
+                          (let loop ((r 1) (acc '()))
+                            (if (> r row-to)
+                                (reverse acc)
+                                (loop (+ r 1)
+                                      (cons (tbl-format-pipe-row
+                                             (list (vector-ref (vector-ref rows r) col-from)))
+                                            acc))))))
+              "\n"))))
+      (else
+       (let ((body
+              (let loop ((r row-from) (acc '()))
+                (if (> r row-to)
+                    (reverse acc)
+                    (loop (+ r 1)
+                          (cons (tbl-format-pipe-row (vector->list (vector-ref rows r))) acc))))))
+         (str-join (if (= row-from 0)
+                       (cons (car body) (cons (tbl-align-row src) (cdr body)))
+                       body)
+                   "\n"))))))
+
+;; Format a table run encountered inside a cross-block selection.
+;; run: list of (vector line from-col to-col line-index)
+(define (tbl-extract-run src run)
+  (let* ((borders (tbl-borders src))
+         (ncols (- (vector-length borders) 1))
+         (lrow (tbl-line-row src))
+         (covered (make-hash-table =)))
+    (for-each
+     (lambda (item)
+       (let* ((line (vector-ref item 0))
+              (from (vector-ref item 1))
+              (to (vector-ref item 2))
+              (idx (vector-ref item 3))
+              (r (if (and (>= idx 0) (< idx (vector-length lrow))) (vector-ref lrow idx) -1)))
+         (when (>= r 0)
+           (let* ((m (cc-parse-table-mark line))
+                  (tleft (if m (vector-ref m 2) 0)))
+             (do ((c 0 (+ c 1)))
+                 ((= c ncols))
+               (let ((cf (max from (+ tleft (vector-ref borders c) 1)))
+                     (ct (min to (+ tleft (vector-ref borders (+ c 1))))))
+                 (when (> ct cf)
+                   (let ((sl (strip-terminal-sequences (slice-by-column line cf (- ct cf) #t))))
+                     (when (> (string-length (str-trim sl)) 0)
+                       (let ((prev (hash-table-ref/default covered r '())))
+                         (unless (memv c prev)
+                           (hash-table-set! covered r (cons c prev)))))))))))))
+     run)
+    (let ((rkeys (sort (hash-table-keys covered) <)))
+      (if (null? rkeys)
+          ""
+          (let* ((first-idx (vector-ref (car run) 3))
+                 (last-idx (vector-ref (last run) 3))
+                 (full? (and (= first-idx 0)
+                             (>= last-idx (tbl-last-border-line src))
+                             (>= (tbl-last-border-line src) 0)))
+                 (nrows (vector-length (tbl-rows src)))
+                 (every-row? (and (> nrows 1) (= (car rkeys) 0) (= (last rkeys) (- nrows 1)))))
+            (cond
+              ((or full? every-row?) (tbl-markdown src))
+              ((= (length rkeys) 1)
+               (let* ((r (car rkeys))
+                      (cols (sort (hash-table-ref covered r) <)))
+                 (if (> (length cols) 1)
+                     (let ((rv (vector-ref (tbl-rows src) r)))
+                       (tbl-format-pipe-row (map (lambda (c) (vector-ref rv c)) cols)))
+                     (let* ((c (car cols))
+                            (row-run (filter (lambda (it)
+                                               (let ((i (vector-ref it 3)))
+                                                 (and (>= i 0) (< i (vector-length lrow))
+                                                      (= (vector-ref lrow i) r))))
+                                             run)))
+                       (if (= (length row-run) 1)
+                           (let* ((it (car row-run))
+                                  (line (vector-ref it 0))
+                                  (m (cc-parse-table-mark line))
+                                  (tleft (if m (vector-ref m 2) 0))
+                                  (cf (max (vector-ref it 1) (+ tleft (vector-ref borders c) 1)))
+                                  (ct (min (vector-ref it 2) (+ tleft (vector-ref borders (+ c 1))))))
+                             (if (<= ct cf)
+                                 ""
+                                 (str-trim (strip-terminal-sequences (slice-by-column line cf (- ct cf) #t)))))
+                           (vector-ref (vector-ref (tbl-plain-rows src) r) c))))))
+              (else
+               (let ((out (map (lambda (r) (tbl-format-pipe-row (vector->list (vector-ref (tbl-rows src) r))))
+                               rkeys)))
+                 (str-join (if (= (car rkeys) 0)
+                               (cons (car out) (cons (tbl-align-row src) (cdr out)))
+                               out)
+                           "\n")))))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Visual selection highlighting & clean-copy extraction
+;;; ---------------------------------------------------------------------------
+
+;; Wrap visible spans in reverse video (\x1b[7m...\x1b[27m), re-applying \x1b[7m
+;; after any nested SGR sequence so highlighting survives inner color resets.
+(define (apply-selection-highlight text)
+  (let ((len (string-length text)))
+    (let loop ((i 0) (acc (list "\x1b[7m")))
+      (if (>= i len)
+          (apply string-append (reverse (cons "\x1b[27m" acc)))
+          (let ((esc-end (ansi-seq-end text i)))
+            (if esc-end
+                (let ((seq (substring text i esc-end)))
+                  (if (ansi-sgr? seq)
+                      (loop esc-end (cons "\x1b[7m" (cons seq acc)))
+                      (loop esc-end (cons seq acc))))
+                (loop (+ i 1) (cons (string (string-ref text i)) acc))))))))
+
+(define (highlight-line-range line start-col end-col)
+  (let* ((lw (visible-width line))
+         (sc (max 0 (min start-col lw)))
+         (ec (max sc (min end-col lw))))
+    (if (<= ec sc)
+        line
+        (string-append
+         (slice-by-column line 0 sc #t)
+         (apply-selection-highlight (slice-by-column line sc (- ec sc) #t))
+         (slice-by-column line ec (max 0 (- lw ec)) #t)))))
+
+;; Apply selection highlight to viewport lines (vector of strings).
+;; source-vec: full scroll content vector; scroll-top: top content row of viewport;
+;; box-x, box-y: viewport offset on screen.
+(define (apply-selection-to-screen screen-vec source-vec sel-start sel-end
+                                   scroll-top box-x box-y min-row max-row min-col max-col)
+  (let* ((plan (resolve-table-selection source-vec sel-start sel-end))
+         (n (vector-length screen-vec))
+         (out (vector-copy screen-vec)))
+    (cond
+      ((eq? plan 'empty) out)
+      ((and (vector? plan) (eq? (vector-ref plan 0) 'substring))
+       (let* ((table-top (vector-ref plan 1))
+              (line-idx (vector-ref plan 3))
+              (cell-min (max min-col (+ box-x (vector-ref plan 4))))
+              (cell-max (min max-col (+ box-x (vector-ref plan 5))))
+              (content-row (+ table-top line-idx))
+              (srow (+ box-y (- content-row scroll-top))))
+         (when (and (>= srow min-row) (<= srow max-row) (< srow n) (> cell-max cell-min))
+           (let* ((line (vector-ref out srow))
+                  (ss (sel-pt (+ box-y (- (sel-pt-row sel-start) scroll-top))
+                              (+ box-x (sel-pt-col sel-start))
+                              (sel-pt-boundary? sel-start)))
+                  (se (sel-pt (+ box-y (- (sel-pt-row sel-end) scroll-top))
+                              (+ box-x (sel-pt-col sel-end))
+                              (sel-pt-boundary? sel-end)))
+                  (cols (sel-columns line srow ss se cell-min cell-max)))
+             (vector-set! out srow (highlight-line-range line (car cols) (cdr cols)))))
+         out))
+      ((and (vector? plan) (eq? (vector-ref plan 0) 'cells))
+       (let* ((table-top (vector-ref plan 1))
+              (table-left (vector-ref plan 2))
+              (src (vector-ref plan 3))
+              (row-from (vector-ref plan 4))
+              (row-to (vector-ref plan 5))
+              (col-from (vector-ref plan 6))
+              (col-to (vector-ref plan 7))
+              (borders (tbl-borders src))
+              (lrow (tbl-line-row src))
+              (lrow-len (vector-length lrow))
+              (sc (max min-col (+ box-x table-left (vector-ref borders col-from) 1)))
+              (ec (min max-col (+ box-x table-left (vector-ref borders (+ col-to 1))))))
+         (do ((srow min-row (+ srow 1)))
+             ((or (> srow max-row) (>= srow n)) out)
+           (let* ((crow (+ scroll-top (- srow box-y)))
+                  (li (- crow table-top)))
+             (when (and (>= li 0) (< li lrow-len))
+               (let ((lr (vector-ref lrow li)))
+                 (when (and (>= lr row-from) (<= lr row-to))
+                   (vector-set! out srow (highlight-line-range (vector-ref out srow) sc ec)))))))))
+      (else
+       ;; Standard linear selection
+       (let ((ss (sel-pt (+ box-y (- (sel-pt-row sel-start) scroll-top))
+                         (+ box-x (sel-pt-col sel-start))
+                         (sel-pt-boundary? sel-start)))
+             (se (sel-pt (+ box-y (- (sel-pt-row sel-end) scroll-top))
+                         (+ box-x (sel-pt-col sel-end))
+                         (sel-pt-boundary? sel-end))))
+         (do ((srow (max min-row (sel-pt-row ss)) (+ srow 1)))
+             ((or (> srow max-row) (> srow (sel-pt-row se)) (>= srow n)) out)
+           (let* ((line (vector-ref out srow))
+                  (cols (sel-columns line srow ss se min-col max-col)))
+             (vector-set! out srow (highlight-line-range line (car cols) (cdr cols))))))))))
+
+;; Extract clean-copied text from `source-vec` given normalized `sel-start`..`sel-end`.
+;; Returns string or #f if selection is empty.
+(define (extract-clean-selection source-vec sel-start sel-end)
+  (let ((n (vector-length source-vec))
+        (sr (sel-pt-row sel-start))
+        (er (sel-pt-row sel-end)))
+    (if (or (< sr 0) (>= sr n) (< er 0) (>= er n)
+            (and (= sr er) (= (sel-pt-col sel-start) (sel-pt-col sel-end))
+                 (sel-pt-boundary? sel-end)))
+        #f
+        (let ((plan (resolve-table-selection source-vec sel-start sel-end)))
+          (cond
+            ((eq? plan 'empty) #f)
+            ((and (vector? plan) (eq? (vector-ref plan 0) 'substring))
+             (let* ((line (vector-ref source-vec sr))
+                    (cmin (vector-ref plan 4))
+                    (cmax (vector-ref plan 5))
+                    (cols (sel-columns line sr sel-start sel-end cmin cmax)))
+               (if (<= (cdr cols) (car cols))
+                   #f
+                   (let ((txt (str-trim (strip-terminal-sequences
+                                         (slice-by-column line (car cols) (- (cdr cols) (car cols)) #t)))))
+                     (if (> (string-length txt) 0) txt #f)))))
+            ((and (vector? plan) (eq? (vector-ref plan 0) 'cells))
+             (let ((txt (tbl-format-selection plan)))
+               (if (> (string-length txt) 0) txt #f)))
+            (else
+             ;; General clean-copy extraction over rows [sr..er]
+             (let* ((raw-rows
+                     (let loop ((r sr) (acc '()))
+                       (if (> r er)
+                           (reverse acc)
+                           (let* ((line (vector-ref source-vec r))
+                                  (cols (sel-columns line r sel-start sel-end 0 (visible-width line))))
+                             (loop (+ r 1) (cons (vector line (car cols) (cdr cols)) acc))))))
+                    (kept (filter (lambda (it) (not (str-contains? (vector-ref it 0) CC-SKIP))) raw-rows))
+                    ;; Map each row to (vector text join? wrap? word? table-id cut-vec)
+                    (parsed
+                     (map (lambda (it)
+                            (let* ((line (vector-ref it 0))
+                                   (s (vector-ref it 1))
+                                   (e (vector-ref it 2))
+                                   (mpos (str-last-index-of line CC-MARK))
+                                   (epos (str-index-of line CC-END))
+                                   (from (max s (if mpos (visible-width (substring line 0 mpos)) 0)))
+                                   (to (if epos (min e (visible-width (substring line 0 epos))) e))
+                                   (tm (cc-parse-table-mark line))
+                                   (txt (strip-terminal-sequences
+                                         (slice-by-column line from (max 0 (- to from)) #t))))
+                              (vector txt
+                                      (str-contains? line CC-JOIN)
+                                      (str-contains? line CC-WRAP)
+                                      (str-contains? line CC-WORD)
+                                      (and tm (vector-ref tm 0))
+                                      (vector line from to (if tm (vector-ref tm 1) -1)))))
+                          kept))
+                    ;; Collapse contiguous runs belonging to the same table
+                    (collapsed
+                     (let loop ((xs parsed) (acc '()))
+                       (if (null? xs)
+                           (reverse acc)
+                           (let ((cur (car xs)))
+                             (if (not (vector-ref cur 4))
+                                 (loop (cdr xs) (cons cur acc))
+                                 (let ((tid (vector-ref cur 4)))
+                                   (let gather ((ys (cdr xs))
+                                                (prev-idx (vector-ref (vector-ref cur 5) 3))
+                                                (run (list (vector-ref cur 5))))
+                                     (if (and (pair? ys)
+                                              (equal? (vector-ref (car ys) 4) tid)
+                                              (> (vector-ref (vector-ref (car ys) 5) 3) prev-idx))
+                                         (gather (cdr ys)
+                                                 (vector-ref (vector-ref (car ys) 5) 3)
+                                                 (cons (vector-ref (car ys) 5) run))
+                                         (let* ((src (tbl-lookup tid))
+                                                (cuts (reverse run))
+                                                (fmt (if src
+                                                         (tbl-extract-run src cuts)
+                                                         (str-join (map (lambda (c)
+                                                                          (strip-terminal-sequences
+                                                                           (slice-by-column (vector-ref c 0)
+                                                                                            (vector-ref c 1)
+                                                                                            (max 0 (- (vector-ref c 2) (vector-ref c 1)))
+                                                                                            #t)))
+                                                                        cuts)
+                                                                   "\n"))))
+                                           (loop ys
+                                                 (if (> (string-length fmt) 0)
+                                                     (cons (vector fmt #f #f #f #f #f) acc)
+                                                     acc)))))))))))
+                    ;; Rejoin wrapped prose & hard-wrapped code lines
+                    (result
+                     (let loop ((xs collapsed) (first? #t) (out ""))
+                       (if (null? xs)
+                           out
+                           (let* ((row (car xs))
+                                  (next-join? (and (pair? (cdr xs)) (vector-ref (cadr xs) 1)))
+                                  (raw-txt (vector-ref row 0))
+                                  (txt (if next-join? raw-txt (str-trim-right raw-txt)))
+                                  (join? (vector-ref row 1))
+                                  (wrap? (vector-ref row 2))
+                                  (word? (vector-ref row 3)))
+                             (cond
+                               (first? (loop (cdr xs) #f txt))
+                               ((or wrap? word?)
+                                (let ((t2 (str-trim-left txt))
+                                      (o2 (str-trim-right out)))
+                                  (loop (cdr xs) #f
+                                        (string-append o2
+                                                       (if (and wrap? (> (string-length o2) 0) (> (string-length t2) 0))
+                                                           " " "")
+                                                       t2))))
+                               (else
+                                (loop (cdr xs) #f
+                                      (string-append out (if join? "" "\n") txt)))))))))
+               (if (> (string-length result) 0) result #f))))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Markdown inline & block parser + renderer (`lines` fenced code blocks)
+;;; ---------------------------------------------------------------------------
+
+(define (render-inline-md text)
+  (let ((len (string-length text)))
+    (let loop ((i 0) (acc '()))
+      (if (>= i len)
+          (apply string-append (reverse acc))
+          (let ((c (string-ref text i)))
+            (cond
+              ;; Escaped character
+              ((and (char=? c #\\) (< (+ i 1) len))
+               (loop (+ i 2) (cons (string (string-ref text (+ i 1))) acc)))
+              ;; Inline code `...`
+              ((char=? c #\`)
+               (let ((close (str-index-of text "`" (+ i 1))))
+                 (if close
+                     (loop (+ close 1)
+                           (cons (theme-fg 'literal (substring text (+ i 1) close)) acc))
+                     (loop (+ i 1) (cons "`" acc)))))
+              ;; Bold **...**
+              ((and (char=? c #\*) (< (+ i 1) len) (char=? (string-ref text (+ i 1)) #\*))
+               (let ((close (str-index-of text "**" (+ i 2))))
+                 (if (and close (> close (+ i 2)))
+                     (loop (+ close 2)
+                           (cons (theme-bold (render-inline-md (substring text (+ i 2) close))) acc))
+                     (loop (+ i 2) (cons "**" acc)))))
+              ;; Strikethrough ~~...~~
+              ((and (char=? c #\~) (< (+ i 1) len) (char=? (string-ref text (+ i 1)) #\~))
+               (let ((close (str-index-of text "~~" (+ i 2))))
+                 (if (and close (> close (+ i 2)))
+                     (loop (+ close 2)
+                           (cons (theme-strike (render-inline-md (substring text (+ i 2) close))) acc))
+                     (loop (+ i 2) (cons "~~" acc)))))
+              ;; Italic *...*
+              ((char=? c #\*)
+               (let ((close (str-index-of text "*" (+ i 1))))
+                 (if (and close (> close (+ i 1))
+                          (not (char=? (string-ref text (+ i 1)) #\space)))
+                     (loop (+ close 1)
+                           (cons (theme-italic (render-inline-md (substring text (+ i 1) close))) acc))
+                     (loop (+ i 1) (cons "*" acc)))))
+              ;; Link [label](url)
+              ((char=? c #\[)
+               (let ((rb (str-index-of text "](" (+ i 1))))
+                 (if rb
+                     (let ((rp (str-index-of text ")" (+ rb 2))))
+                       (if rp
+                           (let ((lbl (substring text (+ i 1) rb))
+                                 (url (substring text (+ rb 2) rp)))
+                             (loop (+ rp 1)
+                                   (cons (string-append
+                                          (theme-fg 'accent (theme-underline lbl))
+                                          (theme-fg 'dim " (")
+                                          (theme-fg 'teal url)
+                                          (theme-fg 'dim ")"))
+                                         acc)))
+                           (loop (+ i 1) (cons "[" acc))))
+                     (loop (+ i 1) (cons "[" acc)))))
+              (else
+               (loop (+ i 1) (cons (string c) acc)))))))))
+
+;; Split a Markdown pipe-table row respecting escaped `\|`.
+(define (md-split-table-row line)
+  (let* ((t (str-trim line))
+         (t1 (if (str-prefix? "|" t) (substring t 1) t))
+         (t2 (if (and (str-suffix? "|" t1)
+                      (not (str-suffix? "\\|" t1)))
+                 (substring t1 0 (- (string-length t1) 1))
+                 t1))
+         (len (string-length t2)))
+    (let loop ((i 0) (start 0) (acc '()))
+      (cond
+        ((>= i len)
+         (reverse (cons (str-trim (substring t2 start len)) acc)))
+        ((and (char=? (string-ref t2 i) #\|)
+              (not (and (> i 0) (char=? (string-ref t2 (- i 1)) #\\))))
+         (loop (+ i 1) (+ i 1) (cons (str-trim (substring t2 start i)) acc)))
+        (else (loop (+ i 1) start acc))))))
+
+(define (md-table-sep-aligns line)
+  (let ((cells (md-split-table-row line)))
+    (if (null? cells)
+        #f
+        (let loop ((cs cells) (acc '()))
+          (if (null? cs)
+              (reverse acc)
+              (let ((c (str-trim (car cs))))
+                (if (or (< (string-length c) 3)
+                        (not (let chk ((i 0))
+                               (or (= i (string-length c))
+                                   (let ((ch (string-ref c i)))
+                                     (and (or (char=? ch #\-) (char=? ch #\:))
+                                          (chk (+ i 1))))))))
+                    #f
+                    (let* ((l? (char=? (string-ref c 0) #\:))
+                           (r? (char=? (string-ref c (- (string-length c) 1)) #\:))
+                           (al (cond ((and l? r?) 'center)
+                                     (l? 'left)
+                                     (r? 'right)
+                                     (else 'none))))
+                      (loop (cdr cs) (cons al acc))))))))))
+
+(define (md-render-table header-cells aligns body-rows width)
+  (let* ((ncols (length header-cells))
+         (all-raw (cons header-cells
+                        (map (lambda (r)
+                               (let loop ((xs r) (k ncols) (acc '()))
+                                 (cond
+                                   ((= k 0) (reverse acc))
+                                   ((null? xs) (loop '() (- k 1) (cons "" acc)))
+                                   (else (loop (cdr xs) (- k 1) (cons (car xs) acc))))))
+                             body-rows)))
+         (md-rows (list->vector (map (lambda (r) (list->vector (map tbl-escape-md-cell r))) all-raw)))
+         (styled-rows (map (lambda (r) (map (lambda (c) (render-inline-md (tbl-unescape-pipe c))) r)) all-raw))
+         (plain-rows (list->vector (map (lambda (r) (list->vector (map (lambda (s) (str-trim (strip-terminal-sequences s))) r))) styled-rows)))
+         (align-vec (list->vector aligns))
+         (align-specs (list->vector (map tbl-align-spec aligns)))
+         (align-row (tbl-format-pipe-row (vector->list align-specs)))
+         (markdown (str-join
+                    (cons (tbl-format-pipe-row (vector->list (vector-ref md-rows 0)))
+                          (cons align-row
+                                (let loop ((r 1) (acc '()))
+                                  (if (= r (vector-length md-rows))
+                                      (reverse acc)
+                                      (loop (+ r 1)
+                                            (cons (tbl-format-pipe-row (vector->list (vector-ref md-rows r))) acc))))))
+                    "\n"))
+         ;; Minimum width for box drawing: 1 border + 3 per col (space + 1 char + space + border)
+         (min-box-w (+ 1 (* ncols 4))))
+    (if (< width min-box-w)
+        ;; Narrow fallback: plain Markdown lines
+        (map (lambda (l) (theme-fg 'text l)) (str-split-lines markdown))
+        (let* ((natural
+                (let ((ws (make-vector ncols 1)))
+                  (for-each
+                   (lambda (row)
+                     (let loop ((cs row) (c 0))
+                       (when (and (pair? cs) (< c ncols))
+                         (vector-set! ws c (max (vector-ref ws c) (visible-width (car cs))))
+                         (loop (cdr cs) (+ c 1)))))
+                   styled-rows)
+                  ws))
+               (avail (- width (+ 1 (* ncols 3))))
+               ;; Shrink widest columns until sum <= avail
+               (col-ws
+                (let ((ws (vector-copy natural)))
+                  (let loop ()
+                    (let ((tot (let s ((c 0) (acc 0))
+                                 (if (= c ncols) acc (s (+ c 1) (+ acc (vector-ref ws c)))))))
+                      (if (<= tot avail)
+                          ws
+                          (let ((best (let f ((c 1) (b 0))
+                                        (if (= c ncols) b
+                                            (f (+ c 1) (if (> (vector-ref ws c) (vector-ref ws b)) c b))))))
+                            (if (<= (vector-ref ws best) 1)
+                                ws
+                                (begin (vector-set! ws best (- (vector-ref ws best) 1))
+                                       (loop)))))))))
+               ;; Border column positions (relative to table start)
+               (borders
+                (let ((bv (make-vector (+ ncols 1) 0)))
+                  (let loop ((c 0) (pos 0))
+                    (vector-set! bv c pos)
+                    (when (< c ncols)
+                      (loop (+ c 1) (+ pos (vector-ref col-ws c) 3))))
+                  bv))
+               (dim (lambda (s) (theme-fg 'dim s)))
+               (make-rule
+                (lambda (l mid r)
+                  (dim (string-append
+                        l
+                        (str-join
+                         (let loop ((c 0) (acc '()))
+                           (if (= c ncols)
+                               (reverse acc)
+                               (loop (+ c 1) (cons (str-repeat "─" (+ (vector-ref col-ws c) 2)) acc))))
+                         mid)
+                        r))))
+               ;; Wrap every cell of every row
+               (wrapped-rows
+                (map (lambda (row row-idx)
+                       (let loop ((cs row) (c 0) (acc '()))
+                         (if (= c ncols)
+                             (reverse acc)
+                             (let* ((cw (vector-ref col-ws c))
+                                    (cell (if (= row-idx 0) (theme-bold (car cs)) (car cs)))
+                                    (parts (wrap-text-with-ansi cell cw))
+                                    (al (vector-ref align-vec c))
+                                    (aligned (map (lambda (p) (tbl-align-cell p cw al))
+                                                  (if (null? parts) (list "") parts))))
+                               (loop (cdr cs) (+ c 1) (cons aligned acc))))))
+                     styled-rows
+                     (let iota ((i 0) (n (length styled-rows)))
+                       (if (= i n) '() (cons i (iota (+ i 1) n))))))
+               (body-wraps? (any (lambda (wr) (any (lambda (cell-ls) (> (length cell-ls) 1)) wr))
+                                 (cdr wrapped-rows)))
+               (emit-row-lines
+                (lambda (wr)
+                  (let ((h (apply max (map length wr))))
+                    (let loop ((k 0) (acc '()))
+                      (if (= k h)
+                          (reverse acc)
+                          (let ((cells
+                                 (let cloop ((cs wr) (c 0) (cacc '()))
+                                   (if (null? cs)
+                                       (reverse cacc)
+                                       (let* ((ls (car cs))
+                                              (txt (if (< k (length ls))
+                                                       (list-ref ls k)
+                                                       (make-string (vector-ref col-ws c) #\space))))
+                                         (cloop (cdr cs) (+ c 1) (cons (string-append " " txt " ") cacc)))))))
+                            (loop (+ k 1)
+                                  (cons (string-append (dim "│") (str-join cells (dim "│")) (dim "│"))
+                                        acc))))))))
+               ;; Build lines + parallel line-row classification
+               (built
+                (let ((top (make-rule "┌" "┬" "┐"))
+                      (mid (make-rule "├" "┼" "┤"))
+                      (bot (make-rule "└" "┴" "┘"))
+                      (hdr-ls (emit-row-lines (car wrapped-rows))))
+                  (let loop ((brows (cdr wrapped-rows)) (ridx 1)
+                             (lacc (append (list mid) (reverse hdr-ls) (list top)))
+                             (racc (append (list -1) (make-list (length hdr-ls) 0) (list -1))))
+                    (if (null? brows)
+                        (cons (reverse (cons bot lacc))
+                              (list->vector (reverse (cons -1 racc))))
+                        (let ((rls (emit-row-lines (car brows)))
+                              (has-more? (pair? (cdr brows))))
+                          (loop (cdr brows) (+ ridx 1)
+                                (append (if (and body-wraps? has-more?) (list mid) '())
+                                        (reverse rls) lacc)
+                                (append (if (and body-wraps? has-more?) (list -1) '())
+                                        (make-list (length rls) ridx) racc)))))))
+               (lines (car built))
+               (line-row (cdr built))
+               (last-border (- (length lines) 1))
+               (id (fnv1a-hex (string-append (number->string width) "\n"
+                                             (number->string (length lines)) "\n"
+                                             markdown)))
+               (src (make-table-source id markdown md-rows plain-rows
+                                       align-specs align-row line-row last-border borders)))
+          (tbl-register! src)
+          (let loop ((ls lines) (idx 0) (acc '()))
+            (if (null? ls)
+                (reverse acc)
+                (loop (cdr ls) (+ idx 1)
+                      (cons (string-append (cc-table-mark id idx) (car ls)) acc))))))))
+
+;; Fenced code block (`lines` style ONLY per user decision).
+(define (md-render-code-block lang code-text width)
+  (let* ((dim (lambda (s) (theme-fg 'dim s)))
+         (label (if (and lang (> (string-length lang) 0))
+                    (string-append "─ " lang " ")
+                    ""))
+         (top-rule (string-append CC-SKIP (dim (string-append label (str-repeat "─" (max 0 (- width (visible-width label))))))))
+         (bot-rule (string-append CC-SKIP (dim (str-repeat "─" width))))
+         (src-lines (str-split-lines code-text))
+         (body
+          (append-map
+           (lambda (sline)
+             (let* ((styled (theme-fg 'text sline))
+                    (parts (cc-hard-wrap styled width)))
+               (let loop ((ps parts) (idx 0) (acc '()))
+                 (if (null? ps)
+                     (reverse acc)
+                     (loop (cdr ps) (+ idx 1)
+                           (cons (string-append (if (= idx 0) CC-MARK (string-append CC-MARK CC-JOIN))
+                                                (car ps)
+                                                CC-END)
+                                 acc))))))
+           src-lines)))
+    (append (list top-rule CC-SKIP) body (list CC-SKIP bot-rule))))
+
+(define (md-hr-line? line)
+  (let ((t (str-trim line)))
+    (and (>= (string-length t) 3)
+         (let ((ch (string-ref t 0)))
+           (and (or (char=? ch #\-) (char=? ch #\*) (char=? ch #\_))
+                (let loop ((i 0) (cnt 0))
+                  (if (= i (string-length t))
+                      (>= cnt 3)
+                      (let ((c (string-ref t i)))
+                        (cond
+                          ((char=? c ch) (loop (+ i 1) (+ cnt 1)))
+                          ((char=? c #\space) (loop (+ i 1) cnt))
+                          (else #f))))))))))
+
+(define (md-heading-parse line)
+  (let ((len (string-length line)))
+    (let loop ((i 0))
+      (if (and (< i len) (< i 6) (char=? (string-ref line i) #\#))
+          (loop (+ i 1))
+          (if (and (> i 0) (< i len) (char=? (string-ref line i) #\space))
+              (cons i (str-trim (substring line (+ i 1))))
+              #f)))))
+
+(define (md-list-prefix line)
+  ;; Returns (cons bullet-str rest-str) or #f
+  (let* ((len (string-length line))
+         (indent (let loop ((i 0))
+                   (if (and (< i len) (char=? (string-ref line i) #\space))
+                       (loop (+ i 1)) i)))
+         (rem (substring line indent)))
+    (cond
+      ((and (>= (string-length rem) 2)
+            (or (char=? (string-ref rem 0) #\-)
+                (char=? (string-ref rem 0) #\*)
+                (char=? (string-ref rem 0) #\+))
+            (char=? (string-ref rem 1) #\space))
+       (cons (string-append (make-string indent #\space) (string (string-ref rem 0)) " ")
+             (substring rem 2)))
+      (else
+       ;; Ordered list "1. "
+       (let loop ((i 0))
+         (cond
+           ((and (< i (string-length rem)) (char-numeric? (string-ref rem i)))
+            (loop (+ i 1)))
+           ((and (> i 0) (< (+ i 1) (string-length rem))
+                 (char=? (string-ref rem i) #\.)
+                 (char=? (string-ref rem (+ i 1)) #\space))
+            (cons (string-append (make-string indent #\space) (substring rem 0 (+ i 2)))
+                  (substring rem (+ i 2))))
+           (else #f)))))))
+
+(define (md-block-start? lines i)
+  (let ((line (vector-ref lines i))
+        (n (vector-length lines)))
+    (or (string=? (str-trim line) "")
+        (str-prefix? "```" (str-trim-left line))
+        (md-heading-parse line)
+        (md-hr-line? line)
+        (str-prefix? ">" (str-trim-left line))
+        (md-list-prefix line)
+        (and (str-contains? line "|")
+             (< (+ i 1) n)
+             (md-table-sep-aligns (vector-ref lines (+ i 1)))))))
+
+;; Render Markdown text at `width` with horizontal `padding-x` margin (default 1).
+;; Returns list of styled lines with clean-copy markers attached.
+(define (render-markdown text width #!optional (padding-x 1))
+  (let* ((inner (max 4 (- width (* 2 padding-x))))
+         (pad (make-string (max 0 padding-x) #\space))
+         (lines (list->vector (str-split-lines text)))
+         (n (vector-length lines))
+         (finish-line
+          (lambda (l)
+            (cond
+              ((or (str-contains? l CC-MARK) (str-contains? l CC-SKIP) (cc-has-table-mark? l))
+               (string-append pad l))
+              ((= padding-x 0)
+               (cc-mark-margin l 0))
+              (else
+               (cc-mark-margin (string-append pad l) padding-x))))))
+    (let loop ((i 0) (acc '()))
+      (if (>= i n)
+          (map finish-line (reverse acc))
+          (let* ((line (vector-ref lines i))
+                 (trimmed (str-trim line)))
+            (cond
+              ;; Blank line
+              ((string=? trimmed "")
+               (loop (+ i 1) (cons "" acc)))
+              ;; Fenced code block ```lang
+              ((str-prefix? "```" (str-trim-left line))
+               (let* ((tl (str-trim-left line))
+                      (lang (str-trim (substring tl 3))))
+                 (let scan ((j (+ i 1)) (cacc '()))
+                   (if (or (>= j n) (str-prefix? "```" (str-trim-left (vector-ref lines j))))
+                       (let* ((code-txt (str-join (reverse cacc) "\n"))
+                              (rendered (md-render-code-block lang code-txt inner))
+                              (next-i (if (< j n) (+ j 1) j))
+                              (sep (if (and (< next-i n) (not (string=? (str-trim (vector-ref lines next-i)) "")))
+                                       (list "") '())))
+                         (loop next-i (append (reverse sep) (reverse rendered) acc)))
+                       (scan (+ j 1) (cons (vector-ref lines j) cacc))))))
+              ;; Heading
+              ((md-heading-parse line)
+               => (lambda (h)
+                    (let* ((styled (theme-fg 'accent (theme-bold (render-inline-md (cdr h)))))
+                           (wrapped (cc-wrap-prose styled inner)))
+                      (loop (+ i 1) (append (reverse wrapped) acc)))))
+              ;; Horizontal rule
+              ((md-hr-line? line)
+               (loop (+ i 1) (cons (string-append CC-SKIP (theme-fg 'dim (str-repeat "─" inner))) acc)))
+              ;; Box-drawn Markdown table
+              ((and (str-contains? line "|")
+                    (< (+ i 1) n)
+                    (md-table-sep-aligns (vector-ref lines (+ i 1))))
+               => (lambda (aligns)
+                    (let ((hdr (md-split-table-row line)))
+                      (let scan ((j (+ i 2)) (bacc '()))
+                        (if (and (< j n)
+                                 (not (string=? (str-trim (vector-ref lines j)) ""))
+                                 (str-contains? (vector-ref lines j) "|"))
+                            (scan (+ j 1) (cons (md-split-table-row (vector-ref lines j)) bacc))
+                            (let ((rendered (md-render-table hdr aligns (reverse bacc) inner)))
+                              (loop j (append (reverse rendered) acc))))))))
+              ;; Blockquote > ...
+              ((str-prefix? ">" (str-trim-left line))
+               (let scan ((j i) (qacc '()))
+                 (if (and (< j n) (str-prefix? ">" (str-trim-left (vector-ref lines j))))
+                     (let* ((ql (str-trim-left (vector-ref lines j)))
+                            (rest (if (and (> (string-length ql) 1) (char=? (string-ref ql 1) #\space))
+                                      (substring ql 2)
+                                      (substring ql 1))))
+                       (scan (+ j 1) (cons rest qacc)))
+                     (let* ((inner-q (render-markdown (str-join (reverse qacc) "\n") (max 4 (- inner 2)) 0))
+                            (bar (string-append (theme-fg 'dim "┃ ") CC-MARK))
+                            (prefixed (map (lambda (ql)
+                                             (if (cc-has-table-mark? ql)
+                                                 (string-append (theme-fg 'dim "┃ ") ql)
+                                                 (string-append bar (theme-fg 'comment ql))))
+                                           inner-q)))
+                       (loop j (append (reverse prefixed) acc))))))
+              ;; List item
+              ((md-list-prefix line)
+               => (lambda (lp)
+                    (let* ((bullet (car lp))
+                           (bw (visible-width bullet))
+                           (hang (make-string bw #\space))
+                           (content-w (max 4 (- inner bw)))
+                           (styled (render-inline-md (cdr lp)))
+                           (wrapped (cc-wrap-prose styled content-w))
+                           (rows
+                            (let rloop ((rs wrapped) (first? #t) (racc '()))
+                              (if (null? rs)
+                                  (reverse racc)
+                                  (let ((r (car rs)))
+                                    (if first?
+                                        (rloop (cdr rs) #f
+                                               (cons (string-append (theme-fg 'dim bullet) r) racc))
+                                        ;; Keep CC-WRAP/CC-WORD before hanging indent
+                                        (let* ((wmark (cond ((str-prefix? CC-WRAP r) CC-WRAP)
+                                                            ((str-prefix? CC-WORD r) CC-WORD)
+                                                            (else "")))
+                                               (body (substring r (string-length wmark))))
+                                          (rloop (cdr rs) #f
+                                                 (cons (string-append wmark hang body) racc)))))))))
+                      (loop (+ i 1) (append (reverse rows) acc)))))
+              ;; Normal paragraph (collect consecutive non-block lines; preserve explicit line breaks)
+              (else
+               (let* ((styled (theme-fg 'text (render-inline-md line)))
+                      (wrapped (cc-wrap-prose styled inner)))
+                 (loop (+ i 1) (append (reverse wrapped) acc))))))))))

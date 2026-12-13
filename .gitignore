@@ -1,0 +1,13 @@
+/scsh
+/scsh-core
+/build/
+/result
+/result-*
+*.o
+*.so
+*.import.scm
+*.link
+*.c
+!nix/*.c
+!tests/*.c
+.scsh/

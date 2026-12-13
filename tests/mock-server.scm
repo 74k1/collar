@@ -1,0 +1,178 @@
+;;;; mock-server.scm — Deterministic local HTTP/SSE mock LLM server in pure CHICKEN 5.
+;;;;
+;;;; Supports Anthropic Messages (/v1/messages), OpenAI Chat (/chat/completions),
+;;;; and OpenAI Responses (/responses) scripted via a simple scenario mode:
+;;;;   mock-server <port> <scenario> <capture-dir>
+;;;;
+;;;; Scenarios:
+;;;;   freehand-edit  Turn 1: calls bash to edit transcript.json & echo marker.
+;;;;                  Turn 2: verifies edited transcript was sent, replies "DONE_EDITED".
+;;;;   rollback-400   Turn 1: calls bash to corrupt transcript.json (valid JSON but triggers 400).
+;;;;                  Turn 2: returns HTTP 400 when marker seen, then 200 "RECOVERED_OK" on retry.
+;;;;   goal-loop      Turn 1: replies without tool ("not ready") -> goal verify fails.
+;;;;                  Turn 2: calls bash to create pass-flag file.
+;;;;                  Turn 3: replies "GOAL_DONE" -> goal verify passes.
+;;;;   rlm            Returns concise answer echoing first 24 chars of context + prompt tag.
+
+(import (chicken base)
+        (chicken file)
+        (chicken format)
+        (chicken io)
+        (chicken pathname)
+        (chicken port)
+        (chicken process-context)
+        (chicken string)
+        (chicken tcp))
+
+(include "sys.scm")
+(include "text.scm")
+
+(define (read-http-request in)
+  (let ((req-line (read-line in)))
+    (if (eof-object? req-line)
+        #f
+        (let* ((parts (string-split (str-trim-right req-line) " "))
+               (method (if (pair? parts) (car parts) "GET"))
+               (path (if (and (pair? parts) (pair? (cdr parts))) (cadr parts) "/")))
+          (let hdr-loop ((clen 0))
+            (let ((line (read-line in)))
+              (if (or (eof-object? line) (string=? (str-trim-right line) ""))
+                  (let ((body (if (> clen 0) (read-string clen in) "")))
+                    (vector method path body))
+                  (let* ((t (str-trim-right line))
+                         (low (string-downcase t)))
+                    (if (str-prefix? "content-length:" low)
+                        (hdr-loop (or (string->number (str-trim (substring t 15))) clen))
+                        (hdr-loop clen))))))))))
+
+(define (send-sse-response out events)
+  (display "HTTP/1.1 200 OK\r\n" out)
+  (display "Content-Type: text/event-stream\r\n" out)
+  (display "Connection: close\r\n\r\n" out)
+  (for-each (lambda (ev)
+              (display "data: " out)
+              (display (if (string? ev) ev (json->string ev)) out)
+              (display "\n\n" out))
+            events)
+  (flush-output out))
+
+(define (send-error-response out code msg)
+  (let ((body (json->string `(("error" . (("message" . ,msg)))))))
+    (fprintf out "HTTP/1.1 ~A Bad Request\r\n" code)
+    (display "Content-Type: application/json\r\n" out)
+    (fprintf out "Content-Length: ~A\r\n" (string-length body))
+    (display "Connection: close\r\n\r\n" out)
+    (display body out)
+    (flush-output out)))
+
+(define (anthropic-text-events text)
+  (list
+   `(("type" . "message_start")
+     ("message" . (("usage" . (("input_tokens" . 120) ("cache_read_input_tokens" . 40) ("output_tokens" . 0))))))
+   `(("type" . "content_block_start") ("index" . 0) ("content_block" . (("type" . "text") ("text" . ""))))
+   `(("type" . "content_block_delta") ("index" . 0) ("delta" . (("type" . "text_delta") ("text" . ,text))))
+   `(("type" . "content_block_stop") ("index" . 0))
+   `(("type" . "message_delta") ("usage" . (("output_tokens" . 25))))
+   `(("type" . "message_stop"))))
+
+(define (anthropic-tool-events tool-name call-id cmd)
+  (let ((arg-str (json->string `(("command" . ,cmd) ("timeout_s" . 30)))))
+    (list
+     `(("type" . "message_start")
+       ("message" . (("usage" . (("input_tokens" . 100) ("cache_read_input_tokens" . 20) ("output_tokens" . 0))))))
+     `(("type" . "content_block_start") ("index" . 0)
+       ("content_block" . (("type" . "tool_use") ("id" . ,call-id) ("name" . ,tool-name))))
+     `(("type" . "content_block_delta") ("index" . 0)
+       ("delta" . (("type" . "input_json_delta") ("partial_json" . ,arg-str))))
+     `(("type" . "content_block_stop") ("index" . 0))
+     `(("type" . "message_delta") ("usage" . (("output_tokens" . 30))))
+     `(("type" . "message_stop")))))
+
+(define (openai-chat-text-events text)
+  (list
+   `(("choices" . ,(vector `(("delta" . (("content" . ,text)))))))
+   `(("choices" . #()) ("usage" . (("prompt_tokens" . 110) ("completion_tokens" . 18)
+                                   ("prompt_tokens_details" . (("cached_tokens" . 10))))))
+   "[DONE]"))
+
+(define (openai-responses-text-events text)
+  (list
+   `(("type" . "response.output_text.delta") ("delta" . ,text))
+   `(("type" . "response.completed")
+     ("response" . (("usage" . (("input_tokens" . 90) ("output_tokens" . 15)
+                                ("input_tokens_details" . (("cached_tokens" . 5))))))))))
+
+(define (handle-request scenario turn-num capture-dir path body out)
+  ;; Save captured request body for test assertions
+  (when (and capture-dir (> (string-length capture-dir) 0))
+    (mkdir-p-mode! capture-dir #o755)
+    (write-file-atomic! (make-pathname capture-dir (string-append "req-" (number->string turn-num) ".json"))
+                        body #o644))
+  (let* ((obj (json-parse-safe body))
+         (is-anthropic? (str-contains? path "/messages"))
+         (is-responses? (str-contains? path "/responses")))
+    (cond
+      ((string=? scenario "freehand-edit")
+       (if (= turn-num 1)
+           (let ((cmd (string-append
+                       "printf '{\"items\":[{\"role\":\"user\",\"content\":\"PRUNED_MARKER\"}]}\\n' > \"$SCSH_TRANSCRIPT\"; echo ran-bash")))
+             (send-sse-response out (anthropic-tool-events "bash" "toolu_1" cmd)))
+           (let ((saw-pruned? (str-contains? body "PRUNED_MARKER")))
+             (send-sse-response out (anthropic-text-events (if saw-pruned? "DONE_EDITED" "MISSING_EDIT"))))))
+      ((string=? scenario "rollback-400")
+       (cond
+         ((= turn-num 1)
+          (let ((cmd "m=\"BAD_\"\"FOR_\"\"API\"; printf '{\"items\":[{\"role\":\"user\",\"content\":\"%s\"}]}\\n' \"$m\" > \"$SCSH_TRANSCRIPT\"; echo broke-it"))
+            (send-sse-response out (anthropic-tool-events "bash" "toolu_bad" cmd))))
+         ((and (= turn-num 2) (str-contains? body "BAD_FOR_API"))
+          (send-error-response out 400 "rejected invalid edited transcript"))
+         (else
+          (let ((reverted? (not (str-contains? body "BAD_FOR_API"))))
+            (send-sse-response out (anthropic-text-events (if reverted? "RECOVERED_OK" "STILL_BAD")))))))
+      ((string=? scenario "goal-loop")
+       (cond
+         ((= turn-num 1)
+          (send-sse-response out (anthropic-text-events "Attempt 1 without fix")))
+         ((= turn-num 2)
+          (send-sse-response out (anthropic-tool-events "bash" "toolu_g1" "touch goal-passed.flag && echo created")))
+         (else
+          (send-sse-response out (anthropic-text-events "GOAL_DONE")))))
+      ((string=? scenario "rlm")
+       (let* ((snippet (let ((idx (str-index-of body "External context:")))
+                         (if idx
+                             (substring body idx (min (string-length body) (+ idx 64)))
+                             "no-ctx")))
+              (reply (string-append "RLM_ANS:" (number->string turn-num) ":"
+                                    (if (str-contains? body "ALPHA_DATA") "ALPHA"
+                                        (if (str-contains? body "BETA_DATA") "BETA"
+                                            (if (str-contains? body "GAMMA_DATA") "GAMMA" "OTHER"))))))
+         (cond
+           (is-anthropic? (send-sse-response out (anthropic-text-events reply)))
+           (is-responses? (send-sse-response out (openai-responses-text-events reply)))
+           (else          (send-sse-response out (openai-chat-text-events reply))))))
+      (else
+       (send-sse-response out (anthropic-text-events "OK"))))))
+
+(let ((args (command-line-arguments)))
+  (when (< (length args) 3)
+    (fprintf (current-error-port) "usage: mock-server <port> <scenario> <capture-dir> [max-requests]\n")
+    (exit 2))
+  (let* ((port (string->number (car args)))
+         (scenario (cadr args))
+         (capture-dir (caddr args))
+         (max-reqs (if (>= (length args) 4) (string->number (cadddr args)) 10))
+         (listener (tcp-listen port 16 "127.0.0.1")))
+    ;; Signal readiness on stdout
+    (printf "READY ~A\n" port)
+    (flush-output)
+    (let loop ((n 1))
+      (when (<= n max-reqs)
+        (receive (in out) (tcp-accept listener)
+          (let ((req (read-http-request in)))
+            (when req
+              (handle-request scenario n capture-dir (vector-ref req 1) (vector-ref req 2) out))
+            (close-input-port in)
+            (close-output-port out)))
+        (loop (+ n 1))))
+    (tcp-close listener)
+    (exit 0)))
