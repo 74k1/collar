@@ -312,6 +312,31 @@
   (check-true "blockquote rail stays unhighlighted"
               (not (str-contains? (cdar (cdr res)) "«┃"))))
 
+;; Streaming Markdown fuzz: render every single character prefix (1..N) of a
+;; 5-column table + prose + code + quote across narrow/normal/wide widths.
+(let* ((stream-doc
+        (string-append
+         "Here's the comparison of the three mechanisms:\n\n"
+         "| Mechanism | Command / Location | Scope & lifetime | Best for | Provenance / Notes |\n"
+         "| :--- | :--- | :---: | ---: | --- |\n"
+         "| **KB** | `scsh kb` | workspace + global | facts & rules | `why` proof trees |\n"
+         "| **RLM** | `scsh rlm` | session traces | large files | pipe \\| escaped |\n"
+         "| **Plan** | `scsh plan` | `.scsh/plan.sexp` | multi-step | `:receipt` |\n\n"
+         "> quoted | pipe\n> ---\n\n"
+         "```scheme\n(display \"streaming\")\n```\n"))
+       (n (string-length stream-doc))
+       (ok? (let loop ((i 1))
+              (if (> i n)
+                  #t
+                  (let ((sub (substring stream-doc 0 i)))
+                    (for-each (lambda (w) (render-markdown sub w 1)) '(12 40 80 240))
+                    (loop (+ i 1)))))))
+  (check-true "streaming Markdown renders every partial table/block prefix without crashing" ok?))
+;; Also directly test mismatched column counts passed to md-render-table
+(check-true "md-render-table tolerates fewer/more aligns than header cells"
+            (and (pair? (md-render-table '("A" "B" "C" "D" "E") '(left) '(("1")) 80))
+                 (pair? (md-render-table '("A" "B") '(left center right none) '(("1" "2" "3")) 80))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; 5. Freehand Wire Schemas (strictly 1 tool across all 3 protocols)
 ;;; ---------------------------------------------------------------------------

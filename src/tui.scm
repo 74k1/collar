@@ -1822,58 +1822,65 @@
          (evs (make-s32vector 4 POLLIN))
          (revs (make-s32vector 4 0)))
     ;; Enter alt screen & paint frame 0 immediately in one synchronized burst
-    (tty-write-all (string-append TERM-ENTER-ALT TERM-NO-AUTOWRAP TERM-BRACKET-ON
-                                  TERM-FOCUS-ON (tui-mouse-enable-seq)
-                                  "\x1b[2J\x1b[H" TERM-CURSOR-HIDE))
-    (tui-render-frame! ts)
-    ;; Event loop
-    (let loop ()
-      (unless (ts-quit? ts)
-        (let ((nfds 0))
-          ;; fd 0: stdin
-          (s32vector-set! fds nfds 0)
-          (s32vector-set! evs nfds POLLIN)
-          (set! nfds (+ nfds 1))
-          ;; SIGWINCH self-pipe
-          (when (>= winch-fd 0)
-            (s32vector-set! fds nfds winch-fd)
-            (s32vector-set! evs nfds POLLIN)
-            (set! nfds (+ nfds 1)))
-          ;; Active LLM SSE fd
-          (when (and (ts-stream ts) (>= (ps-fd (ts-stream ts)) 0))
-            (s32vector-set! fds nfds (ps-fd (ts-stream ts)))
-            (s32vector-set! evs nfds POLLIN)
-            (set! nfds (+ nfds 1)))
-          ;; Active shell child fd
-          (when (and (ts-tool-job ts) (>= (sj-fd (car (ts-tool-job ts))) 0))
-            (s32vector-set! fds nfds (sj-fd (car (ts-tool-job ts))))
-            (s32vector-set! evs nfds POLLIN)
-            (set! nfds (+ nfds 1)))
-          (let ((to (tui-compute-timeout-ms ts)))
-            (sys-poll fds evs revs nfds to))
-          ;; Drain stdin only when poll reports input or hangup
-          (when (not (= (bitwise-and (s32vector-ref revs 0) (bitwise-ior POLLIN POLLHUP)) 0))
-            (let read-in ()
-              (let ((chunk (fd-read-nb 0 4096)))
-                (cond
-                  ((not chunk) (ts-quit?-set! ts #t))
-                  ((> (string-length chunk) 0)
-                   (ts-in-buf-set! ts (string-append (ts-in-buf ts) chunk))
-                   (read-in))))))
-          (tui-drain-input! ts)
-          ;; Handle resize
-          (when (sigwinch-drain!)
-            (let ((nsz (tty-size)))
-              (ts-cols-set! ts (car nsz))
-              (ts-rows-set! ts (cdr nsz))
-              (ts-dirty?-set! ts #t)))
-          ;; Tick async streams, shell tool, spinner & timers
-          (tui-tick-async! ts)
-          ;; Paint if dirty
-          (when (and (ts-dirty? ts) (not (ts-quit? ts)))
-            (tui-render-frame! ts))
-          (loop))))
-    ;; Clean shutdown
-    (tui-cancel-active! ts)
-    (tty-leave-raw!)
-    0))
+    (handle-exceptions exn
+      (begin
+        (tui-cancel-active! ts)
+        (tty-leave-raw!)
+        (fprintf (current-error-port) "scsh: fatal UI error: ~A\n" exn)
+        1)
+      (begin
+        (tty-write-all (string-append TERM-ENTER-ALT TERM-NO-AUTOWRAP TERM-BRACKET-ON
+                                      TERM-FOCUS-ON (tui-mouse-enable-seq)
+                                      "\x1b[2J\x1b[H" TERM-CURSOR-HIDE))
+        (tui-render-frame! ts)
+        ;; Event loop
+        (let loop ()
+          (unless (ts-quit? ts)
+            (let ((nfds 0))
+              ;; fd 0: stdin
+              (s32vector-set! fds nfds 0)
+              (s32vector-set! evs nfds POLLIN)
+              (set! nfds (+ nfds 1))
+              ;; SIGWINCH self-pipe
+              (when (>= winch-fd 0)
+                (s32vector-set! fds nfds winch-fd)
+                (s32vector-set! evs nfds POLLIN)
+                (set! nfds (+ nfds 1)))
+              ;; Active LLM SSE fd
+              (when (and (ts-stream ts) (>= (ps-fd (ts-stream ts)) 0))
+                (s32vector-set! fds nfds (ps-fd (ts-stream ts)))
+                (s32vector-set! evs nfds POLLIN)
+                (set! nfds (+ nfds 1)))
+              ;; Active shell child fd
+              (when (and (ts-tool-job ts) (>= (sj-fd (car (ts-tool-job ts))) 0))
+                (s32vector-set! fds nfds (sj-fd (car (ts-tool-job ts))))
+                (s32vector-set! evs nfds POLLIN)
+                (set! nfds (+ nfds 1)))
+              (let ((to (tui-compute-timeout-ms ts)))
+                (sys-poll fds evs revs nfds to))
+              ;; Drain stdin only when poll reports input or hangup
+              (when (not (= (bitwise-and (s32vector-ref revs 0) (bitwise-ior POLLIN POLLHUP)) 0))
+                (let read-in ()
+                  (let ((chunk (fd-read-nb 0 4096)))
+                    (cond
+                      ((not chunk) (ts-quit?-set! ts #t))
+                      ((> (string-length chunk) 0)
+                       (ts-in-buf-set! ts (string-append (ts-in-buf ts) chunk))
+                       (read-in))))))
+              (tui-drain-input! ts)
+              ;; Handle resize
+              (when (sigwinch-drain!)
+                (let ((nsz (tty-size)))
+                  (ts-cols-set! ts (car nsz))
+                  (ts-rows-set! ts (cdr nsz))
+                  (ts-dirty?-set! ts #t)))
+              ;; Tick async streams, shell tool, spinner & timers
+              (tui-tick-async! ts)
+              ;; Paint if dirty
+              (when (and (ts-dirty? ts) (not (ts-quit? ts)))
+                (tui-render-frame! ts))
+              (loop))))
+        ;; Clean shutdown
+        (tui-cancel-active! ts)
+        (tty-leave-raw!)
+        0))))
