@@ -152,6 +152,7 @@
 
 (define-record-type session-state
   (make-session-state dir transcript-path meter-path proto model provider base-url api-key
+                      extra-headers thinking
                       shell-name start-ms turn-count items-vec last-hash last-mtime
                       prev-items-vec
                       context-tokens total-in total-cached total-out total-cost
@@ -166,6 +167,8 @@
   (provider        ss-provider        ss-provider-set!)
   (base-url        ss-base-url        ss-base-url-set!)
   (api-key         ss-api-key         ss-api-key-set!)
+  (extra-headers   ss-extra-headers   ss-extra-headers-set!)
+  (thinking        ss-thinking        ss-thinking-set!)
   (shell-name      ss-shell-name      ss-shell-name-set!)
   (start-ms        ss-start-ms)
   (turn-count      ss-turn-count      ss-turn-count-set!)
@@ -202,16 +205,59 @@
        (* (/ out-tok 1000000.0) (caddr rates)))))
 
 (define (estimate-context-window model)
-  (let ((m (string-downcase model)))
-    (cond
-      ((str-contains? m "gemini") 1000000)
-      ((str-contains? m "gpt-5")  400000)
-      ((str-contains? m "gpt-6")  400000)
-      (else 200000))))
+  (model-default-ctx-window model))
+
+(define (proto-schema-family proto)
+  (case proto
+    ((anthropic claude-code)  'anthropic)
+    ((openai-responses codex) 'responses)
+    (else                     'chat)))
+
+;; Extract plain (cons role text) summaries when switching wire protocol mid-session.
+(define (extract-portable-messages old-proto items-vec)
+  (let ((n (vector-length items-vec)))
+    (let loop ((i 0) (acc '()))
+      (if (= i n)
+          (reverse acc)
+          (let ((it (vector-ref items-vec i)))
+            (if (not (json-object? it))
+                (loop (+ i 1) acc)
+                (let ((role (json-alist-ref it "role" #f))
+                      (content (json-alist-ref it "content" #f)))
+                  (cond
+                    ((and (string? role) (or (string=? role "user") (string=? role "assistant")) (string? content))
+                     (if (> (string-length (str-trim content)) 0)
+                         (loop (+ i 1) (cons (cons role content) acc))
+                         (loop (+ i 1) acc)))
+                    ((and (string? role) (or (string=? role "user") (string=? role "assistant")) (vector? content))
+                     (let ((txt (str-join
+                                 (filter-map (lambda (b)
+                                               (and (json-object? b)
+                                                    (let ((t (json-alist-ref b "text" #f)))
+                                                      (and (string? t) (> (string-length (str-trim t)) 0) t))))
+                                             (vector->list content))
+                                 "\n")))
+                       (if (> (string-length txt) 0)
+                           (loop (+ i 1) (cons (cons role txt) acc))
+                           (loop (+ i 1) acc))))
+                    (else (loop (+ i 1) acc))))))))))
+
+(define (build-portable-items new-proto pairs)
+  (list->vector
+   (map (lambda (p)
+          (let ((role (car p)) (txt (cdr p)))
+            (case new-proto
+              ((openai-responses codex)
+               `(("type" . "message") ("role" . ,role)
+                 ("content" . ,(vector `(("type" . ,(if (string=? role "user") "input_text" "output_text"))
+                                         ("text" . ,txt))))))
+              (else
+               `(("role" . ,role) ("content" . ,txt))))))
+        pairs)))
 
 ;; Create session lazily (called only when user actually submits first prompt).
 (define (session-create! cfg interactive?)
-  (receive (proto base-url model api-key provider) (cfg-resolve-endpoint cfg)
+  (receive (proto base-url model api-key provider extra-hdrs) (cfg-resolve-endpoint cfg)
     (let* ((sdir (or (cfg-session-dir cfg)
                      (make-pathname
                       (list (scsh-state-dir) "sessions")
@@ -220,10 +266,29 @@
            (mpath (make-pathname sdir "meter.json")))
       (mkdir-p-mode! sdir #o700)
       (make-session-state sdir tpath mpath proto model provider base-url api-key
+                          extra-hdrs (or (cfg-thinking cfg) "off")
                           (cfg-shell cfg) (now-ms) 0 (vector) #f #f (vector)
                           0 0 0 0 0.0
                           0 0 0.0
                           0 interactive?))))
+
+;; Refresh session endpoint/auth/thinking from cfg (e.g. after /models, /thinking, or Codex refresh).
+(define (session-refresh-endpoint! ss cfg)
+  (let ((old-proto (ss-proto ss)))
+    (receive (proto base-url model api-key provider extra-hdrs) (cfg-resolve-endpoint cfg)
+      (ss-proto-set! ss proto)
+      (ss-base-url-set! ss base-url)
+      (ss-model-set! ss model)
+      (ss-api-key-set! ss api-key)
+      (ss-provider-set! ss provider)
+      (ss-extra-headers-set! ss extra-hdrs)
+      (ss-thinking-set! ss (or (cfg-thinking cfg) "off"))
+      (when (and (not (eq? (proto-schema-family old-proto) (proto-schema-family proto)))
+                 (> (vector-length (ss-items-vec ss)) 0))
+        (let ((portable (extract-portable-messages old-proto (ss-items-vec ss))))
+          (ss-prev-items-vec-set! ss (ss-items-vec ss))
+          (ss-items-vec-set! ss (build-portable-items proto portable))
+          (session-write-transcript! ss))))))
 
 ;; Validate native transcript items array for the active provider.
 (define (transcript-items-valid? proto items)
@@ -234,12 +299,12 @@
                (let ((it (vector-ref items i)))
                  (and (json-object? it)
                       (case proto
-                        ((anthropic)
+                        ((anthropic claude-code)
                          (let ((role (json-alist-ref it "role" #f)))
                            (and (string? role)
                                 (or (string=? role "user") (string=? role "assistant"))
                                 (assoc "content" it))))
-                        ((openai-responses)
+                        ((openai-responses codex)
                          (or (string? (json-alist-ref it "type" #f))
                              (string? (json-alist-ref it "role" #f))))
                         (else
@@ -336,9 +401,9 @@
   (ss-prev-items-vec-set! ss (ss-items-vec ss))
   (let ((item
          (case (ss-proto ss)
-           ((anthropic)
+           ((anthropic claude-code)
             `(("role" . "user") ("content" . ,text)))
-           ((openai-responses)
+           ((openai-responses codex)
             `(("type" . "message") ("role" . "user")
               ("content" . ,(vector `(("type" . "input_text") ("text" . ,text))))))
            (else
@@ -350,7 +415,7 @@
   (ss-prev-items-vec-set! ss (ss-items-vec ss))
   (let ((new-items
          (case (ss-proto ss)
-           ((anthropic)
+           ((anthropic claude-code)
             (let ((blocks
                    (append
                     (if (> (string-length text) 0)
@@ -364,7 +429,7 @@
                          tool-calls))))
               (list `(("role" . "assistant")
                       ("content" . ,(if (null? blocks) "" (list->vector blocks)))))))
-           ((openai-responses)
+           ((openai-responses codex)
             (append
              (if (> (string-length text) 0)
                  (list `(("type" . "message") ("role" . "assistant")
@@ -406,7 +471,7 @@
          (last-idx (- (length results) 1))
          (new-items
           (case (ss-proto ss)
-            ((anthropic)
+            ((anthropic claude-code)
              (list
               `(("role" . "user")
                 ("content"
@@ -424,7 +489,7 @@
                                            ("tool_use_id" . ,cid)
                                            ("content" . ,full))
                                          acc))))))))))
-            ((openai-responses)
+            ((openai-responses codex)
              (let loop ((rs results) (i 0) (acc '()))
                (if (null? rs)
                    (reverse acc)
@@ -495,9 +560,12 @@
                                               #f))
              (req (prov-build-request (ss-proto ss) (ss-model ss) sys-prompt
                                       (ss-items-vec ss) (ss-shell-name ss)
-                                      stream?: #t include-tool?: #t))
+                                      stream?: #t include-tool?: #t
+                                      provider: (ss-provider ss)
+                                      thinking: (ss-thinking ss)))
              (res (prov-run-sync! (ss-proto ss) (ss-base-url ss)
-                                  (ss-api-key ss) req (ss-dir ss))))
+                                  (ss-api-key ss) req (ss-dir ss)
+                                  extra-headers: (ss-extra-headers ss))))
         (cond
           ;; HTTP 400 after transcript edit: revert automatically & retry once (Appendix B)
           ((and (not (cdr (assoc 'ok? res)))

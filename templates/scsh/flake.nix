@@ -37,6 +37,7 @@
             # Custom providers; apiKeyFile stays out of the store:
             # defaultProvider = "my-proxy";
             # defaultModel = "claude-sonnet-4-5";
+            # defaultThinking = "medium"; # "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
             # providers.my-proxy = {
             #   baseUrl = "https://llm.example.com/v1";
             #   api = "openai-chat"; # "anthropic" | "openai-chat" | "openai-responses"

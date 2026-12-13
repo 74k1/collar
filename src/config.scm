@@ -12,11 +12,16 @@
         (chicken process-context)
         (chicken string))
 
-(define *scsh-version* "0.1.0")
+(define *scsh-version* "0.2.0")
+
+(define *thinking-levels* '("off" "minimal" "low" "medium" "high" "xhigh" "max"))
+
+(define (valid-thinking-level? s)
+  (and (string? s) (if (member s *thinking-levels*) #t #f)))
 
 ;;; Runtime configuration record (plain vector/defstruct style)
 (define-record-type scsh-config
-  (make-scsh-config name shell provider model base-url
+  (make-scsh-config name shell provider model base-url thinking
                     spinner spinner-label nsfw copy-on-select
                     show-hardware-cursor default-timeout-s
                     providers secret-env session-dir print-prompt
@@ -27,6 +32,7 @@
   (provider             cfg-provider             cfg-provider-set!)
   (model                cfg-model                cfg-model-set!)
   (base-url             cfg-base-url             cfg-base-url-set!)
+  (thinking             cfg-thinking             cfg-thinking-set!)
   (spinner              cfg-spinner              cfg-spinner-set!)
   (spinner-label        cfg-spinner-label        cfg-spinner-label-set!)
   (nsfw                 cfg-nsfw                 cfg-nsfw-set!)
@@ -84,8 +90,12 @@
         (when (string? v) (cfg-model-set! cfg v)))
       (let ((v (sexp-ref body 'base-url #f)))
         (when (string? v) (cfg-base-url-set! cfg v)))
+      (let ((v (sexp-ref body 'default-thinking #f)))
+        (when (valid-thinking-level? v) (cfg-thinking-set! cfg v)))
       (let ((st (sexp-ref body 'settings #f)))
         (when (list? st)
+          (let ((th (sexp-ref st "thinking" #f)))
+            (when (valid-thinking-level? th) (cfg-thinking-set! cfg th)))
           (let ((sp (sexp-ref st "spinner" #f)))
             (when (string? sp) (cfg-spinner-set! cfg sp)))
           (let ((sl (sexp-ref st "spinnerLabel" #f)))
@@ -104,35 +114,75 @@
       (let ((se (sexp-ref body 'secret-env #f)))
         (when (list? se) (cfg-secret-env-set! cfg se))))))
 
-(define (save-user-setting! key val)
+(define (write-user-config-body! body)
   (let* ((path (scsh-user-config-path))
          (dir (pathname-directory path))
-         (existing (read-sexp-file path))
-         (body (if (and (pair? existing) (eq? (car existing) 'scsh-config-v1))
-                   (cdr existing)
-                   '()))
-         (st (let ((s (sexp-ref body 'settings '())))
-               (if (list? s) s '())))
-         (st2 (cons (cons key val) (filter (lambda (p) (not (equal? (car p) key))) st)))
-         (body2 (cons (cons 'settings st2)
-                      (filter (lambda (p) (not (eq? (car p) 'settings))) body)))
          (out-str (call-with-output-string
                     (lambda (p)
                       (display "(scsh-config-v1" p)
                       (for-each (lambda (entry)
                                   (display "\n  " p)
                                   (write entry p))
-                                body2)
+                                body)
                       (display ")\n" p)))))
     (when dir (mkdir-p-mode! dir #o700))
     (write-file-atomic! path out-str #o600)))
+
+(define (read-user-config-body)
+  (let ((existing (read-sexp-file (scsh-user-config-path))))
+    (if (and (pair? existing) (eq? (car existing) 'scsh-config-v1))
+        (cdr existing)
+        '())))
+
+(define (save-user-setting! key val)
+  (let* ((body (read-user-config-body))
+         (st (let ((s (sexp-ref body 'settings '())))
+               (if (list? s) s '())))
+         (st2 (cons (cons key val) (filter (lambda (p) (not (equal? (car p) key))) st)))
+         (body2 (cons (cons 'settings st2)
+                      (filter (lambda (p) (not (eq? (car p) 'settings))) body))))
+    (write-user-config-body! body2)))
+
+(define (save-user-defaults! provider model thinking)
+  (let* ((body (read-user-config-body))
+         (body1 (if (string? provider)
+                    (cons (cons 'default-provider provider)
+                          (filter (lambda (p) (not (eq? (car p) 'default-provider))) body))
+                    body))
+         (body2 (if (string? model)
+                    (cons (cons 'default-model model)
+                          (filter (lambda (p) (not (eq? (car p) 'default-model))) body1))
+                    body1))
+         (body3 (if (valid-thinking-level? thinking)
+                    (let* ((st (let ((s (sexp-ref body2 'settings '())))
+                                 (if (list? s) s '())))
+                           (st2 (cons (cons "thinking" thinking)
+                                      (filter (lambda (p) (not (equal? (car p) "thinking"))) st)))
+                           (b-no-dt (filter (lambda (p) (and (not (eq? (car p) 'settings))
+                                                             (not (eq? (car p) 'default-thinking))))
+                                            body2)))
+                      (cons (cons 'default-thinking thinking)
+                            (cons (cons 'settings st2) b-no-dt)))
+                    body2)))
+    (write-user-config-body! body3)))
+
+(define (user-saved-defaults)
+  (let ((body (read-user-config-body)))
+    (let ((p (sexp-ref body 'default-provider #f))
+          (m (sexp-ref body 'default-model #f))
+          (t (or (sexp-ref body 'default-thinking #f)
+                 (let ((st (sexp-ref body 'settings '())))
+                   (and (list? st) (sexp-ref st "thinking" #f))))))
+      (vector (and (string? p) p)
+              (and (string? m) m)
+              (and (valid-thinking-level? t) t)))))
 
 ;; Fast boot config loader (reads at most 2 tiny sexp files, zero secret I/O).
 (define (load-config cli-args)
   (let ((cfg (make-scsh-config
               (or (get-environment-variable "SCSH_BIN_NAME") "scsh")
               "bash"
-              #f #f #f
+              #f #f #f "off"
               "random" "random"
               #t #t #f 120
               '() '() #f #f '() #f)))
@@ -153,6 +203,8 @@
       (when (and mo (> (string-length mo) 0)) (cfg-model-set! cfg mo)))
     (let ((bu (get-environment-variable "SCSH_BASE_URL")))
       (when (and bu (> (string-length bu) 0)) (cfg-base-url-set! cfg bu)))
+    (let ((th (get-environment-variable "SCSH_THINKING")))
+      (when (valid-thinking-level? th) (cfg-thinking-set! cfg th)))
     (let ((sd (get-environment-variable "SCSH_SESSION")))
       (when (and sd (> (string-length sd) 0)) (cfg-session-dir-set! cfg sd)))
     ;; 4. CLI flags
@@ -168,6 +220,10 @@
              (cfg-model-set! cfg (cadr xs)) (loop (cddr xs)))
             ((and (string=? a "--base-url") (pair? (cdr xs)))
              (cfg-base-url-set! cfg (cadr xs)) (loop (cddr xs)))
+            ((and (string=? a "--thinking") (pair? (cdr xs)))
+             (when (valid-thinking-level? (cadr xs))
+               (cfg-thinking-set! cfg (cadr xs)))
+             (loop (cddr xs)))
             ((and (string=? a "--spinner") (pair? (cdr xs)))
              (cfg-spinner-set! cfg (cadr xs)) (loop (cddr xs)))
             ((and (string=? a "--label") (pair? (cdr xs)))
@@ -198,8 +254,25 @@
              (when val (set-environment-variable! (car kv) val))))))
      (cfg-secret-env cfg))))
 
-;; Resolve active (values api-protocol base-url model api-key provider-name).
-;; Protocols: 'anthropic | 'openai-chat | 'openai-responses
+(define (cfg-resolve-custom-key pcfg)
+  (let* ((k-inline (sexp-ref pcfg "apiKey" #f))
+         (k-inline-val
+          (cond
+            ((and (string? k-inline) (str-prefix? "$" k-inline) (> (string-length k-inline) 1))
+             (get-environment-variable (substring k-inline 1)))
+            ((and (string? k-inline) (> (string-length (str-trim k-inline)) 0))
+             (str-trim k-inline))
+            (else #f)))
+         (kf (sexp-ref pcfg "apiKeyFile" #f))
+         (ke (sexp-ref pcfg "apiKeyEnv" #f)))
+    (or k-inline-val
+        (and kf (read-secret-file kf))
+        (and (string? ke) (get-environment-variable ke))
+        (get-environment-variable "SCSH_API_KEY")
+        "")))
+
+;; Resolve active (values api-protocol base-url model api-key provider-name extra-headers).
+;; Protocols: 'anthropic | 'openai-chat | 'openai-responses | 'codex | 'claude-code
 (define (cfg-resolve-endpoint cfg)
   (cfg-ensure-secrets! cfg)
   (let* ((pname (cfg-provider cfg))
@@ -210,63 +283,80 @@
                (proto (cond
                         ((string=? api-str "anthropic") 'anthropic)
                         ((string=? api-str "openai-responses") 'openai-responses)
+                        ((string=? api-str "codex") 'codex)
+                        ((string=? api-str "claude-code") 'claude-code)
                         (else 'openai-chat)))
                (burl (or (cfg-base-url cfg) (sexp-ref pcfg "baseUrl" "https://api.openai.com/v1")))
                (models (sexp-ref pcfg "models" '()))
                (mod (or (cfg-model cfg)
                         (and (pair? models) (string? (car models)) (car models))
                         "default"))
-               (k-inline (sexp-ref pcfg "apiKey" #f))
-               (k-inline-val
-                (cond
-                  ((and (string? k-inline) (str-prefix? "$" k-inline) (> (string-length k-inline) 1))
-                   (get-environment-variable (substring k-inline 1)))
-                  ((and (string? k-inline) (> (string-length (str-trim k-inline)) 0))
-                   (str-trim k-inline))
-                  (else #f)))
-               (kf (sexp-ref pcfg "apiKeyFile" #f))
-               (ke (sexp-ref pcfg "apiKeyEnv" #f))
-               (key (or k-inline-val
-                        (and kf (read-secret-file kf))
-                        (and (string? ke) (get-environment-variable ke))
-                        (get-environment-variable "SCSH_API_KEY")
-                        "")))
-          (values proto burl mod key pname))
+               (key (cfg-resolve-custom-key pcfg)))
+          (values proto burl mod key pname '()))
         (let* ((ak (get-environment-variable "ANTHROPIC_API_KEY"))
-               (ork (get-environment-variable "OPENROUTER_API_KEY"))
+               (or-auth (auth-get "openrouter"))
+               (ork (or (get-environment-variable "OPENROUTER_API_KEY")
+                        (and or-auth (sexp-ref or-auth 'key #f))))
                (ok (get-environment-variable "OPENAI_API_KEY"))
+               (has-codex? (and (auth-get "codex") #t))
+               (has-cc? (and (auth-get "claude-code") #t))
                (chosen (or pname
                            (cond
                              ((and ak (> (string-length ak) 0)) "anthropic")
+                             (has-cc? "claude-code")
+                             (has-codex? "codex")
                              ((and ork (> (string-length ork) 0)) "openrouter")
                              ((and ok (> (string-length ok) 0)) "openai")
+                             ((pair? (cfg-providers cfg)) (caar (cfg-providers cfg)))
                              (else "anthropic")))))
           (cond
+            ((string=? chosen "claude-code")
+             (values 'claude-code
+                     "cli://claude"
+                     (or (cfg-model cfg) "claude-sonnet-4-6")
+                     "cli-login"
+                     "claude-code"
+                     '()))
+            ((string=? chosen "codex")
+             (receive (acc aid) (auth-resolve-codex!)
+               (values 'codex
+                       (or (cfg-base-url cfg) *codex-base-url*)
+                       (or (cfg-model cfg) "gpt-5.3-codex")
+                       (or acc "")
+                       "codex"
+                       (append '(("originator" . "codex_cli_rs")
+                                 ("OpenAI-Beta" . "responses=experimental"))
+                               (if aid `(("ChatGPT-Account-Id" . ,aid)) '())))))
             ((string=? chosen "anthropic")
              (values 'anthropic
                      (or (cfg-base-url cfg) "https://api.anthropic.com")
                      (or (cfg-model cfg) "claude-sonnet-4-5")
                      (or ak "")
-                     "anthropic"))
+                     "anthropic"
+                     '()))
             ((string=? chosen "openrouter")
              (values 'openai-chat
                      (or (cfg-base-url cfg) "https://openrouter.ai/api/v1")
                      (or (cfg-model cfg) "anthropic/claude-sonnet-4.5")
                      (or ork "")
-                     "openrouter"))
+                     "openrouter"
+                     '(("HTTP-Referer" . "https://github.com/scsh")
+                       ("X-Title" . "scsh"))))
             ((string=? chosen "openai-responses")
              (values 'openai-responses
                      (or (cfg-base-url cfg) "https://api.openai.com/v1")
                      (or (cfg-model cfg) "gpt-5")
                      (or ok "")
-                     "openai-responses"))
+                     "openai-responses"
+                     '()))
             (else
              ;; openai or generic openai-compatible
              (values 'openai-chat
                      (or (cfg-base-url cfg) "https://api.openai.com/v1")
                      (or (cfg-model cfg) "gpt-5")
                      (or ok ork ak "")
-                     chosen)))))))
+                     chosen
+                     '())))))))
 
 ;;; Fast display hint for footer before secrets are loaded (zero disk I/O)
 (define (cfg-display-model-provider cfg)
@@ -283,6 +373,8 @@
                       (let ((ms (sexp-ref (cdr c) "models" '())))
                         (if (and (pair? ms) (string? (car ms))) (car ms) "default"))
                       (cond
+                        ((string=? p "claude-code") "claude-sonnet-4-6")
+                        ((string=? p "codex") "gpt-5.3-codex")
                         ((string=? p "anthropic") "claude-sonnet-4-5")
                         ((string=? p "openrouter") "anthropic/claude-sonnet-4.5")
                         ((string=? p "openai") "gpt-5")
@@ -291,16 +383,79 @@
     (cons m p)))
 
 ;;; ---------------------------------------------------------------------------
+;;; Lazy AGENTS.md discovery (called on LLM turns only — zero startup cost)
+;;; ---------------------------------------------------------------------------
+
+(define *agents-md-file-cap*  32768)
+(define *agents-md-total-cap* 65536)
+
+(define (parent-dir-path dir)
+  (let* ((d (if (and (> (string-length dir) 1) (str-suffix? "/" dir))
+                (substring dir 0 (- (string-length dir) 1))
+                dir))
+         (p (pathname-directory d)))
+    (if (or (not p) (string=? p d)) #f p)))
+
+(define (discover-agents-md-paths #!optional (cwd (current-directory)))
+  (let ((disabled (get-environment-variable "SCSH_NO_AGENTS_MD")))
+    (if (and disabled (or (string=? disabled "1") (string=? disabled "true")))
+        '()
+        (let* ((global-path (make-pathname (list (xdg-dir "XDG_CONFIG_HOME" ".config") "scsh") "AGENTS.md"))
+               (home (or (get-environment-variable "HOME") ""))
+               ;; Walk upward from cwd to repo root (.git / .jj) or HOME or /
+               (ancestors
+                (let loop ((dir cwd) (depth 0) (acc '()))
+                  (if (or (not dir) (>= depth 32))
+                      acc
+                      (let* ((cand (make-pathname dir "AGENTS.md"))
+                             (acc2 (if (and (file-exists? cand) (not (directory-exists? cand)))
+                                       (cons cand acc)
+                                       acc))
+                             (at-root? (or (file-exists? (make-pathname dir ".git"))
+                                           (file-exists? (make-pathname dir ".jj"))
+                                           (and (> (string-length home) 0) (string=? dir home))
+                                           (string=? dir "/"))))
+                        (if at-root?
+                            acc2
+                            (loop (parent-dir-path dir) (+ depth 1) acc2)))))))
+          ;; Global first, then root-most -> cwd (deduplicated)
+          (let ((with-global (if (and (file-exists? global-path)
+                                      (not (directory-exists? global-path))
+                                      (not (member global-path ancestors)))
+                                 (cons global-path ancestors)
+                                 ancestors)))
+            with-global)))))
+
+(define (load-agents-md-section #!optional (cwd (current-directory)))
+  (let ((paths (discover-agents-md-paths cwd)))
+    (if (null? paths)
+        ""
+        (let loop ((ps paths) (used 0) (parts '()))
+          (if (or (null? ps) (>= used *agents-md-total-cap*))
+              (apply string-append (reverse parts))
+              (let* ((p (car ps))
+                     (raw (handle-exceptions _ #f (read-file-string p))))
+                (if (or (not raw) (= (string-length (str-trim raw)) 0))
+                    (loop (cdr ps) used parts)
+                    (let* ((rem (- *agents-md-total-cap* used))
+                           (cap (min *agents-md-file-cap* rem))
+                           (body (if (> (string-length raw) cap)
+                                     (string-append (substring raw 0 cap) "\n[truncated]")
+                                     (str-trim-right raw)))
+                           (sec (string-append "\n\n# Project instructions (" p ")\n" body)))
+                      (loop (cdr ps) (+ used (string-length body)) (cons sec parts))))))))))
+
+;;; ---------------------------------------------------------------------------
 ;;; Freehand Appendix B verbatim ~200-word descriptive system prompt
 ;;; ---------------------------------------------------------------------------
 
 (define (provider-image-part-name proto)
   (case proto
-    ((openai-responses) "an input_image part")
-    ((anthropic)        "an image block")
-    (else               "an image_url part")))
+    ((openai-responses codex) "an input_image part")
+    ((anthropic claude-code)  "an image block")
+    (else                     "an image_url part")))
 
-(define (build-system-prompt shell-name transcript-path proto interactive?)
+(define (build-system-prompt shell-name transcript-path proto interactive? #!optional (include-agents-md? #t))
   (let* ((img-part (provider-image-part-name proto))
          (core
           (string-append
@@ -308,9 +463,12 @@
            "Tool: " shell-name ".\n"
            "Your editable context is stored in " transcript-path ". The framework writes it after every turn. You can edit it to remove, shorten or reorganize anything; if the file changes, your version is what gets sent next. Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work. To view an image, add it as " img-part " to " transcript-path "; you will see it on the next turn.\n"
            "After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, and elapsed time. When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.\n"
-           "Optional local utilities on $SCSH_BIN (callable via " shell-name "): `scsh kb` (persistent S-expression facts, Horn/Datalog rules, `why` proofs, conflict checks), `scsh rlm` (bounded recursive `infer`/`map`/`slice`/`search` over large external files without bloating context), and `scsh plan` / `scsh goal` (durable workspace plans and verification-gated goals).")))
-    (if interactive?
-        (string-append
-         core
-         "\nThe user copies text out of the terminal with the mouse. Put anything meant to be pasted verbatim (commands, config, commit messages) in its own fenced block: ```text for prose, or the language for code. Markdown inside a fence is not rendered, so lines like `> quote` stay literal.")
-        core)))
+           "Optional local utilities on $SCSH_BIN (callable via " shell-name "): `scsh kb` (persistent S-expression facts, Horn/Datalog rules, `why` proofs, conflict checks), `scsh rlm` (bounded recursive `infer`/`map`/`slice`/`search` over large external files without bloating context), and `scsh plan` / `scsh goal` (durable workspace plans and verification-gated goals)."))
+         (base
+          (if interactive?
+              (string-append
+               core
+               "\nThe user copies text out of the terminal with the mouse. Put anything meant to be pasted verbatim (commands, config, commit messages) in its own fenced block: ```text for prose, or the language for code. Markdown inside a fence is not rendered, so lines like `> quote` stay literal.")
+              core))
+         (agents-sec (if include-agents-md? (load-agents-md-section) "")))
+    (string-append base agents-sec)))

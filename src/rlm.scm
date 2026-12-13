@@ -64,7 +64,7 @@
                       (string-append "Task:\n" prompt "\n\nExternal context:\n---\n" context-str "\n---")
                       prompt)))
     (case proto
-      ((openai-responses)
+      ((openai-responses codex)
        (vector `(("type" . "message") ("role" . "user")
                  ("content" . ,(vector `(("type" . "input_text") ("text" . ,user-msg)))))))
       (else
@@ -203,11 +203,12 @@
                        (substring raw-ctx s e))
                      raw-ctx))
                 (sdir (rlm-session-dir cfg)))
-           (receive (proto base-url model api-key _provider) (cfg-resolve-endpoint cfg)
+           (receive (proto base-url model api-key provider extra-hdrs) (cfg-resolve-endpoint cfg)
              (let* ((items (rlm-make-items proto prompt ctx-str))
                     (req (prov-build-request proto model *rlm-system-prompt* items (cfg-shell cfg)
-                                             max-tokens: max-tok stream?: #t include-tool?: #f))
-                    (res (prov-run-sync! proto base-url api-key req sdir)))
+                                             max-tokens: max-tok stream?: #t include-tool?: #f
+                                             provider: provider thinking: "off"))
+                    (res (prov-run-sync! proto base-url api-key req sdir extra-headers: extra-hdrs)))
                (if (not (cdr (assoc 'ok? res)))
                    (begin
                      (fprintf (current-error-port) "rlm infer failed: ~A\n" (cdr (assoc 'error res)))
@@ -286,7 +287,7 @@
                 (calls-used 0)
                 (tokens-used 0)
                 (cost-total 0.0))
-            (receive (proto base-url model api-key _provider) (cfg-resolve-endpoint cfg)
+            (receive (proto base-url model api-key provider extra-hdrs) (cfg-resolve-endpoint cfg)
               (let ((pending tasks)
                     (active '())) ;; list of (vector task-idx label task-prompt ctx ps)
                 (define (launch-available!)
@@ -307,8 +308,9 @@
                            (set! calls-used (+ calls-used 1))
                            (let* ((items (rlm-make-items proto (vector-ref t 2) (vector-ref t 3)))
                                   (req (prov-build-request proto model *rlm-system-prompt* items (cfg-shell cfg)
-                                                           max-tokens: max-out stream?: #t include-tool?: #f))
-                                  (ps (prov-start-stream! proto base-url api-key req sdir)))
+                                                           max-tokens: max-out stream?: #t include-tool?: #f
+                                                           provider: provider thinking: "off"))
+                                  (ps (prov-start-stream! proto base-url api-key req sdir extra-headers: extra-hdrs)))
                              (set! active (cons (vector (vector-ref t 0) (vector-ref t 1)
                                                         (vector-ref t 2) (vector-ref t 3) ps)
                                                 active))

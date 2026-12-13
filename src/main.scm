@@ -6,6 +6,7 @@
 (include "sys.scm")
 (include "text.scm")
 (include "config.scm")
+(include "auth.scm")
 (include "spinners.scm")
 (include "render.scm")
 (include "providers.scm")
@@ -29,7 +30,8 @@
     "Options:\n"
     "  -s, --shell <name>             Singular shell tool (default: bash; e.g. nu, zsh, sh)\n"
     "  -m, --model <id>               Model identifier\n"
-    "      --provider <name>          anthropic | openrouter | openai | openai-responses | <custom>\n"
+    "      --provider <name>          anthropic | openrouter | codex | claude-code | openai | <custom>\n"
+    "      --thinking <level>         off | minimal | low | medium | high | xhigh | max\n"
     "      --base-url <url>           Override API base URL\n"
     "      --spinner <name|random>    Working spinner (all 109 pi-agent spinners)\n"
     "      --label <text|random>      Working label\n"
@@ -47,6 +49,10 @@
     ((and (pair? args) (or (string=? (car args) "-h") (string=? (car args) "--help")))
      (scsh-usage)
      0)
+    ((and (pair? args) (string=? (car args) "_inert-tool"))
+     (claude-inert-tool-main (cdr args)))
+    ((and (pair? args) (string=? (car args) "_claude-relay"))
+     (claude-relay-main (cdr args)))
     ((and (pair? args) (string=? (car args) "kb"))
      (kb-main (cdr args)))
     ((and (pair? args) (string=? (car args) "plan"))

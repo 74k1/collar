@@ -21,10 +21,12 @@
 
 (foreign-declare "
 #define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <locale.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdint.h>
@@ -32,6 +34,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -285,6 +288,8 @@ static int scsh_proc_spawn(const char *argv_blob, int argv_len, int argc,
                     setenv(key, eq + 1, 1);
                     free(key);
                 }
+            } else if (envk[i][0] != '\\0') {
+                unsetenv(envk[i]);
             }
         }
         /* Close stray descriptors above stderr */
@@ -500,6 +505,178 @@ static int scsh_self_exe(char *buf, int len) {
 #endif
     return 0;
 }
+
+/* Foreground synchronous exec inheriting controlling TTY (used for `claude auth login`). */
+static int scsh_proc_run_fg(const char *argv_blob, int argv_len, int argc,
+                            const char *env_blob, int env_len, int envc) {
+    if (argc <= 0 || argc > 256) return -1;
+    char **argv = (char **)calloc((size_t)(argc + 1), sizeof(char *));
+    char **envk = (envc > 0) ? (char **)calloc((size_t)(envc + 1), sizeof(char *)) : NULL;
+    if (!argv || (envc > 0 && !envk)) { free(argv); free(envk); return -1; }
+    int off = 0;
+    for (int i = 0; i < argc && off < argv_len; i++) {
+        argv[i] = (char *)(argv_blob + off);
+        while (off < argv_len && argv_blob[off] != '\\0') off++;
+        off++;
+    }
+    off = 0;
+    for (int i = 0; i < envc && off < env_len; i++) {
+        envk[i] = (char *)(env_blob + off);
+        while (off < env_len && env_blob[off] != '\\0') off++;
+        off++;
+    }
+    pid_t pid = fork();
+    if (pid < 0) { free(argv); free(envk); return -1; }
+    if (pid == 0) {
+        signal(SIGPIPE, SIG_DFL);
+        signal(SIGTERM, SIG_DFL);
+        signal(SIGHUP, SIG_DFL);
+        signal(SIGWINCH, SIG_DFL);
+        for (int i = 0; i < envc && envk[i]; i++) {
+            char *eq = strchr(envk[i], '=');
+            if (eq) {
+                size_t klen = (size_t)(eq - envk[i]);
+                char *key = (char *)malloc(klen + 1);
+                if (key) { memcpy(key, envk[i], klen); key[klen] = '\\0'; setenv(key, eq + 1, 1); free(key); }
+            } else if (envk[i][0] != '\\0') {
+                unsetenv(envk[i]);
+            }
+        }
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    free(argv); free(envk);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return -1;
+    }
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return 1;
+}
+
+/* FIPS 180-4 SHA-256 (self-contained, zero external crypto libs). */
+static const uint32_t scsh_sha256_k[64] = {
+    0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
+    0xd807aa98u,0x12835b01u,0x243185beu,0x550c7dc3u,0x72be5d74u,0x80deb1feu,0x9bdc06a7u,0xc19bf174u,
+    0xe49b69c1u,0xefbe4786u,0x0fc19dc6u,0x240ca1ccu,0x2de92c6fu,0x4a7484aau,0x5cb0a9dcu,0x76f988dau,
+    0x983e5152u,0xa831c66du,0xb00327c8u,0xbf597fc7u,0xc6e00bf3u,0xd5a79147u,0x06ca6351u,0x14292967u,
+    0x27b70a85u,0x2e1b2138u,0x4d2c6dfcu,0x53380d13u,0x650a7354u,0x766a0abbu,0x81c2c92eu,0x92722c85u,
+    0xa2bfe8a1u,0xa81a664bu,0xc24b8b70u,0xc76c51a3u,0xd192e819u,0xd6990624u,0xf40e3585u,0x106aa070u,
+    0x19a4c116u,0x1e376c08u,0x2748774cu,0x34b0bcb5u,0x391c0cb3u,0x4ed8aa4au,0x5b9cca4fu,0x682e6ff3u,
+    0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u
+};
+
+static inline uint32_t scsh_rotr32(uint32_t x, uint32_t n) { return (x >> n) | (x << (32 - n)); }
+
+static void scsh_sha256_compress(uint32_t h[8], const unsigned char blk[64]) {
+    uint32_t w[64];
+    for (int i = 0; i < 16; i++) {
+        w[i] = ((uint32_t)blk[i*4] << 24) | ((uint32_t)blk[i*4+1] << 16)
+             | ((uint32_t)blk[i*4+2] << 8) | (uint32_t)blk[i*4+3];
+    }
+    for (int i = 16; i < 64; i++) {
+        uint32_t s0 = scsh_rotr32(w[i-15], 7) ^ scsh_rotr32(w[i-15], 18) ^ (w[i-15] >> 3);
+        uint32_t s1 = scsh_rotr32(w[i-2], 17) ^ scsh_rotr32(w[i-2], 19) ^ (w[i-2] >> 10);
+        w[i] = w[i-16] + s0 + w[i-7] + s1;
+    }
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+    for (int i = 0; i < 64; i++) {
+        uint32_t S1 = scsh_rotr32(e, 6) ^ scsh_rotr32(e, 11) ^ scsh_rotr32(e, 25);
+        uint32_t ch = (e & f) ^ ((~e) & g);
+        uint32_t t1 = hh + S1 + ch + scsh_sha256_k[i] + w[i];
+        uint32_t S0 = scsh_rotr32(a, 2) ^ scsh_rotr32(a, 13) ^ scsh_rotr32(a, 22);
+        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t t2 = S0 + maj;
+        hh = g; g = f; f = e; e = d + t1;
+        d = c; c = b; b = a; a = t1 + t2;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+    h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+}
+
+static void scsh_sha256(const unsigned char *data, int len, unsigned char out[32]) {
+    uint32_t h[8] = {
+        0x6a09e667u,0xbb67ae85u,0x3c6ef372u,0xa54ff53au,
+        0x510e527fu,0x9b05688cu,0x1f83d9abu,0x5be0cd19u
+    };
+    uint64_t bitlen = (uint64_t)(len > 0 ? len : 0) * 8ULL;
+    int off = 0;
+    while (off + 64 <= len) {
+        scsh_sha256_compress(h, data + off);
+        off += 64;
+    }
+    unsigned char tail[128];
+    memset(tail, 0, sizeof(tail));
+    int rem = len - off;
+    if (rem > 0) memcpy(tail, data + off, (size_t)rem);
+    tail[rem] = 0x80;
+    int pad_blocks = (rem + 1 + 8 <= 64) ? 1 : 2;
+    int total_tail = pad_blocks * 64;
+    for (int i = 0; i < 8; i++)
+        tail[total_tail - 8 + i] = (unsigned char)((bitlen >> (56 - i * 8)) & 0xffu);
+    scsh_sha256_compress(h, tail);
+    if (pad_blocks == 2) scsh_sha256_compress(h, tail + 64);
+    for (int i = 0; i < 8; i++) {
+        out[i*4]   = (unsigned char)((h[i] >> 24) & 0xffu);
+        out[i*4+1] = (unsigned char)((h[i] >> 16) & 0xffu);
+        out[i*4+2] = (unsigned char)((h[i] >> 8)  & 0xffu);
+        out[i*4+3] = (unsigned char)(h[i] & 0xffu);
+    }
+}
+
+static int scsh_random_bytes(unsigned char *out, int len) {
+    if (len <= 0) return 0;
+    int fd = open(\"/dev/urandom\", O_RDONLY);
+    if (fd < 0) return -1;
+    int got = 0;
+    while (got < len) {
+        ssize_t n = read(fd, out + got, (size_t)(len - got));
+        if (n > 0) got += (int)n;
+        else if (n < 0 && errno == EINTR) continue;
+        else { close(fd); return -1; }
+    }
+    close(fd);
+    return 0;
+}
+
+static int scsh_tcp_listen_loopback(int port, int *out_port) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    int yes = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons((uint16_t)port);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) { close(fd); return -1; }
+    socklen_t alen = sizeof(addr);
+    if (getsockname(fd, (struct sockaddr *)&addr, &alen) < 0) { close(fd); return -1; }
+    if (listen(fd, 8) < 0) { close(fd); return -1; }
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    int fdfl = fcntl(fd, F_GETFD, 0);
+    if (fdfl >= 0) fcntl(fd, F_SETFD, fdfl | FD_CLOEXEC);
+    if (out_port) *out_port = (int)ntohs(addr.sin_port);
+    return fd;
+}
+
+static int scsh_tcp_accept_nb(int lfd) {
+    for (;;) {
+        int cfd = accept(lfd, NULL, NULL);
+        if (cfd >= 0) {
+            int fl = fcntl(cfd, F_GETFL, 0);
+            if (fl >= 0) fcntl(cfd, F_SETFL, fl | O_NONBLOCK);
+            int fdfl = fcntl(cfd, F_GETFD, 0);
+            if (fdfl >= 0) fcntl(cfd, F_SETFD, fdfl | FD_CLOEXEC);
+            return cfd;
+        }
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return -1;
+        return -2;
+    }
+}
 ")
 
 ;;; Poll event masks
@@ -584,9 +761,14 @@ static const char *SCSH_DEFAULT_BASH_fn(void) { return SCSH_DEFAULT_BASH; }
                 (loop (cdr xs) (+ pos len 1))))))))
 
 ;; Returns (vector pid read-fd write-fd) or #f on error.
+;; env-alist entry: (cons "KEY" "VAL") sets KEY=VAL; (cons "KEY" #f) unsets KEY.
 (define (proc-spawn argv env-alist merge-stderr? want-stdin?)
   (let* ((argv-blob (pack-nul-strings argv))
-         (env-strs (map (lambda (kv) (string-append (car kv) "=" (cdr kv))) env-alist))
+         (env-strs (map (lambda (kv)
+                          (if (cdr kv)
+                              (string-append (car kv) "=" (cdr kv))
+                              (car kv)))
+                        env-alist))
          (env-blob (pack-nul-strings env-strs))
          (res (make-s32vector 3 -1))
          (rc ((foreign-lambda int "scsh_proc_spawn"
@@ -601,6 +783,20 @@ static const char *SCSH_DEFAULT_BASH_fn(void) { return SCSH_DEFAULT_BASH; }
                 (s32vector-ref res 1)
                 (s32vector-ref res 2))
         #f)))
+
+(define (proc-run-fg argv env-alist)
+  (let* ((argv-blob (pack-nul-strings argv))
+         (env-strs (map (lambda (kv)
+                          (if (cdr kv)
+                              (string-append (car kv) "=" (cdr kv))
+                              (car kv)))
+                        env-alist))
+         (env-blob (pack-nul-strings env-strs)))
+    ((foreign-lambda int "scsh_proc_run_fg"
+       scheme-pointer int int
+       scheme-pointer int int)
+     argv-blob (string-length argv-blob) (length argv)
+     env-blob (string-length env-blob) (length env-strs))))
 
 ;; Returns: non-empty string if data read, "" if EAGAIN, #f if EOF or error.
 (define (fd-read-nb fd #!optional (max-bytes 16384))
@@ -693,3 +889,61 @@ static const char *SCSH_DEFAULT_BASH_fn(void) { return SCSH_DEFAULT_BASH; }
 
 (define (fnv1a-hex str)
   (number->string (fnv1a-hash str) 16))
+
+;;; Crypto & Loopback TCP helpers (for OAuth PKCE & Claude Code relay)
+
+(define (bytes->hex str)
+  (let* ((hex "0123456789abcdef")
+         (len (string-length str))
+         (out (make-string (* len 2))))
+    (do ((i 0 (+ i 1)))
+        ((= i len) out)
+      (let ((b (char->integer (string-ref str i))))
+        (string-set! out (* i 2)       (string-ref hex (arithmetic-shift b -4)))
+        (string-set! out (+ (* i 2) 1) (string-ref hex (bitwise-and b 15)))))))
+
+(define (sha256-bytes str)
+  (let ((out (make-string 32 #\nul)))
+    ((foreign-lambda void "scsh_sha256" scheme-pointer int scheme-pointer)
+     str (string-length str) out)
+    out))
+
+(define (sha256-hex str)
+  (bytes->hex (sha256-bytes str)))
+
+(define (sys-random-bytes n)
+  (let* ((buf (make-string n #\nul))
+         (rc ((foreign-lambda int "scsh_random_bytes" scheme-pointer int) buf n)))
+    (unless (= rc 0)
+      (error "sys-random-bytes: /dev/urandom failed"))
+    buf))
+
+;; Bind 127.0.0.1:port (port=0 for ephemeral). Returns (cons fd actual-port) or #f.
+(define (tcp-listen-loopback port)
+  (let* ((pvec (make-s32vector 1 0))
+         (fd ((foreign-lambda int "scsh_tcp_listen_loopback" int s32vector) port pvec)))
+    (if (< fd 0)
+        #f
+        (cons fd (s32vector-ref pvec 0)))))
+
+;; Returns client fd (>=0), #f on EAGAIN, or 'error.
+(define (tcp-accept-nb lfd)
+  (let ((c ((foreign-lambda int "scsh_tcp_accept_nb" int) lfd)))
+    (cond ((>= c 0) c)
+          ((= c -1) #f)
+          (else 'error))))
+
+(define (fd-write-all! fd str)
+  (let ((len (string-length str)))
+    (let loop ((off 0))
+      (when (< off len)
+        (let ((n (fd-write-nb fd str off)))
+          (cond
+            ((> n 0) (loop (+ off n)))
+            ((= n -1)
+             (let ((fds (make-s32vector 1 fd))
+                   (evs (make-s32vector 1 POLLOUT))
+                   (revs (make-s32vector 1 0)))
+               (sys-poll fds evs revs 1 100)
+               (loop off)))
+            (else #f)))))))

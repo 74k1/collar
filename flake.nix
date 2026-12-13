@@ -121,6 +121,7 @@
             cp -r ${self} src
             chmod -R u+w src
             cd src
+            rm -rf scsh scsh-core build
             make test \
               CSC="${pkgs.chicken}/bin/csc" \
               SCSH_DEFAULT_CURL="${pkgs.curl}/bin/curl" \

@@ -3,6 +3,7 @@
 (include "sys.scm")
 (include "text.scm")
 (include "config.scm")
+(include "auth.scm")
 (include "spinners.scm")
 (include "render.scm")
 (include "providers.scm")
@@ -72,6 +73,26 @@
              (strip-terminal-sequences (slice-by-column "\x1b[32mabcdef\x1b[39m" 2 3 #t)) "cde")
 (check-equal "base64-encode RFC 4648"
              (base64-encode "hello world") "aGVsbG8gd29ybGQ=")
+(check-equal "base64url round-trip"
+             (base64url-decode (base64url-encode "hello+world/test==\x00\xff"))
+             "hello+world/test==\x00\xff")
+(check-equal "FIPS 180-4 SHA-256 empty string"
+             (sha256-hex "")
+             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+(check-equal "FIPS 180-4 SHA-256 abc"
+             (sha256-hex "abc")
+             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+(check-equal "url-encode / url-decode round-trip"
+             (url-decode (url-encode "http://localhost:1455/auth/callback?a=1&b=hello world"))
+             "http://localhost:1455/auth/callback?a=1&b=hello world")
+(check-equal "parse-query-string extracts code and state"
+             (parse-query-string "code=abc%2B123&state=deadbeef")
+             '(("code" . "abc+123") ("state" . "deadbeef")))
+(let* ((hdr (base64url-encode "{\"alg\":\"RS256\"}"))
+       (pay (base64url-encode "{\"https://api.openai.com/auth\":{\"chatgpt_account_id\":\"acct_98765\"}}"))
+       (tok (string-append hdr "." pay ".sig")))
+  (check-equal "JWT extracts Codex chatgpt_account_id"
+               (jwt-extract-codex-account-id tok) "acct_98765"))
 
 ;;; ---------------------------------------------------------------------------
 ;;; 2. Spinners & Thinking Labels (all 109 spinners + SFW/NSFW pools)
@@ -338,15 +359,33 @@
                  (pair? (md-render-table '("A" "B") '(left center right none) '(("1" "2" "3")) 80))))
 
 ;;; ---------------------------------------------------------------------------
-;;; 5. Freehand Wire Schemas (strictly 1 tool across all 3 protocols)
+;;; 5. Freehand Wire Schemas, Thinking Slider & Reasoning Parameters
 ;;; ---------------------------------------------------------------------------
 
+;; Animated thinking slider renders 3 rows across all levels and widths
+(for-each
+ (lambda (lvl)
+   (let ((rows (render-thinking-slider 48 *thinking-levels* lvl "thinking" 1234)))
+     (check-equal (format "thinking slider 3 rows for ~A" lvl) (length rows) 3)
+     (check-true (format "thinking slider shows label ~A" lvl)
+                 (str-contains? (strip-terminal-sequences (caddr rows)) lvl))))
+ *thinking-levels*)
+(check-true "high/xhigh/max slider moving"
+            (and (thinking-slider-moving? "high")
+                 (thinking-slider-moving? "xhigh")
+                 (thinking-slider-moving? "max")
+                 (not (thinking-slider-moving? "medium"))
+                 (not (thinking-slider-moving? "off"))))
+
+;; Strictly 1 tool across all protocols (including codex & claude-code)
 (for-each
  (lambda (proto)
    (for-each
     (lambda (sh)
       (let* ((req (prov-build-request proto "test-model" "sys" #() sh include-tool?: #t))
-             (tools (json-alist-ref req "tools" #())))
+             (tools (if (eq? proto 'claude-code)
+                        (cdr (assoc 'tools req))
+                        (json-alist-ref req "tools" #()))))
         (check-equal (format "strictly 1 tool for ~A/~A" proto sh) (vector-length tools) 1)
         (let* ((t0 (vector-ref tools 0))
                (tname (if (eq? proto 'openai-chat)
@@ -354,7 +393,28 @@
                           (json-alist-ref t0 "name" ""))))
           (check-equal (format "tool name ~A/~A" proto sh) tname sh))))
     '("bash" "nu")))
- '(anthropic openai-chat openai-responses))
+ '(anthropic openai-chat openai-responses codex claude-code))
+
+;; Reasoning parameters per protocol
+(let ((ar (prov-build-request 'anthropic "claude-sonnet-4-6" "sys" #() "bash" thinking: "high"))
+      (cr (prov-build-request 'codex "gpt-5.3-codex" "sys" #() "bash" thinking: "xhigh"))
+      (orr (prov-build-request 'openai-chat "anthropic/claude-sonnet-4.5" "sys" #() "bash" provider: "openrouter" thinking: "medium"))
+      (dsr (prov-build-request 'openai-chat "DeepSeek-V4.1-Flash-TF" "sys" #() "bash" provider: "example-provider" thinking: "high"))
+      (dso (prov-build-request 'openai-chat "DeepSeek-V4.1-Flash-TF" "sys" #() "bash" provider: "example-provider" thinking: "off")))
+  (check-equal "anthropic thinking budget for high"
+               (json-alist-ref (json-alist-ref ar "thinking" '()) "budget_tokens" 0) 16384)
+  (check-true "anthropic max_tokens exceeds budget"
+              (> (json-alist-ref ar "max_tokens" 0) 16384))
+  (check-equal "codex store is #f" (json-alist-ref cr "store" #t) #f)
+  (check-equal "codex omits max_output_tokens" (assoc "max_output_tokens" cr) #f)
+  (check-equal "codex reasoning effort"
+               (json-alist-ref (json-alist-ref cr "reasoning" '()) "effort" "") "xhigh")
+  (check-equal "openrouter reasoning effort"
+               (json-alist-ref (json-alist-ref orr "reasoning" '()) "effort" "") "medium")
+  (check-equal "DeepSeek chat_template_kwargs enable_thinking=#t"
+               (json-alist-ref (json-alist-ref dsr "chat_template_kwargs" '()) "enable_thinking" #f) #t)
+  (check-equal "DeepSeek chat_template_kwargs enable_thinking=#f when off"
+               (json-alist-ref (json-alist-ref dso "chat_template_kwargs" '()) "enable_thinking" #t) #f))
 
 ;; Custom provider key resolution (inline apiKey, $ENV indirection, apiKeyEnv, apiKeyFile)
 (let ((cfg (load-config '())))
@@ -367,7 +427,7 @@
                                    ("api" . "openai-chat")
                                    ("apiKey" . "sk-inline-local")
                                    ("models" . ("DeepSeek-V4.1-Flash-TF"))))))))
-  (receive (proto url mod key pname) (cfg-resolve-endpoint cfg)
+  (receive (proto url mod key pname _hdrs) (cfg-resolve-endpoint cfg)
     (check-equal "custom provider protocol" proto 'openai-chat)
     (check-equal "custom provider baseUrl" url "https://llm.example.com/v1")
     (check-equal "custom provider model" mod "DeepSeek-V4.1-Flash-TF")
@@ -384,7 +444,7 @@
                                    ("api" . "openai-chat")
                                    ("apiKey" . "$TEST_EXAMPLE_KEY")
                                    ("models" . ("DeepSeek-V4.1-Flash-TF"))))))))
-  (receive (_proto _url mod key _pname) (cfg-resolve-endpoint cfg)
+  (receive (_proto _url mod key _pname _hdrs) (cfg-resolve-endpoint cfg)
     (check-equal "custom provider fallback model from models list" mod "DeepSeek-V4.1-Flash-TF")
     (check-equal "custom provider $ENV apiKey indirection" key "sk-from-env")))
 
@@ -400,6 +460,39 @@
   (set-environment-variable! "SCSH_KB" kb-path)
   (set-environment-variable! "SCSH_PLAN" plan-path)
   (set-environment-variable! "XDG_DATA_HOME" (make-pathname tmp "xdg-data"))
+  (set-environment-variable! "XDG_CONFIG_HOME" (make-pathname tmp "xdg-config"))
+  (set-environment-variable! "XDG_STATE_HOME" (make-pathname tmp "xdg-state"))
+
+  ;; Auth store & saved user defaults round-trip (isolated in temp XDG)
+  (auth-save! "openrouter" '((type . "api-key") (key . "sk-or-test-key")))
+  (auth-save! "codex" '((type . "oauth") (access . "tok-abc") (refresh . "ref-xyz") (expires . 9999999999) (account-id . "acct_1")))
+  (check-equal "auth-get openrouter key" (sexp-ref (auth-get "openrouter") 'key #f) "sk-or-test-key")
+  (receive (acc aid) (auth-resolve-codex!)
+    (check-equal "auth-resolve-codex! access token" acc "tok-abc")
+    (check-equal "auth-resolve-codex! account id" aid "acct_1"))
+  (auth-delete! "openrouter")
+  (check-equal "auth-delete! removes provider" (auth-get "openrouter") #f)
+  (save-user-defaults! "codex" "gpt-5.3-codex" "high")
+  (let ((defs (user-saved-defaults)))
+    (check-equal "saved default provider" (vector-ref defs 0) "codex")
+    (check-equal "saved default model" (vector-ref defs 1) "gpt-5.3-codex")
+    (check-equal "saved default thinking" (vector-ref defs 2) "high"))
+
+  ;; Lazy AGENTS.md discovery (root -> subdir order + SCSH_NO_AGENTS_MD)
+  (let* ((repo (make-pathname tmp "agents-repo"))
+         (sub (make-pathname repo "sub")))
+    (mkdir-p-mode! (make-pathname repo ".git") #o700)
+    (mkdir-p-mode! sub #o700)
+    (write-file-atomic! (make-pathname repo "AGENTS.md") "ROOT_RULE" #o644)
+    (write-file-atomic! (make-pathname sub "AGENTS.md") "SUB_RULE" #o644)
+    (let ((sec (load-agents-md-section sub)))
+      (check-true "AGENTS.md discovers root and subdir"
+                  (and (str-contains? sec "ROOT_RULE") (str-contains? sec "SUB_RULE")))
+      (check-true "AGENTS.md orders root before subdir"
+                  (< (str-index-of sec "ROOT_RULE") (str-index-of sec "SUB_RULE"))))
+    (set-environment-variable! "SCSH_NO_AGENTS_MD" "1")
+    (check-equal "SCSH_NO_AGENTS_MD disables discovery" (load-agents-md-section sub) "")
+    (unset-environment-variable! "SCSH_NO_AGENTS_MD"))
 
   ;; Assert facts & transitive rule
   (with-output-to-string (lambda () (kb-main '("assert" "(depends web api)" "--id" "f1" "--source" "arch.md:4"))))
@@ -580,7 +673,47 @@
              (check-equal "e2e goal-loop exit 0" (car res) 0)
              (check-true "e2e goal-loop finished after creating flag" (str-contains? (cdr res) "GOAL_DONE"))
              (check-true "e2e goal marked verified" (str-contains? (cdr gst) "status: verified"))
-             (when (file-exists? flag) (delete-file flag))))))))))
+             (when (file-exists? flag) (delete-file flag))))))
+
+      ;; 8e. Claude Code _inert-tool JSON-RPC responder, OAuth callback parser & loopback bind
+      (let* ((tpath (make-pathname tmp "inert-tools.json"))
+             (_ (write-file-atomic! tpath (json->string (vector (prov-tool-schema 'claude-code "bash"))) #o600))
+             (proc (proc-spawn (list scsh-bin "_inert-tool" tpath) '() #f #t)))
+        (check-true "_inert-tool spawned" (and proc #t))
+        (when proc
+          (let ((pid (vector-ref proc 0))
+                (rfd (vector-ref proc 1))
+                (wfd (vector-ref proc 2)))
+            (fd-write-all! wfd
+                           (string-append
+                            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n"
+                            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n"
+                            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"bash\"}}\n"))
+            (fd-close! wfd)
+            (let ((fds (make-s32vector 1 rfd)) (evs (make-s32vector 1 POLLIN)) (revs (make-s32vector 1 0)))
+              (let rloop ((chunks '()))
+                (let ((c (fd-read-nb rfd 8192)))
+                  (cond
+                    ((not c)
+                     (fd-close! rfd)
+                     (proc-wait-nb pid)
+                     (let ((out (apply string-append (reverse chunks))))
+                       (check-true "_inert-tool initialize responds" (str-contains? out "scsh-inert-tool"))
+                       (check-true "_inert-tool tools/list advertises bash" (str-contains? out "\"name\":\"bash\""))
+                       (check-true "_inert-tool tools/call denies execution" (str-contains? out "\"isError\":true"))))
+                    ((string=? c "") (sys-poll fds evs revs 1 50) (rloop chunks))
+                    (else (rloop (cons c chunks))))))))))
+
+      (receive (code st err) (extract-code-state-from-text "http://localhost:1455/auth/callback?code=xyz_99&state=s123")
+        (check-equal "OAuth callback extracts code" code "xyz_99")
+        (check-equal "OAuth callback extracts state" st "s123")
+        (check-equal "OAuth callback no error" err #f))
+      (let ((bound (tcp-listen-loopback 0)))
+        (check-true "tcp-listen-loopback binds ephemeral port" (and bound (> (cdr bound) 0)))
+        (when bound (fd-close! (car bound))))
+      (check-equal "clamp-thinking-level maps xhigh onto DeepSeek high"
+                   (clamp-thinking-level (model-default-thinking-levels "example-provider" "DeepSeek-V4.1-Flash-TF") "xhigh")
+                   "high")))))
 
 (printf "\nTests completed: ~A passed, ~A failed\n" *tests-passed* *tests-failed*)
 (exit (if (= *tests-failed* 0) 0 1))

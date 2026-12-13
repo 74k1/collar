@@ -9,13 +9,14 @@
 
 stdenv.mkDerivation {
   pname = "scsh";
-  version = "0.1.0";
+  version = "0.2.0";
   src = source;
 
   nativeBuildInputs = [ chicken ];
 
   buildPhase = ''
     runHook preBuild
+    rm -rf scsh scsh-core build
     make build \
       CSC="${chicken}/bin/csc" \
       SCSH_DEFAULT_CURL="${curl}/bin/curl" \

@@ -211,6 +211,48 @@ static int run_smoke(char **argv) {
     write_all(master, "\x1b");
     usleep(80000);
 
+    /* Open /models picker via Ctrl+L (\x0c), verify slider + Ctrl+S hint, close with Esc */
+    len = 0; buf[0] = '\0';
+    write_all(master, "\x0c");
+    if (!read_until(master, buf, 262144, &len, "Ctrl+S save as default", 2000)) {
+        fprintf(stderr, "smoke FAIL: Ctrl+L did not open /models picker\n");
+        goto fail;
+    }
+    write_all(master, "\x1b");
+    usleep(80000);
+
+    /* Open /thinking panel, verify Faster/Smarter slider, close with Esc */
+    len = 0; buf[0] = '\0';
+    write_all(master, "/thinking\r");
+    if (!read_until(master, buf, 262144, &len, "Smarter", 2000)) {
+        fprintf(stderr, "smoke FAIL: /thinking panel did not open\n");
+        goto fail;
+    }
+    write_all(master, "\x1b");
+    usleep(80000);
+
+    /* Verify /model is removed (returns Unknown command) */
+    len = 0; buf[0] = '\0';
+    write_all(master, "/model\r");
+    if (!read_until(master, buf, 262144, &len, "Unknown command", 2000)) {
+        fprintf(stderr, "smoke FAIL: /model should be removed\n");
+        goto fail;
+    }
+
+    /* Verify Ctrl+T toggles thinking independently of Ctrl+O */
+    len = 0; buf[0] = '\0';
+    write_all(master, "\x14");
+    if (!read_until(master, buf, 262144, &len, "Thinking hidden", 2000)) {
+        fprintf(stderr, "smoke FAIL: Ctrl+T did not toggle thinking (default uncollapsed)\n");
+        goto fail;
+    }
+    len = 0; buf[0] = '\0';
+    write_all(master, "\x0f");
+    if (!read_until(master, buf, 262144, &len, "Tools expanded", 2000)) {
+        fprintf(stderr, "smoke FAIL: Ctrl+O did not toggle tools (default collapsed)\n");
+        goto fail;
+    }
+
     /* Clean exit via /quit */
     len = 0; buf[0] = '\0';
     write_all(master, "/quit\r");

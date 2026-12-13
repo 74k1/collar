@@ -21,6 +21,7 @@
   },
   defaultProvider ? null,
   defaultModel ? null,
+  defaultThinking ? null,
   providers ? null,
   secretEnv ? { },
   extraShellPackages ? [ ],
@@ -74,6 +75,7 @@ let
       (shell . ${escapeStr shell})
       (default-provider . ${toSexp defaultProvider})
       (default-model . ${toSexp defaultModel})
+      (default-thinking . ${toSexp defaultThinking})
       (settings . ${toSexp settings})
       (providers . ${toSexp checkedProviders})
       (secret-env . ${toSexp checkedSecretEnv}))

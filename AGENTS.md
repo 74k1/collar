@@ -1,0 +1,46 @@
+# AGENTS.md — scsh
+
+`scsh` is a minimal, native-compiled **CHICKEN Scheme 5** fullscreen TUI coding agent harness implementing the Freehand single-shell architecture (strictly one shell tool, mutable native `transcript.json`, per-turn resource meter) with Autolith-inspired CLI subcommands (`kb`, `rlm`, `plan`, `goal`).
+
+## Architecture & Module Layout
+
+All modules are whole-program `include`d from [src/main.scm](src/main.scm) into a single static native ELF binary (`csc -O3 -d0 -no-trace -static`) linking only `libc`, `libm`, and `libdl`:
+
+- `src/sys.scm` — Audited POSIX/TTY/poll(2)/process-group/`SIGWINCH`/wcwidth/SHA-256/loopback-socket C FFI.
+- `src/text.scm` — Zero-egg list/hash helpers, UTF-8, `visible-width`, ANSI/SGR slicing & wrapping, Base64/Base64url, URL encoding, RFC 8259 JSON parser/encoder.
+- `src/config.scm` — Layered S-expression config (Nix `SCSH_DECLARED_CONFIG` → `~/.config/scsh/config.sexp` → env → CLI), lazy secret loading, lazy `AGENTS.md` discovery, Freehand system prompt.
+- `src/auth.scm` — `/login` & `/logout` credential store (`0600` `~/.local/state/scsh/auth.sexp`), PKCE OAuth (`openrouter`, `codex`), `claude` CLI auth (`claude-code`), token refresh, and live model catalog discovery.
+- `src/spinners_data.h` / `src/spinners.scm` — Read-only C static tables for all 109 spinners and 573 thinking labels (0ms boot cost).
+- `src/render.scm` — `snqn` truecolor palette, ANSI Shadow logo, animated thinking slider, Markdown renderer (`lines` fenced code blocks, aligned box tables), OSC-8 clean-copy markers & cell-aware table selection.
+- `src/providers.scm` — Lazy non-blocking `curl -sS -N` SSE client (`0600` `-K` headers, zero keys in `argv`) for Anthropic Messages, OpenAI Chat/OpenRouter, OpenAI Responses, Codex Responses, and Claude Code CLI relay; strictly 1 tool schema.
+- `src/kb.scm` — `scsh kb` stratified Horn/Datalog symbolic KB (`.scsh/kb.sexp`).
+- `src/plan.scm` — `scsh plan` / `scsh goal` durable workspace plans and verification-gated goals.
+- `src/rlm.scm` — `scsh rlm` bounded recursive `slice`/`search`/`infer`/`map`/`trace`.
+- `src/agent.scm` — Singular shell executor, mutable native `transcript.json` with atomic write & HTTP 400 rollback, `[harness]` meter, headless `-p` loop.
+- `src/tui.scm` — Fullscreen alt-screen `poll(2)` TUI, synchronized row-diff painter, SGR mouse auto-copy, rail editor, steering/follow-up queues, `/models` & `/thinking` panels, `/login`.
+
+## Hard Invariants
+
+1. **Zero external CHICKEN eggs**: Use only CHICKEN 5 core units and standard POSIX C FFI. Keep `Makefile` and `nix/scsh.nix` dependency-free.
+2. **Cold startup (~3–5ms)**: Never spawn subprocesses, make network calls, read secret files, read `auth.sexp`, or scan `AGENTS.md` before frame 0 paints.
+3. **Freehand purity**: Expose strictly **one** shell tool (`bash` by default, swappable via `--shell`) to the LLM. Do not add MCP client machinery, a skill framework, or harness mode states.
+4. **OpenBSD/IBM engineering discipline**: Check every syscall return value, bound buffers, fail closed on malformed inputs, never pass secrets on command lines or into the Nix store, write state/secrets atomically with `0600` inside `0700` dirs, prefer flat simple code (YAGNI).
+5. **TTY safety**: Any fatal path in interactive mode must restore raw termios and leave alt-screen before printing diagnostics.
+
+## Build, Test & Verify
+
+```bash
+make build                                  # build native ./scsh
+make test                                   # run unit + mock-API integration tests
+make smoke                                  # PTY smoke test (alt-screen, resize, mouse copy, quit)
+make bench                                  # PTY startup latency benchmark
+nix flake check -L path:.                   # full Nix evaluation, secret guards, tests & benches
+```
+
+## VCS (`jj`)
+
+This repository is a colocated Jujutsu (`jj`) + git repository:
+- Always use `jj` (never run mutating `git` commands like `git commit` or `git checkout`).
+- Prefix mutating `jj` commands with `JJ_EDITOR=false`.
+- Use Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`).
+- Do not push or move bookmarks unless explicitly requested.

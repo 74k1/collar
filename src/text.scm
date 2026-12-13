@@ -66,6 +66,12 @@
   (let loop ((k n) (acc '()))
     (if (<= k 0) acc (loop (- k 1) (cons val acc)))))
 
+(define (delete-duplicates lst)
+  (let loop ((xs lst) (acc '()))
+    (cond ((null? xs) (reverse acc))
+          ((member (car xs) acc) (loop (cdr xs) acc))
+          (else (loop (cdr xs) (cons (car xs) acc))))))
+
 (define (vector-copy v)
   (let* ((n (vector-length v))
          (out (make-vector n)))
@@ -603,6 +609,106 @@
             (when has2
               (string-set! out (+ j 3) (string-ref *b64-alphabet* (bitwise-and n 63))))
             (loop (+ i 3) (+ j 4)))))))
+
+(define (base64url-encode str)
+  (let* ((s (base64-encode str))
+         (s1 (str-replace-all (str-replace-all s "+" "-") "/" "_")))
+    (let loop ((n (string-length s1)))
+      (if (and (> n 0) (char=? (string-ref s1 (- n 1)) #\=))
+          (loop (- n 1))
+          (substring s1 0 n)))))
+
+(define (b64-val ch)
+  (let ((b (char->integer ch)))
+    (cond
+      ((and (>= b 65) (<= b 90))  (- b 65))
+      ((and (>= b 97) (<= b 122)) (+ (- b 97) 26))
+      ((and (>= b 48) (<= b 57))  (+ (- b 48) 52))
+      ((or (= b 43) (= b 45))     62) ;; + or -
+      ((or (= b 47) (= b 95))     63) ;; / or _
+      (else -1))))
+
+(define (base64url-decode str)
+  (let* ((len (string-length str))
+         (clean (call-with-output-string
+                  (lambda (p)
+                    (do ((i 0 (+ i 1))) ((= i len))
+                      (let ((c (string-ref str i)))
+                        (when (>= (b64-val c) 0) (write-char c p)))))))
+         (clen (string-length clean)))
+    (call-with-output-string
+      (lambda (out)
+        (let loop ((i 0))
+          (when (< (+ i 1) clen)
+            (let* ((v0 (b64-val (string-ref clean i)))
+                   (v1 (b64-val (string-ref clean (+ i 1))))
+                   (has2 (< (+ i 2) clen))
+                   (has3 (< (+ i 3) clen))
+                   (v2 (if has2 (b64-val (string-ref clean (+ i 2))) 0))
+                   (v3 (if has3 (b64-val (string-ref clean (+ i 3))) 0))
+                   (n (bitwise-ior (arithmetic-shift v0 18)
+                                   (arithmetic-shift v1 12)
+                                   (arithmetic-shift v2 6)
+                                   v3)))
+              (write-char (integer->char (bitwise-and (arithmetic-shift n -16) 255)) out)
+              (when has2 (write-char (integer->char (bitwise-and (arithmetic-shift n -8) 255)) out))
+              (when has3 (write-char (integer->char (bitwise-and n 255)) out))
+              (loop (+ i 4)))))))))
+
+(define (url-encode str)
+  (let ((hex "0123456789ABCDEF")
+        (len (string-length str)))
+    (call-with-output-string
+      (lambda (out)
+        (do ((i 0 (+ i 1))) ((= i len))
+          (let* ((c (string-ref str i))
+                 (b (char->integer c)))
+            (if (or (and (>= b 65) (<= b 90))
+                    (and (>= b 97) (<= b 122))
+                    (and (>= b 48) (<= b 57))
+                    (memv c '(#\- #\_ #\. #\~)))
+                (write-char c out)
+                (begin
+                  (write-char #\% out)
+                  (write-char (string-ref hex (arithmetic-shift b -4)) out)
+                  (write-char (string-ref hex (bitwise-and b 15)) out)))))))))
+
+(define (hex-digit-val c)
+  (cond
+    ((and (char>=? c #\0) (char<=? c #\9)) (- (char->integer c) 48))
+    ((and (char>=? c #\a) (char<=? c #\f)) (+ 10 (- (char->integer c) 97)))
+    ((and (char>=? c #\A) (char<=? c #\F)) (+ 10 (- (char->integer c) 65)))
+    (else #f)))
+
+(define (url-decode str)
+  (let ((len (string-length str)))
+    (call-with-output-string
+      (lambda (out)
+        (let loop ((i 0))
+          (when (< i len)
+            (let ((c (string-ref str i)))
+              (cond
+                ((char=? c #\+) (write-char #\space out) (loop (+ i 1)))
+                ((and (char=? c #\%) (< (+ i 2) len)
+                      (hex-digit-val (string-ref str (+ i 1)))
+                      (hex-digit-val (string-ref str (+ i 2))))
+                 (let ((hi (hex-digit-val (string-ref str (+ i 1))))
+                       (lo (hex-digit-val (string-ref str (+ i 2)))))
+                   (write-char (integer->char (+ (* hi 16) lo)) out)
+                   (loop (+ i 3))))
+                (else (write-char c out) (loop (+ i 1)))))))))))
+
+(define (parse-query-string qs)
+  (if (or (not (string? qs)) (= (string-length qs) 0))
+      '()
+      (filter-map
+       (lambda (part)
+         (let ((eq (str-index-of part "=")))
+           (if eq
+               (cons (url-decode (substring part 0 eq))
+                     (url-decode (substring part (+ eq 1))))
+               (and (> (string-length part) 0) (cons (url-decode part) "")))))
+       (string-split qs "&"))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; RFC 8259 JSON parser & serializer
