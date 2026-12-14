@@ -98,6 +98,8 @@
         (when (list? st)
           (let ((th (sexp-ref st "thinking" #f)))
             (when (valid-thinking-level? th) (cfg-thinking-set! cfg th)))
+          (let ((sv (sexp-ref st "style" #f)))
+            (when (and (string? sv) (member sv '("tags" "rail"))) (set-style! (string->symbol sv))))
           (let ((sp (sexp-ref st "spinner" #f)))
             (when (string? sp) (cfg-spinner-set! cfg sp)))
           (let ((sl (sexp-ref st "spinnerLabel" #f)))

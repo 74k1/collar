@@ -187,6 +187,40 @@
 ;;; Transcript display items & tool rendering (../pi-agent/extensions/tui)
 ;;; ---------------------------------------------------------------------------
 
+;; The gutter. The first cells of a row say what the row is: in the tags style a word of
+;; three letters, in the rail style a glyph. Everything else starts in the column after.
+(define (gutter-width) (if (eq? *style* 'tags) 5 3))
+(define (gutter-pad) (make-string (gutter-width) #\space))
+
+(define (gutter kind #!optional (colour 'accent))
+  (if (eq? *style* 'tags)
+      (case kind
+        ((you)      (string-append " " (theme-fg colour "USR") " "))
+        ((queued)   (string-append " " (theme-fg 'dim "QUE") " "))
+        ((ok)       (string-append " " (theme-fg 'success " OK") " "))
+        ((err)      (string-append " " (theme-bg 'error (theme-fg 'bg "ERR")) " "))
+        ((run)      (string-append " " (theme-fg 'accent "RUN") " "))
+        ((shared)   (string-append " " (theme-fg 'success "  !") " "))
+        ((private)  (string-append " " (theme-fg 'comment " !!") " "))    ; yellow is MOD here, and too near OK's green
+        ((changed)  (string-append " " (theme-fg 'change "MOD") " "))
+        ((note)     (string-append " " (theme-fg 'dim "SYS") " "))
+        ((note-err) (string-append " " (theme-fg 'error "SYS") " "))
+        ((body)     (string-append " " (theme-fg 'dim "│") "   "))
+        (else       "     "))
+      (case kind
+        ((you)      (string-append " " (theme-fg colour "┃") " "))
+        ((queued)   (string-append " " (theme-fg 'dim "┃") " "))
+        ((ok)       (string-append " " (theme-fg 'accent "✓") " "))
+        ((err)      (string-append " " (theme-fg 'error "✗") " "))
+        ((run)      (string-append " " (theme-fg 'dim "·") " "))
+        ((shared)   (string-append " " (theme-fg 'success "!") " "))
+        ((private)  (string-append (theme-fg 'change "!!") " "))
+        ((changed)  (string-append "   " (theme-fg 'change "±") " "))
+        ((note)     (string-append " " (theme-fg 'dim "┃") " "))
+        ((note-err) (string-append " " (theme-fg 'error "┃") " "))
+        ((body)     (string-append " " (theme-fg 'dim "│") " "))
+        (else       "   "))))
+
 ;; Item forms:
 ;;   (vector 'user text generated?)
 ;;   (vector 'assistant text thinking thinking-label)
@@ -279,29 +313,29 @@
       (took (theme-fg 'dim took))
       (else ""))))
 
-;; What a command changed in the working copy: the files, then the whole diff. A diff
-;; longer than two hundred rows is cut there and counted.
-(define (tool-change-rows item inner)
-  (let* ((changed (vector-ref item 11))
-         (diff (vector-ref item 12))
+;; What a command changed in the working copy: the names of the files, and the whole
+;; diff as rows. A diff longer than two hundred rows is cut there and counted.
+(define (tool-files-line item)
+  (let ((changed (vector-ref item 11)))
+    (and (pair? changed) (theme-fg 'muted (str-join changed "  ")))))
+
+(define (tool-diff-rows item inner)
+  (let* ((diff (vector-ref item 12))
          (rows (if (and (string? diff) (> (string-length (str-trim diff)) 0))
                    (drop-blank-tail
                     (append-map (lambda (l) (wrap-text-with-ansi (close-sgr l) inner))
                                 (str-split-lines (drop-trailing-blank diff))))
                    '())))
-    (append
-     (if (pair? changed)
-         (list (string-append (theme-fg 'change "±") " " (theme-fg 'muted (str-join changed "  "))))
-         '())
-     (if (> (length rows) 200)
-         (append (take rows 200)
-                 (list (theme-fg 'dim (string-append "… +" (number->string (- (length rows) 200)) " lines"))))
-         rows))))
+    (if (> (length rows) 200)
+        (append (take rows 200)
+                (list (theme-fg 'dim (string-append "… +" (number->string (- (length rows) 200)) " lines"))))
+        rows)))
 
 ;; Folded, a command still shows the end of what it printed: n rows at most, the first
 ;; of them a count when there was more. The last line of a failure is the reason, in red.
 (define (tool-preview-rows item width n)
   (let* ((err? (or (vector-ref item 7) (eq? (vector-ref item 5) 'error)))
+         (pad (gutter-pad))
          (text (drop-trailing-blank (vector-ref item 6)))
          (lines (if (string=? text "") '() (str-split-lines text)))
          (total (length lines))
@@ -309,16 +343,16 @@
          (last-i (- (length shown) 1)))
     (append
      (if (> total n)
-         (list (string-append "   " (theme-fg 'dim (string-append "… " (number->string (- total (- n 1))) " lines above"))))
+         (list (string-append pad (theme-fg 'dim (string-append "… " (number->string (- total (- n 1))) " lines above"))))
          '())
      (let loop ((ls shown) (i 0) (acc '()))
        (if (null? ls)
            (reverse acc)
            (loop (cdr ls) (+ i 1)
                  (cons (truncate-to-width
-                        (string-append "   " (if (and err? (= i last-i))
-                                                 (theme-fg 'error (strip-terminal-sequences (car ls)))
-                                                 (theme-fg 'tool-out (close-sgr (car ls)))))
+                        (string-append pad (if (and err? (= i last-i))
+                                               (theme-fg 'error (strip-terminal-sequences (car ls)))
+                                               (theme-fg 'tool-out (close-sgr (car ls)))))
                         width "…")
                        acc)))))))
 
@@ -327,8 +361,8 @@
 ;; output and so is anything still running, so those show the tail.
 (define (render-tool-body item width cut? max-out)
   (let* ((dim (lambda (s) (theme-fg 'dim s)))
-         (rail (string-append " " (dim "│") " "))
-         (inner (max 8 (- width 4)))
+         (rail (gutter 'body))
+         (inner (max 8 (- width (gutter-width) 1)))
          (st (vector-ref item 5))
          (err? (or (vector-ref item 7) (eq? st 'error)))
          (cmd-rows
@@ -360,7 +394,9 @@
                    (drop out-all (- n max-out))))
             (else (append (take out-all max-out)
                           (list (dim (string-append "… +" (number->string (- n max-out)) " lines")))))))
-         (diff-rows (tool-change-rows item inner)))
+         (files (tool-files-line item))
+         (diff-rows (append (if files (list (string-append (theme-fg 'change "±") " " files)) '())
+                            (tool-diff-rows item inner))))
     (map (lambda (r) (truncate-to-width (string-append rail r) width ""))
          (append cmd-rows
                  (if (and (pair? cmd-rows) (pair? out-rows)) (list "") '())
@@ -368,27 +404,28 @@
                  (if (and (pair? diff-rows) (or (pair? cmd-rows) (pair? out-rows))) (list "") '())
                  diff-rows))))
 
-;; A command is a row: a mark, the command, and at the right end how it went. There is
-;; one tool, so its name says nothing. Under it, folded: the last three lines it printed,
-;; the files it changed and their diff. Unfolded (Ctrl+O): the command in full and all
-;; of the output, on a rail. A command you ran yourself is always shown that way.
+;; A command is a row: what it is in the gutter, the command, and at the right end how
+;; it went. There is one tool, so its name says nothing. Under it, folded: the last three
+;; lines it printed, the files it changed and their diff. Unfolded (Ctrl+O): the command
+;; in full and all of the output, on a rail. A command you ran yourself is always shown
+;; that way.
 (define (render-single-tool-item item expanded? width #!optional (now (now-ms)))
   (let* ((cmd (vector-ref item 3))
          (st (vector-ref item 5))
          (err? (or (vector-ref item 7) (eq? st 'error)))
          (who (vector-ref item 2))
          (mine (and (string? who) (or (string=? who "!") (string=? who "!!")) who))
-         (mark (cond (mine (theme-fg (if (string=? mine "!!") 'change 'success) mine))
-                     ((eq? st 'pending) (theme-fg 'dim "·"))
-                     (err? (theme-fg 'error "✗"))
-                     (else (theme-fg 'accent "✓"))))
-         (left-w (+ 2 (if mine (string-length mine) 1)))
+         (mark (gutter (cond ((and mine (string=? mine "!!")) 'private)
+                             (mine 'shared)
+                             ((eq? st 'pending) 'run)
+                             (err? 'err)
+                             (else 'ok))))
          (note (tool-row-note item err? now))
          (note-w (visible-width note))
-         (room (max 8 (- width left-w 1 (if (> note-w 0) (+ note-w 2) 0))))
+         (room (max 8 (- width (gutter-width) 1 (if (> note-w 0) (+ note-w 2) 0))))
          (flat (one-line-summary cmd room))
          (cut? (or (str-contains? (str-trim cmd) "\n") (not (string=? flat (one-line-summary cmd 100000)))))
-         (left (string-append " " mark " " (theme-fg 'tool-title flat)))
+         (left (string-append mark (theme-fg 'tool-title flat)))
          (head (if (> note-w 0)
                    (string-append left
                                   (make-string (max 2 (- width 1 note-w (visible-width left))) #\space)
@@ -401,23 +438,28 @@
       (mine
        (cons "" (cons head (render-tool-body item width cut? 12))))
       (else
-       (cons "" (cons head
-                      (append (tool-preview-rows item width 3)
-                              (map (lambda (r) (truncate-to-width (string-append "   " r) width ""))
-                                   (tool-change-rows item (max 8 (- width 4)))))))))))
+       (let ((files (tool-files-line item))
+             (pad (gutter-pad)))
+         (cons "" (cons head
+                        (append (tool-preview-rows item width 3)
+                                (if files
+                                    (list (truncate-to-width (string-append (gutter 'changed) files) width "…"))
+                                    '())
+                                (map (lambda (r) (truncate-to-width (string-append pad r) width ""))
+                                     (tool-diff-rows item (max 8 (- width (gutter-width) 1))))))))))))
 
 ;; Consecutive commands sit on consecutive rows: no header, no tree. A command that
-;; shows more than its row is set apart from the next by a blank one.
-(define (render-tool-group items expanded? width)
-  (let ((now (now-ms)))
-    (let loop ((its items) (acc (list "")))
-      (if (null? its)
-          (reverse acc)
-          (let ((rows (cdr (render-single-tool-item (car its) expanded? width now))))
-            (loop (cdr its)
-                  (append (if (and (pair? (cdr its)) (pair? (cdr rows))) (list "") '())
-                          (reverse rows)
-                          acc)))))))
+;; shows more than its row is set apart from the next by a blank one. `rows-of` gives
+;; the rows of one command without the blank that leads them.
+(define (render-tool-group items rows-of)
+  (let loop ((its items) (acc (list "")))
+    (if (null? its)
+        (reverse acc)
+        (let ((rows (rows-of (car its))))
+          (loop (cdr its)
+                (append (if (and (pair? (cdr its)) (pair? (cdr rows))) (list "") '())
+                        (reverse rows)
+                        acc))))))
 
 ;; The line that closes a run: 6s · ↑29.1K ↓623 · 48 tok/s
 (define (run-metrics-text secs up down tps)
@@ -429,22 +471,20 @@
 
 (define (render-metrics-item it width)
   (list "" (truncate-to-width
-            (string-append "   " (theme-fg 'dim (string-append (run-metrics-text (vector-ref it 1) (vector-ref it 2)
+            (string-append (gutter-pad) (theme-fg 'dim (string-append (run-metrics-text (vector-ref it 1) (vector-ref it 2)
                                                                                (vector-ref it 3) (vector-ref it 4))
                                                              (if (vector-ref it 5) " · interrupted" ""))))
             width "…")))
 
 (define (render-user-item text generated? width)
-  (let* ((rail-col (if generated? 'dim 'accent))
-         (prefix (string-append " " (theme-fg rail-col "┃") " "))
-         (inner (max 4 (- width 3)))
+  (let* ((prefix (gutter 'you (if generated? 'dim 'accent)))
+         (inner (max 4 (- width (gutter-width))))
          (body (render-markdown text inner 0)))
     (cons "" (map (lambda (l) (string-append prefix l)) body))))
 
 (define (render-notice-item text is-error? width)
-  (let* ((rail-col (if is-error? 'error 'dim))
-         (prefix (string-append " " (theme-fg rail-col "┃") " "))
-         (inner (max 4 (- width 3)))
+  (let* ((prefix (gutter (if is-error? 'note-err 'note)))
+         (inner (max 4 (- width (gutter-width))))
          (body (render-markdown text inner 0)))
     (cons "" (map (lambda (l) (string-append prefix l)) body))))
 
@@ -455,14 +495,14 @@
               '()
               (let ((raw-lines (str-split-lines trimmed-th)))
                 (if thinking-expanded?
-                    (let* ((inner-w (max 8 (- width 4)))
+                    (let* ((inner-w (max 8 (- width (gutter-width) 1)))
                            (wrapped (append-map (lambda (l)
                                                   (if (= (string-length (str-trim l)) 0)
                                                       (list "")
                                                       (wrap-text-with-ansi l inner-w)))
                                                 raw-lines)))
                       (map (lambda (l)
-                             (string-append "   " (theme-fg 'thinking (theme-italic l))))
+                             (string-append (gutter-pad) (theme-fg 'thinking (theme-italic l))))
                            wrapped))
                     (let ((n (length raw-lines)))
                       (list (string-append
@@ -473,7 +513,7 @@
                                                       (if (= n 1) " line" " lines"))))))))))
          ;; in the column where commands start, so the gutter alone says what a row is
          (m-lines (if (> (string-length text) 0)
-                      (render-markdown text width 3)
+                      (render-markdown text width (gutter-width))
                       '())))
     (if (and (null? t-lines) (null? m-lines))
         '()
@@ -936,7 +976,7 @@
             (lambda (e)
               (let* ((tag (if (>= width 60) (car e) ""))
                      (tag-w (if (string=? tag "") 0 (+ 2 (visible-width tag))))
-                     (inner (max 4 (- width 4 tag-w)))
+                     (inner (max 4 (- width (gutter-width) 1 tag-w)))
                      (raw-lines (str-split-lines (cdr e)))
                      (wrapped (append-map (lambda (l) (wrap-text-with-ansi l inner)) raw-lines))
                      (clipped
@@ -953,13 +993,13 @@
                 (let loop ((ls clipped) (first? #t) (acc '()))
                   (if (null? ls)
                       (reverse acc)
-                      (let* ((row (string-append " ┃ " (car ls)))
+                      (let* ((row (string-append (gutter 'queued) (dim (car ls))))
                              (row (if (and first? (> tag-w 0))
                                       (string-append row
                                                      (make-string (max 2 (- width 1 (visible-width tag) (visible-width row))) #\space)
-                                                     tag)
+                                                     (dim tag))
                                       row)))
-                        (loop (cdr ls) #f (cons (truncate-to-width (dim row) width "") acc)))))))
+                        (loop (cdr ls) #f (cons (truncate-to-width row width "") acc)))))))
             entries)
            (list ""))))))
 
@@ -971,11 +1011,11 @@
                      ((and (string? thinking) (not (string=? thinking "off")))
                       (thinking-level-slot thinking))
                      (else 'accent)))
-         ;; In shell mode the rail is the mark the row will carry: ! or !!
-         (prefix (cond ((eq? shell-mode 'private) (string-append (theme-fg 'change "!!") " "))
-                       (shell-mode (string-append " " (theme-fg 'success "!") " "))
-                       (else (string-append " " (theme-fg rail-col "┃") " "))))
-         (inner (max 4 (- width 3)))
+         ;; In shell mode the gutter is the mark the row will carry: ! or !!
+         (prefix (cond ((eq? shell-mode 'private) (gutter 'private))
+                       (shell-mode (gutter 'shared))
+                       (else (gutter 'you rail-col))))
+         (inner (max 4 (- width (gutter-width))))
          (text (ed-text ed))
          (cur (ed-cursor ed))
          (placeholder (cond
@@ -989,7 +1029,7 @@
         (let* ((ph (truncate-to-width placeholder (max 1 (- inner 1)) "…"))
                (cursor-ch (if show-hw-cursor? " " "\x1b[7m \x1b[27m"))
                (line (string-append prefix cursor-ch (theme-fg 'dim ph))))
-          (values (list line "") 0 3))
+          (values (list line "") 0 (gutter-width)))
         ;; Split into logical lines and wrap each at `inner` cells, tracking cursor
         (let* ((len (string-length text))
                (rows '())
@@ -1043,11 +1083,11 @@
                             (else st)))
                  (vis (take (drop rows st2) (min max-vis (- tot st2))))
                  (top-more (if (> st2 0)
-                               (list (string-append "   " (theme-fg 'dim (string-append "↑ " (number->string st2) " more"))))
+                               (list (string-append (gutter-pad) (theme-fg 'dim (string-append "↑ " (number->string st2) " more"))))
                                '()))
                  (bot-rem (- tot (+ st2 (length vis))))
                  (bot-more (if (> bot-rem 0)
-                               (list (string-append "   " (theme-fg 'dim (string-append "↓ " (number->string bot-rem) " more"))))
+                               (list (string-append (gutter-pad) (theme-fg 'dim (string-append "↓ " (number->string bot-rem) " more"))))
                                '())))
             (ed-scroll-top-set! ed st2)
             (values (append top-more
@@ -1055,7 +1095,7 @@
                             bot-more
                             (list ""))
                     (+ (length top-more) (- cur-row st2))
-                    (+ 3 cur-col)))))))
+                    (+ (gutter-width) cur-col)))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Main TUI state record
@@ -1551,7 +1591,8 @@
                  (pad (make-string (max 0 (- name-w (string-length (label e)))) #\space)))
             (loop (cdr es) (+ i 1)
                   (cons (truncate-to-width
-                         (string-append " " (if sel? (theme-fg 'accent "›") " ") " "
+                         (string-append " " (if sel? (theme-fg 'accent "›") " ")
+                                        (make-string (- (gutter-width) 2) #\space)
                                         (theme-fg (if sel? 'accent 'text) (car e))
                                         (if (string=? (cadr e) "") "" (theme-fg 'dim (string-append " " (cadr e))))
                                         pad "   " (theme-fg 'dim (caddr e)))
@@ -1698,6 +1739,12 @@
                               (set! cfg (not (get cfg)))
                               (handle-exceptions _ #f (save-user-setting! key (get cfg)))))))))
     (list
+     (vector "style"
+             (lambda (cfg) (symbol->string *style*))
+             (lambda (ts dir)
+               (set-style! (if (eq? *style* 'tags) 'rail 'tags))
+               (ts-prev-screen-set! ts #f)
+               (handle-exceptions _ #f (save-user-setting! "style" (symbol->string *style*)))))
      (vector "model"
              (lambda (cfg) (let ((mp (cfg-display-model-provider cfg))) (string-append (car mp) " · " (cdr mp))))
              (lambda (ts dir) (tui-open-models-panel! ts "")))
@@ -1881,7 +1928,7 @@
     (filter-map (lambda (im)
                   (and (str-contains? text (vector-ref im 0))
                        (truncate-to-width
-                        (string-append "   " (theme-fg 'accent "▣") " " (theme-fg 'muted (vector-ref im 0))
+                        (string-append (gutter-pad) (theme-fg 'accent "▣") " " (theme-fg 'muted (vector-ref im 0))
                                        " " (theme-fg 'dim (vector-ref im 2)))
                         width "…")))
                 (reverse (cdr (ts-images ts))))))
@@ -2634,49 +2681,79 @@
 ;;; Frame layout & diffed synchronized rendering
 ;;; ---------------------------------------------------------------------------
 
+;; The rows of an item are drawn once and kept until what they are drawn from changes:
+;; the width, the style, what is folded, or the item itself. A frame then costs what
+;; changed, not the length of the session.
+(define *row-cache* '())                 ; (#(item key rows) ...), in the order of the items
+
+(define (item-key it width tools-exp? think-exp? now)
+  (case (vector-ref it 0)
+    ((tool)
+     (list width *style* tools-exp?
+           (vector-ref it 5) (vector-ref it 6) (vector-ref it 9) (vector-ref it 10)
+           (vector-ref it 11) (vector-ref it 12)
+           (and (eq? (vector-ref it 5) 'pending) (quotient now 1000))))
+    ((assistant) (list width *style* think-exp? (vector-ref it 1) (vector-ref it 2)))
+    (else (list width *style*))))
+
+(define (item-key=? a b)
+  (cond ((and (null? a) (null? b)) #t)
+        ((or (null? a) (null? b)) #f)
+        ((eqv? (car a) (car b)) (item-key=? (cdr a) (cdr b)))
+        (else #f)))
+
 (define (tui-build-transcript-lines ts width)
-  (let* ((hdr (if (null? (ts-items ts)) (render-startup-header (cfg-name (ts-cfg ts)) width) '()))
-         (tools-exp? (ts-tools-expanded? ts))
+  (let* ((tools-exp? (ts-tools-expanded? ts))
          (think-exp? (ts-thinking-expanded? ts))
-         (body
-          (let loop ((xs (ts-items ts)) (acc '()))
-            (if (null? xs)
-                acc
-                (let ((it (car xs)))
-                  (case (vector-ref it 0)
-                    ((user)
-                     (loop (cdr xs) (append acc (render-user-item (vector-ref it 1) (vector-ref it 2) width))))
-                    ((notice)
-                     (loop (cdr xs) (append acc (render-notice-item (vector-ref it 1) (vector-ref it 2) width))))
-                    ((metrics)
-                     (loop (cdr xs) (append acc (render-metrics-item it width))))
-                    ((assistant)
-                     (loop (cdr xs)
-                           (append acc (render-assistant-item (vector-ref it 1) (vector-ref it 2)
-                                                              (vector-ref it 3) think-exp? width))))
-                    ((tool)
-                     ;; Group consecutive tool calls
-                     (let gather ((ys (cdr xs)) (grp (list it)))
-                       (if (and (pair? ys) (eq? (vector-ref (car ys) 0) 'tool))
-                           (gather (cdr ys) (cons (car ys) grp))
-                           (loop ys (append acc (render-tool-group (reverse grp) tools-exp? width))))))
-                    (else (loop (cdr xs) acc)))))))
-         (working
-          (cond
-            ((memq (ts-phase ts) '(streaming tool shell))
-             (let* ((frames (ts-sp-frames ts))
-                    (fr (if (and (vector? frames) (> (vector-length frames) 0))
-                            (vector-ref frames (modulo (ts-sp-frame-idx ts) (vector-length frames)))
-                            "⠋"))
-                    (lbl (or (ts-sp-label ts) "Thinking...")))
-               (list ""
-                     (truncate-to-width
-                      (string-append " " (theme-fg 'accent fr) " "
-                                     (theme-fg 'muted lbl)
-                                     (theme-fg 'dim (string-append " (" (tui-run-live-text ts (now-ms)) ")")))
-                      width "…"))))
-            (else '()))))
-    (list->vector (append hdr body working))))
+         (now (now-ms))
+         (kept '())
+         (old *row-cache*))
+    ;; The rows of one item, from the cache when nothing they depend on has changed.
+    (define (rows-of it)
+      (let* ((key (item-key it width tools-exp? think-exp? now))
+             (hit (and (pair? old) (eq? (vector-ref (car old) 0) it) (item-key=? (vector-ref (car old) 1) key)))
+             (rows (if hit
+                       (vector-ref (car old) 2)
+                       (case (vector-ref it 0)
+                         ((user) (render-user-item (vector-ref it 1) (vector-ref it 2) width))
+                         ((notice) (render-notice-item (vector-ref it 1) (vector-ref it 2) width))
+                         ((metrics) (render-metrics-item it width))
+                         ((assistant) (render-assistant-item (vector-ref it 1) (vector-ref it 2)
+                                                             (vector-ref it 3) think-exp? width))
+                         ((tool) (cdr (render-single-tool-item it tools-exp? width now)))
+                         (else '())))))
+        (when (pair? old) (set! old (cdr old)))
+        (set! kept (cons (vector it key rows) kept))
+        rows))
+    (let* ((hdr (if (null? (ts-items ts)) (render-startup-header (cfg-name (ts-cfg ts)) width) '()))
+           (chunks
+            (let loop ((xs (ts-items ts)) (acc '()))
+              (cond
+                ((null? xs) (reverse acc))
+                ((eq? (vector-ref (car xs) 0) 'tool)
+                 ;; consecutive commands are one group
+                 (let gather ((ys xs) (grp '()))
+                   (if (and (pair? ys) (eq? (vector-ref (car ys) 0) 'tool))
+                       (gather (cdr ys) (cons (car ys) grp))
+                       (loop ys (cons (render-tool-group (reverse grp) rows-of) acc)))))
+                (else (loop (cdr xs) (cons (rows-of (car xs)) acc))))))
+           (working
+            (if (memq (ts-phase ts) '(streaming tool shell))
+                (let* ((frames (ts-sp-frames ts))
+                       (fr (if (and (vector? frames) (> (vector-length frames) 0))
+                               (vector-ref frames (modulo (ts-sp-frame-idx ts) (vector-length frames)))
+                               "⠋"))
+                       (lbl (or (ts-sp-label ts) "Thinking...")))
+                  (list ""
+                        (truncate-to-width
+                         (string-append " " (theme-fg 'accent fr)
+                                        (make-string (max 1 (- (gutter-width) 1 (visible-width fr))) #\space)
+                                        (theme-fg 'muted lbl)
+                                        (theme-fg 'dim (string-append " (" (tui-run-live-text ts now) ")")))
+                         width "…")))
+                '())))
+      (set! *row-cache* (reverse kept))
+      (list->vector (append hdr (apply append chunks) working)))))
 
 ;; One dim line, and only what you act on. Left: where you are, the session, how full the
 ;; context is, what it has cost, what still runs. Right: who is answering, and how hard.

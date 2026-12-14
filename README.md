@@ -62,13 +62,15 @@ After [lazydsh](https://github.com/nuskey8/lazydsh): one column of at most 100 c
 
 | you see | it answers |
 |---|---|
-| `┃ text` | what you said, and where you type |
-| `✓ command`, and a time at the right | what it ran, that it worked, and how long it took if that was long |
-| `✗ command`, `exit 2` | what failed, and how |
+| `USR text` | what you said, and where you type |
+| `OK command`, and a time at the right | what it ran, that it worked, and how long it took if that was long |
+| `ERR command`, `exit 2` | what failed, and how |
+| `RUN command`, `12s / 120s` | what runs now, for how long, against its timeout |
 | three lines under a command | the end of what it printed; the reason, in red, if it failed |
-| `± file` and a diff under a command | what that command changed in the working copy |
+| `MOD file` and a diff under a command | what that command changed in the working copy |
 | `! command` and its output | what you ran yourself, and the model will see |
 | `!! command` and its output | what you ran yourself, and the model will not |
+| `SYS text` | a note from collar itself |
 | dim italics | its reasoning (`Ctrl+T` folds it) |
 | a spinner, a label, `(12s · ↑14.2K ↓40 · ~85 tok/s)` | that it is working: for how long, on how many tokens, how fast |
 | `6s · ↑29.1K ↓623 · 48 tok/s` | that the run is over, and what it took |
@@ -120,6 +122,10 @@ note, `[pasted #1 · 212 lines]`. The model gets the text.
 
 **Questions.** There is no ask-the-user tool. A reply without a command ends the run, so
 the model asks and stops, and you answer.
+
+**Style.** The tags above are the default style: black, white and four signal colours.
+`/settings` switches to the rail style, which marks the same rows with glyphs (`┃ ✓ ✗ ±`)
+in the snqn palette. A style is a palette and one table of what stands in the gutter.
 
 All 109 spinners and 573 labels are here (`/spinner`, `/label`).
 A model list is refetched at most once every five minutes and only while the picker is

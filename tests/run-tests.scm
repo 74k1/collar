@@ -26,6 +26,9 @@
         (chicken process-context)
         (chicken string))
 
+;; The layout tests below were written against the rail style; the tags style has its own section.
+(set-style! 'rail)
+
 (define *tests-passed* 0)
 (define *tests-failed* 0)
 
@@ -969,7 +972,7 @@
                               (and (str-contains? row "a command may run for") (str-suffix? "2m 0s" row))))
                           (settings-render ts 80))
                      #t))
-    (for-each (lambda (k) (tui-handle-key! ts k)) '(down down down down down enter))
+    (for-each (lambda (k) (tui-handle-key! ts k)) '(down down down down down down enter))
     (check-equal "enter changes the row it is on" (cfg-copy-on-select cfg) (not was))
     (check-equal "and the change is kept in config.sexp"
                  (cfg-copy-on-select (load-config '())) (not was))
@@ -979,6 +982,36 @@
     (tui-handle-key! ts 'left)
     (tui-handle-key! ts 'esc)
     (check-equal "esc closes the panel" (ts-settings ts) #f))
+
+  ;;; 17. The tags style, and rows that are drawn once
+  (set-style! 'tags)
+  (let* ((cfg (load-config '()))
+         (ts (tui-state-new cfg 80 24 #f)))
+    (receive (dock _r cur-c) (tui-render-dock ts 80 24 0)
+      (check-true "in the tags style the prompt is marked USR"
+                  (str-prefix? " USR " (strip-terminal-sequences (cadr dock))))
+      (check-equal "and text starts after a gutter of five" cur-c 5)))
+  (let ((ok (make-tool-item "c" "bash" "make" 120 'success "done\n" #f #f))
+        (bad (make-tool-item "c" "bash" "make" 120 'error "boom\n" #t #f)))
+    (vector-set! ok 11 '("Makefile"))
+    (check-equal "a command that worked is tagged OK, and its change MOD"
+                 (map strip-terminal-sequences (cdr (render-single-tool-item ok #f 60 0)))
+                 '("  OK make" "     done" " MOD Makefile"))
+    (check-true "a failure is tagged ERR"
+                (str-prefix? " ERR make" (strip-terminal-sequences (cadr (render-single-tool-item bad #f 60 0))))))
+  (check-equal "an answer starts in the same column"
+               (map strip-terminal-sequences (render-assistant-item "hi" "" "" #t 60))
+               '("" "     hi"))
+  (set-style! 'rail)
+  (let* ((cfg (load-config '()))
+         (ts (tui-state-new cfg 80 24 #f)))
+    (tui-append-item! ts (vector 'user "one" #f))
+    (tui-append-item! ts (vector 'assistant "two" "" ""))
+    (let* ((a (tui-build-transcript-lines ts 80))
+           (b (tui-build-transcript-lines ts 80)))
+      (check-true "rows are drawn once and kept" (eq? (vector-ref a 1) (vector-ref b 1)))
+      (check-true "and drawn again for another width"
+                  (not (eq? (vector-ref a 1) (vector-ref (tui-build-transcript-lines ts 60) 1))))))
 
   ;;; 15. Secrets
   (check-true "a secret has a name a shell can hold" (secret-allowed-name? "GITHUB_TOKEN"))

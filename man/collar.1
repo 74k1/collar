@@ -234,8 +234,23 @@ not a mode inside it: a run still ends when the model stops.
 .El
 .Sh INTERACTIVE USE
 The screen is one column, at most 100 characters wide.
-The first character of a row says what the row is: a rail for what you said
-and where you type, a mark for a command, nothing for what the model wrote.
+The first cells of a row say what the row is, in a word of three letters:
+.Li USR
+for what you said and where you type;
+.Li RUN ,
+.Li OK
+or
+.Li ERR
+for a command;
+.Li MOD
+for what a command changed;
+.Li SYS
+for a note from
+.Nm ;
+and nothing for what the model wrote.
+The rail style, chosen in
+.Li /settings ,
+has a glyph in their place and other colours.
 An empty session shows the mark of
 .Nm
 and nothing else.

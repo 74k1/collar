@@ -156,8 +156,8 @@ static int run_smoke(char **argv) {
         fprintf(stderr, "smoke FAIL: missing alt-screen enter sequence\n");
         goto fail;
     }
-    if (!strstr(buf, "\xe2\x94\x83")) { /* ┃ rail */
-        fprintf(stderr, "smoke FAIL: missing rail glyph ┃ in initial frame\n");
+    if (!strstr(buf, "USR") && !strstr(buf, "\xe2\x94\x83")) { /* the prompt: USR, or the rail ┃ */
+        fprintf(stderr, "smoke FAIL: the prompt is missing from the initial frame\n");
         goto fail;
     }
     if (!strstr(buf, "on a leash")) { /* an empty session shows the mark, with its line */
