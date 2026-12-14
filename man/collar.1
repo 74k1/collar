@@ -148,6 +148,13 @@ one object per line.
 Start
 .Ar command
 in the background and print its number.
+One word is a command line, and the shell runs it.
+Several words are a program and its arguments and are run as they are, as
+after
+.Xr nohup 1 :
+no shell reads them a second time, so
+.Li collar bg sh -c 'a && b'
+keeps its quotes.
 The job has no terminal, reads nothing, and outlives the command that started
 it, the session and
 .Nm

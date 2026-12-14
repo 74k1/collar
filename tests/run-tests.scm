@@ -842,7 +842,7 @@
     (check-true "a pipe does not" (not (str-contains? q "meow"))))
 
   ;;; 11. Background jobs
-  (let ((id (job-start! "sh" "echo out; echo err >&2; exit 3" "/sess/a")))
+  (let ((id (job-start! (list "sh" "-c" "echo out; echo err >&2; exit 3") "echo out" "/sess/a")))
     (check-true "a job gets a number" (and id (> id 0)))
     (when id
       (let wait ((n 0))
@@ -859,7 +859,7 @@
                    (string-append " | jobs: #" (number->string id) " exit 3"))
       (check-equal "and names it once" (jobs-meter-note "/sess/a") "")
       (check-equal "another session does not see it" (jobs-list "/sess/b") '())))
-  (let ((id (job-start! "sh" "sleep 30" "/sess/a")))
+  (let ((id (job-start! (list "sleep" "30") "sleep 30" "/sess/a")))
     (check-true "a second job gets a number" (and id #t))
     (when id
       (check-equal "a job that has not ended is running" (job-state (job-read id)) 'running)
@@ -992,6 +992,43 @@
     (tui-handle-key! ts 'left)
     (tui-handle-key! ts 'esc)
     (check-equal "esc closes the panel" (ts-settings ts) #f))
+
+  ;;; 16b. The last line, the jobs, and going back to an earlier transcript
+  (let* ((same (lambda (s) s))
+         (left (list (vector 0 "~/dev/74k1/collar (0cc727e)" same) (vector 4 "whats your system prompt" same)
+                     (vector 1 "ctx 11.6K" same) (vector 0 "1 job ↓" same)))
+         (right "deepseek/deepseek-v4.1-flash · xhigh"))
+    (check-true "a last line that is too narrow cuts the session's name short"
+                (let ((l (format-footer-line left right " · " 98)))
+                  (and (str-contains? l "whats y… · ctx 11.6K · 1 job ↓") (= (visible-width l) 98))))
+    (check-true "narrower, the name goes, and the context and the jobs stay"
+                (let ((l (format-footer-line left right " · " 90)))
+                  (and (str-contains? l "(0cc727e) · ctx 11.6K · 1 job ↓") (not (str-contains? l "whats")))))
+    (check-true "the jobs are the last to go"
+                (str-contains? (format-footer-line left right " · " 60) "1 job ↓")))
+  (let ((ts (tui-state-new (load-config '()) 80 24 #f)))
+    (ts-jobs-set! ts (cons (now-ms) 0))
+    (tui-jobs-look-now! ts)
+    (check-equal "when a command ends, the jobs are looked at now and not a second later" (car (ts-jobs ts)) 0))
+  (check-equal "an argument is shown as a shell would need it" (shell-word "sleep 40 && echo x") "'sleep 40 && echo x'")
+  (check-equal "a plain one as it is" (shell-word "--flag=a/b.c") "--flag=a/b.c")
+  (check-equal "a quote inside it survives" (shell-word "it's") "'it'\\''s'")
+  (let* ((out (with-output-to-string (lambda () (bg-main (list "sh" "-c" "echo \"$0|$1\"" "a b" "c")))))
+         (id (string->number (str-trim out))))
+    (check-true "bg with several words starts a job" (and id #t))
+    (when id
+      (wait-main (list "-t" "5" (number->string id)))
+      (check-equal "several words are a program and its arguments, run as they are"
+                   (read-file-string (job-path id "log")) "a b|c\n")
+      (check-equal "and are listed as a shell would need them"
+                   (job-command (job-read id)) "sh -c 'echo \"$0|$1\"' 'a b' c")))
+  (let* ((out (with-output-to-string (lambda () (bg-main (list "echo one && echo two")))))
+         (id (string->number (str-trim out))))
+    (check-true "bg with one word starts a job" (and id #t))
+    (when id
+      (wait-main (list "-t" "5" (number->string id)))
+      (check-equal "one word is a command line for the shell"
+                   (read-file-string (job-path id "log")) "one\ntwo\n")))
 
   ;; A rejected request goes back to an earlier transcript only when an edit is pending
   (let ((cfg (load-config '())))

@@ -166,20 +166,41 @@
        (string-append "~" (substring dir (string-length home))))
       (else dir))))
 
-(define (format-footer-line left-segs right-str sep width)
+;; The last line. `left` is (#(rank text paint) ...) in the order shown. Too narrow, the
+;; part with the highest rank goes first, a name (rank 4) cut short before it goes; what
+;; has rank 0 stays, and the first part is then cut from its left end, where a path says
+;; least.
+(define (format-footer-line left right-str sep width)
   (let* ((rw (visible-width right-str))
-         (kept (let loop ((ks left-segs))
-                 (let ((lw (visible-width (str-join ks sep))))
-                   (if (and (> (length ks) 2) (> (+ lw 2 rw) width))
-                       (loop (drop-right ks 1))
-                       ks))))
-         (ljoined (str-join kept sep))
-         (overflow (- (+ (visible-width ljoined) 2 rw) width))
-         (kept2 (if (and (> overflow 0) (pair? kept))
-                    (let ((s0 (truncate-to-width (car kept) (max 0 (- (visible-width (car kept)) overflow)) "…")))
-                      (if (= (visible-width s0) 0) (cdr kept) (cons s0 (cdr kept))))
-                    kept))
-         (lstr (str-join kept2 sep))
+         (sw (visible-width sep))
+         (wide (lambda (segs)
+                 (+ (apply + (map (lambda (s) (visible-width (vector-ref s 1))) segs))
+                    (* sw (max 0 (- (length segs) 1)))
+                    2 rw)))
+         (kept (let loop ((segs left))
+                 (let ((worst (if (null? segs) 0 (apply max (map (lambda (s) (vector-ref s 0)) segs))))
+                       (over (- (wide segs) width)))
+                   (if (or (<= over 0) (= worst 0))
+                       segs
+                       ;; the last part of that rank: cut short if that is enough, else gone
+                       (let drop ((xs (reverse segs)) (after '()))
+                         (let* ((s (car xs)) (room (- (visible-width (vector-ref s 1)) over)))
+                           (cond
+                             ((not (= (vector-ref s 0) worst)) (drop (cdr xs) (cons s after)))
+                             ((and (>= worst 4) (>= room 8))
+                              (append (reverse (cdr xs))
+                                      (list (vector 0 (truncate-to-width (vector-ref s 1) room "…") (vector-ref s 2)))
+                                      after))
+                             (else (loop (append (reverse (cdr xs)) after))))))))))
+         (over (- (wide kept) width))
+         (kept (if (and (> over 0) (pair? kept))
+                   (let* ((s (car kept)) (t (vector-ref s 1)) (w (visible-width t)) (room (- w over)))
+                     (if (>= room 4)
+                         (cons (vector 0 (string-append "…" (slice-by-column t (- w (- room 1)) (- room 1))) (vector-ref s 2))
+                               (cdr kept))
+                         kept))
+                   kept))
+         (lstr (str-join (map (lambda (s) ((vector-ref s 2) (vector-ref s 1))) kept) sep))
          (gap (make-string (max 2 (- width (visible-width lstr) rw)) #\space)))
     (truncate-to-width (string-append lstr gap right-str) width "")))
 
@@ -1607,6 +1628,11 @@
 (define (tui-jobs-session ts)
   (and (ts-session ts) (ss-dir (ts-session ts))))
 
+;; A command may have started a job as its last act, and after it the interface may sit
+;; still with nothing to wake it: look when a command ends, not a second later.
+(define (tui-jobs-look-now! ts)
+  (ts-jobs-set! ts (cons 0 (cdr (ts-jobs ts)))))
+
 ;; Once a second: how many of this session's jobs run, and a row for each that ended.
 (define (tui-jobs-tick! ts now)
   (let ((session (tui-jobs-session ts)))
@@ -2795,6 +2821,7 @@
 
 ;; One dim line, and only what you act on. Left: where you are, the session, how full the
 ;; context is, what it has cost, what still runs. Right: who is answering, and how hard.
+;; When it is too narrow for all of that, the session's name goes first and the jobs last.
 (define (tui-render-footer ts width)
   (let* ((dim (lambda (s) (theme-fg 'dim s)))
          (dir (shorten-home (current-directory)))
@@ -2811,12 +2838,20 @@
                      (ctx-col (cond ((> pct 90.0) 'error) ((> pct 70.0) 'warning) (else 'dim)))
                      (cost (ss-total-cost ss)))
                 (append
-                 (if (> ctx-tok 0) (list (theme-fg ctx-col (string-append "ctx " (fmt-tokens ctx-tok)))) '())
-                 (if (> cost 0.0) (list (dim (string-append "$" (fmt-fixed cost 2)))) '())))))
+                 (if (> ctx-tok 0)
+                     (list (vector 1 (string-append "ctx " (fmt-tokens ctx-tok)) (lambda (s) (theme-fg ctx-col s))))
+                     '())
+                 (if (> cost 0.0) (list (vector 2 (string-append "$" (fmt-fixed cost 2)) dim)) '())))))
          (nm (and ss (> (string-length (ss-name ss)) 0) (truncate-to-width (ss-name ss) 32 "…")))
          (nj (cdr (ts-jobs ts)))
-         (left (append (list (dim loc)) (if nm (list (theme-fg 'muted nm)) '()) meter
-                       (if (> nj 0) (list (theme-fg 'teal (if (= nj 1) "1 job" (string-append (number->string nj) " jobs")))) '())))
+         ;; what still runs is never the part that gives way, and says which key shows it
+         (left (append (list (vector 0 loc dim))
+                       (if nm (list (vector 4 nm (lambda (s) (theme-fg 'muted s)))) '())
+                       meter
+                       (if (> nj 0)
+                           (list (vector 0 (string-append (number->string nj) (if (= nj 1) " job ↓" " jobs ↓"))
+                                         (lambda (s) (theme-fg 'teal s))))
+                           '())))
          (th (or (cfg-thinking (ts-cfg ts)) "off"))
          (sh (cfg-shell (ts-cfg ts)))
          (right (dim (str-join (filter identity
@@ -3728,6 +3763,7 @@
             (vector-set! it 10 (if (sj-timed-out? sj) 'timeout code))
             (ts-tool-results-set! ts (cons (cons (sj-call-id sj) formatted) (ts-tool-results ts)))
             (ts-tool-job-set! ts #f)
+            (tui-jobs-look-now! ts)
             (when (and (tui-changes-on? ts) (not (tui-snap-busy? ts)))
               (tui-snap-start! ts 'after it (vcs-snapshot-command (ts-vcs ts))))
             (tui-start-next-tool! ts)))))
@@ -3746,6 +3782,7 @@
             (vector-set! it 9 (- (now-ms) (sj-start-ms sj)))
             (vector-set! it 10 (if (sj-timed-out? sj) 'timeout code))
             (ts-tool-job-set! ts #f)
+            (tui-jobs-look-now! ts)
             (tui-changes-forget! ts #f)
             (ts-phase-set! ts 'idle)
             (unless (string=? (vector-ref it 2) "!!")

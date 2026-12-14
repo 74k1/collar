@@ -135,10 +135,11 @@ open; a provider that has no list yet is asked when the picker opens.
 ## Background jobs
 
 `collar bg <command>` starts a command that outlives the call that started it, the session
-and collar itself. There is no daemon and nothing is pushed to the model: a job is a
+and collar itself. One word is a command line for the shell; several words are a program
+and its arguments, run as they are, so `collar bg sh -c 'a && b'` keeps its quotes. There is no daemon and nothing is pushed to the model: a job is a
 directory, its output is a file, and waiting is a command the model runs with a timeout it
 chooses. The meter line states how many of the session's jobs run and which have just
-ended. The last line of the screen counts them, `Down` in an empty prompt (or `/jobs`)
+ended. The last line of the screen counts them (`1 job ↓`), `Down` in an empty prompt (or `/jobs`)
 lists them with the end of the picked one's log, and leaving collar says what is still
 running.
 

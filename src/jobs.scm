@@ -100,7 +100,21 @@
    (jobs-list)))
 
 ;; Start `command` in the given shell and return its number, or #f.
-(define (job-start! shell-name command session)
+;; A word as a shell would have to be given it, for showing an argument list as one line.
+(define (shell-word w)
+  (if (and (> (string-length w) 0)
+           (let loop ((i 0))
+             (or (= i (string-length w))
+                 (let ((c (string-ref w i)))
+                   (and (< (char->integer c) 128)
+                        (or (char-alphabetic? c) (char-numeric? c)
+                            (memv c '(#\_ #\- #\. #\/ #\: #\= #\+ #\, #\@ #\%)))
+                        (loop (+ i 1)))))))
+      w
+      (string-append "'" (str-replace-all w "'" "'\\''") "'")))
+
+;; Start `argv` as a job; `shown` is the line that `collar jobs` prints for it.
+(define (job-start! argv shown session)
   (let ((dir (jobs-dir)))
     (and (mkdir-p-mode! dir #o700)
          (begin
@@ -110,10 +124,9 @@
                ((> tries 64) #f)
                ((not (mkdir-new! (make-pathname dir (number->string id)))) (claim (+ id 1) (+ tries 1)))
                (else
-                (write-file-atomic! (job-path id "cmd") (string-append command "\n") #o600)
+                (write-file-atomic! (job-path id "cmd") (string-append shown "\n") #o600)
                 (write-file-atomic! (job-path id "session") (string-append (or session "") "\n") #o600)
-                (let ((pid (proc-spawn-detached (shell-command-argv shell-name command)
-                                                (job-path id "log") (job-path id "rc"))))
+                (let ((pid (proc-spawn-detached argv (job-path id "log") (job-path id "rc"))))
                   (if pid
                       (begin (write-file-atomic! (job-path id "pid") (string-append (number->string pid) "\n") #o600)
                              id)
@@ -161,13 +174,19 @@
     (and n (exact? n) (> n 0) n)))
 
 ;; collar bg <command...>: start it, print its number, return at once.
+;; collar bg <command>
+;; One word is a command line, and the shell runs it. Several words are a program and its
+;; arguments, and they are run as they are: no shell reads them a second time, so
+;; `collar bg sh -c 'a && b'` keeps its quotes, as it would after nohup(1) or timeout(1).
 (define (bg-main args)
-  (let* ((words (if (and (pair? args) (string=? (car args) "--")) (cdr args) args))
-         (command (str-trim (str-join words " "))))
-    (if (string=? command "")
+  (let ((words (if (and (pair? args) (string=? (car args) "--")) (cdr args) args)))
+    (if (or (null? words) (string=? (str-trim (str-join words " ")) ""))
         (jobs-fail "usage: collar bg <command>")
-        (let ((id (handle-exceptions _ #f
-                    (job-start! (or (get-environment-variable "COLLAR_SHELL") (current-shell)) command (jobs-session)))))
+        (let* ((one? (null? (cdr words)))
+               (shell (or (get-environment-variable "COLLAR_SHELL") (current-shell)))
+               (argv (if one? (shell-command-argv shell (car words)) words))
+               (shown (if one? (str-trim (car words)) (str-join (map shell-word words) " ")))
+               (id (handle-exceptions _ #f (job-start! argv shown (jobs-session)))))
           (if id
               (begin (print id) 0)
               (begin (fprintf (current-error-port) "collar: bg: could not start the job\n") 1))))))
