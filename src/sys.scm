@@ -56,9 +56,24 @@ static struct termios collar_saved_termios;
 static volatile sig_atomic_t collar_raw_active = 0;
 static volatile sig_atomic_t collar_alt_active = 0;
 static volatile sig_atomic_t collar_exit_signal = 0;
+static volatile sig_atomic_t collar_term_flag = 0;
 static int collar_winch_pipe[2] = { -1, -1 };
 static int collar_atexit_installed = 0;
 static int collar_locale_initialized = 0;
+
+static void collar_term_handler(int sig) {
+    (void)sig;
+    collar_term_flag = 1;
+}
+
+static void collar_install_term_flag(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = collar_term_handler;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+}
 
 static void collar_write_raw_fd(int fd, const char *buf, size_t len) {
     size_t off = 0;
@@ -892,6 +907,11 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
     "struct stat st;
      C_return(fstat(STDIN_FILENO, &st) == 0 && (S_ISFIFO(st.st_mode) || S_ISREG(st.st_mode)));"))
 
+(define stdin-is-fifo?
+  (foreign-lambda* bool ()
+    "struct stat st;
+     C_return(fstat(STDIN_FILENO, &st) == 0 && S_ISFIFO(st.st_mode));"))
+
 (define (read-all-stdin)
   (let loop ((acc '()))
     (let ((s (read-string 65536 (current-input-port))))
@@ -1038,6 +1058,22 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
 (define SIGKILL (foreign-value "SIGKILL" int))
 (define SIGINT  (foreign-value "SIGINT" int))
 (define SIGHUP  (foreign-value "SIGHUP" int))
+
+(define (sys-ignore-sigpipe!)
+  ((foreign-lambda* void () "signal(SIGPIPE, SIG_IGN);")))
+
+(define (sys-install-term-flag!)
+  ((foreign-lambda void "collar_install_term_flag")))
+
+(define (sys-terminated?)
+  (not (= 0 ((foreign-lambda* int () "C_return((int)collar_term_flag);")))))
+
+(define (fd-set-nonblock! fd)
+  ((foreign-lambda* int ((int f))
+     "int fl = fcntl(f, F_GETFL, 0);
+      if (fl < 0) C_return(-1);
+      C_return(fcntl(f, F_SETFL, fl | O_NONBLOCK));")
+   fd))
 
 (define (proc-kill-group! pid sig)
   ((foreign-lambda* int ((int p) (int s))
@@ -1199,14 +1235,19 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
 (define (fd-write-all! fd str)
   (let ((len (string-length str)))
     (let loop ((off 0))
-      (when (< off len)
-        (let ((n (fd-write-nb fd str off)))
-          (cond
-            ((> n 0) (loop (+ off n)))
-            ((= n -1)
-             (let ((fds (make-s32vector 1 fd))
-                   (evs (make-s32vector 1 POLLOUT))
-                   (revs (make-s32vector 1 0)))
-               (sys-poll fds evs revs 1 100)
-               (loop off)))
-            (else #f)))))))
+      (if (>= off len)
+          #t
+          (let ((n (fd-write-nb fd str off)))
+            (cond
+              ((> n 0) (loop (+ off n)))
+              ((= n -1)
+               (let ((fds (make-s32vector 1 fd))
+                     (evs (make-s32vector 1 POLLOUT))
+                     (revs (make-s32vector 1 0)))
+                 (let ((r (sys-poll fds evs revs 1 100)))
+                   (if (and (> r 0)
+                            (not (= 0 (bitwise-and (s32vector-ref revs 0)
+                                                   (bitwise-ior POLLERR POLLHUP)))))
+                       #f
+                       (loop off)))))
+              (else #f)))))))

@@ -746,7 +746,570 @@
         (when bound (fd-close! (car bound))))
       (check-equal "clamp-thinking-level maps xhigh onto DeepSeek high"
                    (clamp-thinking-level (model-default-thinking-levels "example-provider" "DeepSeek-V4.1-Flash-TF") "xhigh")
-                   "high"))))
+                   "high")
+
+      ;; 8f. Claude Code connector: transcript sanitization, prompt-cache relay,
+      ;; stream reducer, catalog discovery, auth cache, and full E2E
+      ;; 1) claude-prepare-history (transcript.ts parity)
+      (let* ((items (vector
+                     `(("role" . "system") ("content" . "ignored"))
+                     `(("role" . "user") ("content" . "first"))
+                     `(("role" . "assistant")
+                       ("content" . ,(vector
+                                      `(("type" . "thinking") ("thinking" . "plan") ("signature" . "sig_1"))
+                                      `(("type" . "thinking") ("thinking" . "unsigned"))
+                                      `(("type" . "redacted_thinking") ("data" . "opaque_1"))
+                                      `(("type" . "text") ("text" . ""))
+                                      `(("type" . "tool_use") ("id" . "a") ("name" . "bash") ("input" . (("command" . "a"))))
+                                      `(("type" . "tool_use") ("id" . "b") ("name" . "bash") ("input" . (("command" . "b"))))
+                                      `(("type" . "tool_use") ("id" . "id with spaces") ("name" . "bash") ("input" . (("command" . "c")))))))
+                     `(("role" . "user")
+                       ("content" . ,(vector
+                                      `(("type" . "tool_result") ("tool_use_id" . "a") ("is_error" . #f) ("content" . "ok"))
+                                      `(("type" . "tool_result") ("tool_use_id" . "id with spaces") ("is_error" . #f)
+                                        ("content" . ,(vector `(("type" . "text") ("text" . "  ")))))
+                                      `(("type" . "tool_result") ("tool_use_id" . "orphan") ("content" . "drop me")))))
+                     `(("role" . "user")
+                       ("content" . ,(vector
+                                      `(("type" . "text") ("text" . "second"))
+                                      `(("type" . "text") ("text" . "   "))
+                                      `(("type" . "image") ("source" . (("type" . "base64") ("media_type" . "image/png") ("data" . "AAAA")))))))
+                     `(("role" . "assistant")
+                       ("content" . ,(vector `(("type" . "text") ("text" . "done")))))))
+             (prepared (claude-prepare-history items))
+             (hashed (sha256-hex "id with spaces")))
+        (check-equal "claude-prepare-history produces 5 alternating messages ending on user"
+                     (vector-length prepared) 5)
+        (check-equal "claude-prepare-history ignores system and starts with user"
+                     (json-alist-ref (vector-ref prepared 0) "role" "") "user")
+        (let ((ac (json-alist-ref (vector-ref prepared 1) "content" #())))
+          (check-equal "claude-prepare-history keeps signed thinking, redacted, and 3 prefixed tool_uses"
+                       (vector-length ac) 5)
+          (check-equal "claude-prepare-history keeps signed thinking first"
+                       (json-alist-ref (vector-ref ac 0) "signature" "") "sig_1")
+          (check-equal "claude-prepare-history keeps redacted_thinking"
+                       (json-alist-ref (vector-ref ac 1) "data" "") "opaque_1")
+          (check-equal "claude-prepare-history prefixes tool_use name"
+                       (json-alist-ref (vector-ref ac 2) "name" "") "mcp__collar__bash")
+          (check-equal "claude-prepare-history hashes invalid tool_use id"
+                       (json-alist-ref (vector-ref ac 4) "id" "") hashed))
+        (let ((uc (json-alist-ref (vector-ref prepared 2) "content" #())))
+          ;; Merged user message: tool_result(a), tool_result(hashed), synthetic tool_result(b), text("second"), image
+          (check-equal "claude-prepare-history merges tool results, synthetic answer, text and image"
+                       (vector-length uc) 5)
+          (check-equal "claude-prepare-history hashes tool_result id"
+                       (json-alist-ref (vector-ref uc 1) "tool_use_id" "") hashed)
+          (check-equal "claude-prepare-history strips empty text inside tool_result array"
+                       (vector-length (json-alist-ref (vector-ref uc 1) "content" #(1))) 0)
+          (check-equal "claude-prepare-history answers interrupted tool_use b"
+                       (json-alist-ref (vector-ref uc 2) "tool_use_id" "") "b")
+          (check-equal "claude-prepare-history marks interrupted tool_use is_error"
+                       (json-alist-ref (vector-ref uc 2) "is_error" #f) #t)
+          (check-equal "claude-prepare-history keeps user text after tool results"
+                       (json-alist-ref (vector-ref uc 3) "text" "") "second")
+          (check-equal "claude-prepare-history keeps image block"
+                       (json-alist-ref (vector-ref uc 4) "type" "") "image"))
+        (check-equal "claude-prepare-history appends trailing Continue. user turn"
+                     (json-alist-ref (vector-ref (json-alist-ref (vector-ref prepared 4) "content" #()) 0) "text" "")
+                     "Continue.")
+        (let ((stripped (strip-anthropic-thinking-blocks items)))
+          (check-equal "strip-anthropic-thinking-blocks drops thinking on model switch"
+                       (length (filter (lambda (b)
+                                         (member (json-alist-ref b "type" "") '("thinking" "redacted_thinking")))
+                                       (vector->list (json-alist-ref (vector-ref stripped 2) "content" #()))))
+                       0)))
+
+      ;; 2) claude-with-history (relay.ts prompt-cache parity)
+      (let* ((history (vector
+                       `(("role" . "user") ("content" . ,(vector `(("type" . "text") ("text" . "first")))))
+                       `(("role" . "assistant") ("content" . ,(vector `(("type" . "text") ("text" . "answer")))))
+                       `(("role" . "user") ("content" . ,(vector `(("type" . "text") ("text" . "second"))
+                                                                 `(("type" . "text") ("text" . "third")))))))
+             (cc1h `(("type" . "ephemeral") ("ttl" . "1h")))
+             (native `(("model" . "m")
+                       ("system" . ,(vector `(("type" . "text") ("text" . "billing"))
+                                            `(("type" . "text") ("text" . "identity") ("cache_control" . ,cc1h))
+                                            `(("type" . "text") ("text" . "prompt") ("cache_control" . ,cc1h))))
+                       ("messages" . ,(vector
+                                       `(("role" . "user")
+                                         ("content" . ,(vector
+                                                        `(("type" . "text") ("text" . "<system-reminder>env</system-reminder>"))
+                                                        `(("type" . "text") ("text" . "first") ("cache_control" . ,cc1h)))))))))
+             (sent (claude-with-history native history))
+             (smsgs (json-alist-ref sent "messages" #()))
+             (m0c (json-alist-ref (vector-ref smsgs 0) "content" #()))
+             (m2c (json-alist-ref (vector-ref smsgs 2) "content" #())))
+        (check-equal "claude-with-history keeps Claude Code context on opening user message"
+                     (json-alist-ref (vector-ref m0c 0) "text" "") "<system-reminder>env</system-reminder>")
+        (check-equal "claude-with-history marks opening user message with native cache_control"
+                     (json-alist-ref (vector-ref m0c 1) "cache_control" #f) cc1h)
+        (check-equal "claude-with-history marks last user message with native cache_control"
+                     (json-alist-ref (vector-ref m2c 1) "cache_control" #f) cc1h)
+        (check-equal "claude-with-history does not mutate original history"
+                     (assoc "cache_control" (vector-ref (json-alist-ref (vector-ref history 2) "content" #()) 1)) #f)
+        ;; 3 existing breakpoints -> only 1 spare -> only last user message marked
+        (let* ((crowded (cons (cons "tools" (vector `(("name" . "bash") ("cache_control" . (("type" . "ephemeral"))))))
+                              native))
+               (cmsgs (json-alist-ref (claude-with-history crowded history) "messages" #())))
+          (check-equal "claude-with-history respects 4-breakpoint cap (opening unmarked)"
+                       (assoc "cache_control" (vector-ref (json-alist-ref (vector-ref cmsgs 0) "content" #()) 1)) #f)
+          (check-equal "claude-with-history respects 4-breakpoint cap (last marked)"
+                       (json-alist-ref (vector-ref (json-alist-ref (vector-ref cmsgs 2) "content" #()) 1) "cache_control" #f) cc1h))
+        ;; Plain string native opening -> keep history's opening & default ephemeral
+        (let* ((plain `(("messages" . ,(vector `(("role" . "user") ("content" . "plain"))))))
+               (pmsgs (json-alist-ref (claude-with-history plain history) "messages" #())))
+          (check-equal "claude-with-history keeps history opening when native content is plain"
+                       (json-alist-ref (vector-ref (json-alist-ref (vector-ref pmsgs 0) "content" #()) 0) "cache_control" #f)
+                       '(("type" . "ephemeral")))))
+
+      ;; 3) claude-session-id UUIDv4 derivation
+      (let ((u1 (claude-session-id "s-123-456"))
+            (u2 (claude-session-id "s-123-456"))
+            (u3 (claude-session-id "s-999-888")))
+        (check-equal "claude-session-id is deterministic" u1 u2)
+        (check-true "claude-session-id differs for different sessions" (not (string=? u1 u3)))
+        (check-equal "claude-session-id has UUIDv4 length and version nibble 4"
+                     (list (string-length u1) (string-ref u1 8) (string-ref u1 14))
+                     (list 36 #\- #\4))
+        (check-true "claude-session-id has RFC 4122 variant nibble"
+                    (and (memv (string-ref u1 19) '(#\8 #\9 #\a #\b)) #t)))
+
+      ;; 4) Catalog parsing, cache persistence & thinking param resolution
+      (let* ((init-json
+              (json->string
+               `(("response" .
+                  (("request_id" . "initialize")
+                   ("subtype" . "success")
+                   ("response" .
+                    (("account" . "not-for-storage")
+                     ("models" .
+                      ,(vector
+                        `(("value" . "default") ("displayName" . "Default (recommended)") ("resolvedModel" . "claude-opus-5-5")
+                          ("supportedEffortLevels" . #("low" "medium" "high" "xhigh" "max")) ("supportsThinkingOff" . #f))
+                        `(("value" . "haiku"))
+                        `(("value" . "opus") ("displayName" . "Opus") ("resolvedModel" . "claude-opus-5-5")
+                          ("supportedEffortLevels" . #("low" "medium" "high" "xhigh" "max")) ("supportsThinkingOff" . #f))
+                        `(("value" . "claude-fable-5-2[1m]") ("displayName" . "Fable") ("resolvedModel" . "claude-fable-5-2")
+                          ("supportedEffortLevels" . #("low" "high" "xhigh" "max")) ("supportsThinkingOff" . #f))
+                        `(("value" . "claude-opus-4-6") ("displayName" . "Opus 4.6")
+                          ("supportedEffortLevels" . #("low" "medium" "high" "max")) ("supportsThinkingOff" . #t))
+                        `(("value" . "claude-opus-4-6[1m]") ("resolvedModel" . "claude-opus-4-6")
+                          ("supportedEffortLevels" . #("low" "medium" "high" "max")) ("supportsThinkingOff" . #t))
+                        `(("value" . "claude-sonnet-4-5") ("displayName" . "Sonnet 4.5")
+                          ("supportedEffortLevels" . #()) ("supportsThinkingOff" . #t)))))))))))
+             (parsed (catalog-parse-output "claude-code" 'claude-code (string-append init-json "\n")))
+             (find-m (lambda (id) (find (lambda (m) (string=? (me-id m) id)) parsed))))
+        (check-equal "claude catalog deduplicates default and skips bare aliases"
+                     (map me-id parsed)
+                     '("claude-opus-5-5" "claude-fable-5-2[1m]" "claude-opus-4-6" "claude-opus-4-6[1m]" "claude-sonnet-4-5"))
+        (check-equal "claude catalog uses concrete displayName over Default (recommended)"
+                     (me-name (find-m "claude-opus-5-5")) "Opus")
+        (check-equal "claude catalog omits off when supportsThinkingOff is false and keeps xhigh"
+                     (me-levels (find-m "claude-opus-5-5")) '("low" "medium" "high" "xhigh" "max"))
+        (check-equal "claude catalog keeps [1m] context 1M on fable and opus 4.6[1m]"
+                     (list (me-ctx (find-m "claude-fable-5-2[1m]"))
+                           (me-ctx (find-m "claude-opus-4-6"))
+                           (me-ctx (find-m "claude-opus-4-6[1m]")))
+                     '(1000000 200000 1000000))
+        (check-equal "claude catalog detects fixed-budget mode"
+                     (list (me-thinking-mode (find-m "claude-sonnet-4-5"))
+                           (me-levels (find-m "claude-sonnet-4-5")))
+                     '(budget ("off" "minimal" "low" "medium" "high")))
+        (models-cache-save! "claude-code" parsed)
+        (check-equal "cached claude model preserves levels and mode"
+                     (list (me-levels (model-lookup-entry "claude-code" "claude-fable-5-2[1m]"))
+                           (me-thinking-mode (model-lookup-entry "claude-code" "claude-sonnet-4-5")))
+                     '(("low" "high" "xhigh" "max") budget))
+        (receive (use-eff? eff mtt) (claude-resolve-thinking-params "claude-opus-5-5" "off")
+          (check-equal "claude-opus-5-5 off clamps to low without MAX_THINKING_TOKENS=0"
+                       (list use-eff? eff mtt) '(#t "low" #f)))
+        (receive (use-eff? eff mtt) (claude-resolve-thinking-params "claude-opus-5-5" "xhigh")
+          (check-equal "claude-opus-5-5 preserves xhigh effort"
+                       (list use-eff? eff mtt) '(#t "xhigh" #f)))
+        (receive (use-eff? eff mtt) (claude-resolve-thinking-params "claude-opus-4-6" "off")
+          (check-equal "claude-opus-4-6 off passes low effort + MAX_THINKING_TOKENS=0"
+                       (list use-eff? eff mtt) '(#t "low" "0")))
+        (receive (use-eff? eff mtt) (claude-resolve-thinking-params "claude-sonnet-4-5" "medium")
+          (check-equal "fixed-budget model uses MAX_THINKING_TOKENS without --effort"
+                       (list use-eff? eff mtt) '(#f #f "8192"))))
+
+      ;; 5) Stream event reduction & error classification (events.ts parity)
+      (let ((mk-cc (lambda ()
+                     (make-prov-stream 'claude-code -1 -1 #f #f -1 '() "" '() '() '() '() 0 #f 0 0 0 #f #f #f
+                                       -1 '() (make-claude-state "bash" #f)))))
+        ;; Happy path: init + thinking + signature + redacted_thinking + text + tool_use + message_stop
+        (let ((ps (mk-cc)))
+          (for-each
+           (lambda (pkt) (ps-process-sse-line! ps (json->string pkt)))
+           (list
+            `(("type" . "system") ("subtype" . "init") ("tools" . #("mcp__collar__bash")))
+            `(("type" . "rate_limit_event") ("rate_limit_info" . (("status" . "allowed"))))
+            `(("type" . "stream_event") ("event" . (("type" . "message_start")
+               ("message" . (("id" . "msg_1") ("model" . "claude-opus-5-5")
+                             ("usage" . (("input_tokens" . 100) ("cache_read_input_tokens" . 200) ("cache_creation_input_tokens" . 50))))))))
+            `(("type" . "stream_event") ("event" . (("type" . "content_block_start") ("index" . 0) ("content_block" . (("type" . "thinking"))))))
+            `(("type" . "stream_event") ("event" . (("type" . "content_block_delta") ("index" . 0) ("delta" . (("type" . "thinking_delta") ("thinking" . "plan"))))))
+            `(("type" . "stream_event") ("event" . (("type" . "content_block_delta") ("index" . 0) ("delta" . (("type" . "signature_delta") ("signature" . "sig_42"))))))
+            `(("type" . "stream_event") ("event" . (("type" . "content_block_start") ("index" . 1) ("content_block" . (("type" . "redacted_thinking") ("data" . "red_1"))))))
+            `(("type" . "stream_event") ("event" . (("type" . "content_block_start") ("index" . 2) ("content_block" . (("type" . "text"))))))
+            `(("type" . "stream_event") ("event" . (("type" . "content_block_delta") ("index" . 2) ("delta" . (("type" . "text_delta") ("text" . "Checking."))))))
+            `(("type" . "stream_event") ("event" . (("type" . "content_block_start") ("index" . 3) ("content_block" . (("type" . "tool_use") ("id" . "toolu_1") ("name" . "mcp__collar__bash"))))))
+            `(("type" . "stream_event") ("event" . (("type" . "content_block_delta") ("index" . 3) ("delta" . (("type" . "input_json_delta") ("partial_json" . "{\"command\":\"pwd\"}"))))))
+            `(("type" . "stream_event") ("event" . (("type" . "message_delta") ("delta" . (("stop_reason" . "tool_use"))) ("usage" . (("output_tokens" . 40))))))
+            `(("type" . "stream_event") ("event" . (("type" . "message_stop"))))))
+          (let ((res (prov-stream-result ps)))
+            (check-equal "claude stream reducer ok?" (cdr (assoc 'ok? res)) #t)
+            (check-equal "claude stream reducer text" (cdr (assoc 'text res)) "Checking.")
+            (check-equal "claude stream reducer thinking" (cdr (assoc 'thinking res)) "plan")
+            (check-equal "claude stream reducer preserves signed + redacted thinking blocks"
+                         (length (cdr (assoc 'thinking-blocks res))) 2)
+            (check-equal "claude stream reducer strips mcp__collar__ prefix"
+                         (vector-ref (car (cdr (assoc 'tool-calls res))) 1) "bash")
+            (check-equal "claude stream reducer usage totals"
+                         (cdr (assoc 'usage res)) #(350 200 40))))
+
+        ;; Inventory mismatch & unexpected tool & unknown stop_reason & premature result
+        (let ((ps (mk-cc)))
+          (ps-process-sse-line! ps (json->string `(("type" . "system") ("subtype" . "init") ("tools" . #("mcp__collar__bash" "Bash")))))
+          (let ((res (prov-stream-result ps)))
+            (check-true "claude init rejects built-in tool leak"
+                        (and (not (cdr (assoc 'ok? res))) (str-contains? (cdr (assoc 'error res)) "collar tool inventory")))))
+        (let ((ps (mk-cc)))
+          (ps-process-sse-line! ps (json->string `(("type" . "stream_event") ("event" . (("type" . "content_block_start") ("index" . 0) ("content_block" . (("type" . "tool_use") ("id" . "1") ("name" . "mcp__collar__edit"))))))))
+          (let ((res (prov-stream-result ps)))
+            (check-true "claude stream rejects unexpected tool_use"
+                        (and (not (cdr (assoc 'ok? res))) (str-contains? (cdr (assoc 'error res)) "Unexpected Claude Code content")))))
+        (let ((ps (mk-cc)))
+          (ps-process-sse-line! ps (json->string `(("type" . "stream_event") ("event" . (("type" . "message_delta") ("delta" . (("stop_reason" . "pause_turn"))))))))
+          (let ((res (prov-stream-result ps)))
+            (check-true "claude stream rejects unknown stop_reason"
+                        (and (not (cdr (assoc 'ok? res))) (str-contains? (cdr (assoc 'error res)) "pause_turn")))))
+        (let ((ps (mk-cc)))
+          (ps-process-sse-line! ps (json->string `(("type" . "result") ("is_error" . #f) ("num_turns" . 0))))
+          (let ((res (prov-stream-result ps)))
+            (check-true "claude premature result fails instead of HTTP 200"
+                        (and (not (cdr (assoc 'ok? res))) (str-contains? (cdr (assoc 'error res)) "ended before completing")))))
+        ;; model_context_window_exceeded maps to output limit
+        (let ((ps (mk-cc)))
+          (ps-process-sse-line! ps (json->string `(("type" . "stream_event") ("event" . (("type" . "message_delta") ("delta" . (("stop_reason" . "model_context_window_exceeded"))))))))
+          (ps-process-sse-line! ps (json->string `(("type" . "stream_event") ("event" . (("type" . "message_stop"))))))
+          (let ((res (prov-stream-result ps)))
+            (check-true "claude model_context_window_exceeded fails as output limit"
+                        (and (not (cdr (assoc 'ok? res))) (str-contains? (cdr (assoc 'error res)) "output limit")))))
+        ;; rate_limit_event rejected + assistant error -> quota exceeded
+        (let ((ps (mk-cc)))
+          (ps-process-sse-line! ps (json->string `(("type" . "rate_limit_event") ("rate_limit_info" . (("status" . "rejected") ("rateLimitType" . "five_hour"))))))
+          (ps-process-sse-line! ps (json->string `(("type" . "assistant") ("error" . "rate_limit")
+                                                   ("message" . (("content" . ,(vector `(("type" . "text") ("text" . "You've hit your session limit")))))))))
+          (let ((res (prov-stream-result ps)))
+            (check-true "claude rejected rate_limit formats quota exceeded"
+                        (and (not (cdr (assoc 'ok? res)))
+                             (str-contains? (cdr (assoc 'error res)) "quota exceeded")
+                             (str-contains? (cdr (assoc 'error res)) "session limit")))))
+        ;; Non-JSON stdout diagnostic surfaces cleanly on early exit
+        (let ((ps (mk-cc)))
+          (ps-process-sse-line! ps "CLI crashed with detail")
+          (let ((res (prov-stream-result ps)))
+            (check-equal "claude early exit reports diagnostic without HTTP 0 prefix"
+                         (cdr (assoc 'error res)) "CLI crashed with detail"))))
+
+      ;; 6) verify-claude-subscription-auth! TTL cache, failure non-caching, invalidation
+      (let* ((auth-dir (make-pathname tmp "cc-auth-bin"))
+             (log-path (make-pathname auth-dir "calls.log"))
+             (mode-path (make-pathname auth-dir "mode"))
+             (mock-claude (make-pathname auth-dir "claude"))
+             (old-path (or (get-environment-variable "PATH") ""))
+             (old-cdir (get-environment-variable "CLAUDE_CONFIG_DIR"))
+             (clock 1000000))
+        (mkdir-p-mode! auth-dir #o700)
+        (write-file-atomic! mode-path "logged-out" #o600)
+        (write-file-atomic!
+         mock-claude
+         (string-append "#!" (or (auth-find-bin "bash") (sys-default-bash)) "\n"
+                        "printf '1' >> '" log-path "'\n"
+                        "m=$(cat '" mode-path "')\n"
+                        "case \"$m\" in\n"
+                        "  ok) printf '{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"apiProvider\":\"firstParty\"}\\n' ;;\n"
+                        "  apikey) printf '{\"loggedIn\":true,\"authMethod\":\"apiKey\",\"apiProvider\":\"firstParty\"}\\n' ;;\n"
+                        "  *) printf '{\"loggedIn\":false,\"authMethod\":\"none\",\"apiProvider\":\"firstParty\"}\\n'; exit 1 ;;\n"
+                        "esac\n")
+         #o700)
+        (set! *claude-auth-cache* '())
+        (set-environment-variable! "PATH" (string-append auth-dir ":" old-path))
+        (let ((expect-fail (lambda (label)
+                             (check-true label
+                                         (handle-exceptions exn (str-contains? (condition->message exn) "claude auth login")
+                                           (verify-claude-subscription-auth! (lambda () clock)) #f)))))
+          (expect-fail "verify auth rejects logged-out state")
+          (expect-fail "verify auth does not cache failure")
+          (check-equal "failed auth checks ran twice" (string-length (read-file-string log-path)) 2)
+          (write-file-atomic! mode-path "apikey" #o600)
+          (expect-fail "verify auth rejects non-claude.ai authMethod")
+          (write-file-atomic! mode-path "ok" #o600)
+          (check-true "verify auth succeeds for claude.ai firstParty"
+                      (verify-claude-subscription-auth! (lambda () clock)))
+          (check-true "verify auth reuses cached check"
+                      (verify-claude-subscription-auth! (lambda () clock)))
+          (check-equal "cached auth check did not respawn claude" (string-length (read-file-string log-path)) 4)
+          (set-environment-variable! "CLAUDE_CONFIG_DIR" (make-pathname tmp "other-cc"))
+          (check-true "different CLAUDE_CONFIG_DIR gets separate cache entry"
+                      (verify-claude-subscription-auth! (lambda () clock)))
+          (check-equal "other CLAUDE_CONFIG_DIR spawned claude" (string-length (read-file-string log-path)) 5)
+          (invalidate-claude-subscription-auth!)
+          (check-true "invalidation forces recheck"
+                      (verify-claude-subscription-auth! (lambda () clock)))
+          (check-equal "invalidation spawned claude" (string-length (read-file-string log-path)) 6)
+          (set! clock (+ clock 299000))
+          (verify-claude-subscription-auth! (lambda () clock))
+          (check-equal "auth cache still valid at 299s" (string-length (read-file-string log-path)) 6)
+          (set! clock (+ clock 1000))
+          (verify-claude-subscription-auth! (lambda () clock))
+          (check-equal "auth cache expires at 300s" (string-length (read-file-string log-path)) 7))
+        (set-environment-variable! "PATH" old-path)
+        (if old-cdir
+            (set-environment-variable! "CLAUDE_CONFIG_DIR" old-cdir)
+            (unset-environment-variable! "CLAUDE_CONFIG_DIR"))
+        (set! *claude-auth-cache* '()))
+
+      ;; 7) Live _claude-relay tests against mock-server (chunked SSE, cache breakpoints, 404/409, overage)
+      (run-with-mock
+       18927 "claude-relay" 6
+       (lambda (cap)
+         (let* ((hpath (make-pathname tmp "relay-hist.json"))
+                (ovpath (make-pathname tmp "relay-ov.flag"))
+                (tok "11111111-2222-4333-8444-555555555555")
+                (hist (vector `(("role" . "user") ("content" . ,(vector `(("type" . "text") ("text" . "first")))))
+                              `(("role" . "assistant") ("content" . ,(vector `(("type" . "text") ("text" . "answer")))))
+                              `(("role" . "user") ("content" . ,(vector `(("type" . "text") ("text" . "from Collar")))))))
+                (_ (write-file-atomic! hpath (json->string hist) #o600))
+                (rproc (proc-spawn (list collar-bin "_claude-relay" tok hpath ovpath "http://127.0.0.1:18927")
+                                   '() #f #t)))
+           (check-true "_claude-relay spawned" (and rproc #t))
+           (when rproc
+             (let* ((rpid (vector-ref rproc 0))
+                    (rfd (vector-ref rproc 1))
+                    (rwfd (vector-ref rproc 2))
+                    (pstr (let ((fds (make-s32vector 1 rfd)) (evs (make-s32vector 1 POLLIN)) (revs (make-s32vector 1 0)))
+                            (let rl ((acc "") (n 0))
+                              (cond ((str-index-of acc "\n") (str-trim (substring acc 0 (str-index-of acc "\n"))))
+                                    ((>= n 80) "")
+                                    (else (let ((c (fd-read-nb rfd 128)))
+                                            (if (and (string? c) (> (string-length c) 0))
+                                                (rl (string-append acc c) n)
+                                                (begin (sys-poll fds evs revs 1 25) (rl acc (+ n 1))))))))))
+                    (rurl (string-append "http://127.0.0.1:" pstr "/" tok))
+                    (curl (or (get-environment-variable "COLLAR_CURL") (sys-default-curl))))
+               (fd-close! rfd)
+               (check-true "_claude-relay printed bound port" (and (string->number pstr) (> (string->number pstr) 0)))
+               ;; Wrong path -> 404
+               (let ((bad (capture-cmd (list curl "-sS" "-o" "/dev/null" "-w" "%{http_code}"
+                                             "-X" "POST" (string-append "http://127.0.0.1:" pstr "/v1/messages")) '())))
+                 (check-equal "_claude-relay rejects wrong token path with 404" (str-trim (cdr bad)) "404"))
+               ;; First generation POST /v1/messages?beta=true -> chunked SSE forwarded cleanly + history rewritten
+               (let* ((native-body (json->string
+                                    `(("model" . "m")
+                                      ("system" . ,(vector `(("type" . "text") ("text" . "prompt"))))
+                                      ("messages" . ,(vector `(("role" . "user")
+                                                               ("content" . ,(vector `(("type" . "text") ("text" . "ctx"))
+                                                                                     `(("type" . "text") ("text" . "first"))))))))))
+                      (res (capture-cmd (list curl "-sS" "-i" "-X" "POST"
+                                              "-H" "Authorization: Bearer test-tok"
+                                              "-H" "anthropic-beta: oauth"
+                                              "-H" "Content-Type: application/json"
+                                              "--data" native-body
+                                              (string-append rurl "/v1/messages?beta=true")) '())))
+                 (check-equal "_claude-relay chunked SSE curl exit 0" (car res) 0)
+                 (check-true "_claude-relay forwards headers and decoded chunked SSE body"
+                             (and (str-contains? (cdr res) "request-id: req_relay_1")
+                                  (str-contains? (cdr res) "event: one\n\nevent: two\n\n")))
+                 (let* ((cap-req (json-parse (read-file-string (make-pathname cap "req-1.json"))))
+                        (cap-meta (json-parse (read-file-string (make-pathname cap "meta-1.json"))))
+                        (cmsgs (json-alist-ref cap-req "messages" #())))
+                   (check-equal "_claude-relay preserves query string" (json-alist-ref cap-meta "path" "") "/v1/messages?beta=true")
+                   (check-equal "_claude-relay forwards Authorization header"
+                                (json-alist-ref (json-alist-ref cap-meta "headers" '()) "authorization" "") "Bearer test-tok")
+                   (check-equal "_claude-relay rewrites history with opening context + 3 messages"
+                                (vector-length cmsgs) 3)
+                   (check-equal "_claude-relay keeps opening context block"
+                                (json-alist-ref (vector-ref (json-alist-ref (vector-ref cmsgs 0) "content" #()) 0) "text" "") "ctx")
+                   (check-equal "_claude-relay marks last user message with cache_control"
+                                (json-alist-ref (vector-ref (json-alist-ref (vector-ref cmsgs 2) "content" #()) 0) "cache_control" #f)
+                                '(("type" . "ephemeral")))))
+               ;; Second generation -> 409 Conflict
+               (let ((dup (capture-cmd (list curl "-sS" "-o" "/dev/null" "-w" "%{http_code}"
+                                             "-X" "POST" "--data" "{\"messages\":[]}"
+                                             (string-append rurl "/v1/messages")) '())))
+                 (check-equal "_claude-relay refuses second generation with 409" (str-trim (cdr dup)) "409"))
+               ;; Non-generation passthrough
+               (let ((ct (capture-cmd (list curl "-sS" "-o" "/dev/null" "-w" "%{http_code}"
+                                            "-X" "POST" "--data" "{\"messages\":[]}"
+                                            (string-append rurl "/v1/messages/count_tokens")) '())))
+                 (check-equal "_claude-relay passes count_tokens through" (str-trim (cdr ct)) "200")
+                 (check-equal "_claude-relay leaves count_tokens body untouched"
+                              (read-file-string (make-pathname cap "req-2.json")) "{\"messages\":[]}"))
+               (let ((miss (capture-cmd (list curl "-sS" "-o" "/dev/null" "-w" "%{http_code}"
+                                              (string-append rurl "/missing")) '())))
+                 (check-equal "_claude-relay passes upstream 404 through" (str-trim (cdr miss)) "404"))
+               (check-true "_claude-relay did not create overage flag on normal response" (not (file-exists? ovpath)))
+               ;; Closing relay stdin cleanly terminates relay
+               (fd-close! rwfd)
+               (let wait ((n 0))
+                 (cond ((proc-wait-nb rpid) (check-true "_claude-relay exits when stdin pipe closes" #t))
+                       ((< n 60) (sleep-ms 25) (wait (+ n 1)))
+                       (else (proc-kill-group! rpid SIGKILL) (proc-wait-nb rpid)
+                             (check-true "_claude-relay exits when stdin pipe closes" #f)))))))))
+
+      ;; 8) Live _claude-relay overage abort test
+      (run-with-mock
+       18928 "claude-overage" 3
+       (lambda (cap)
+         (let* ((hpath (make-pathname tmp "relay-ov-hist.json"))
+                (ovpath (make-pathname tmp "relay-ov-triggered.flag"))
+                (tok "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
+                (_ (write-file-atomic! hpath (json->string (vector `(("role" . "user") ("content" . ,(vector `(("type" . "text") ("text" . "hi"))))))) #o600))
+                (_ (when (file-exists? ovpath) (delete-file ovpath)))
+                (rproc (proc-spawn (list collar-bin "_claude-relay" tok hpath ovpath "http://127.0.0.1:18928")
+                                   '() #f #t)))
+           (when rproc
+             (let* ((rpid (vector-ref rproc 0))
+                    (rfd (vector-ref rproc 1))
+                    (rwfd (vector-ref rproc 2))
+                    (pstr (let ((fds (make-s32vector 1 rfd)) (evs (make-s32vector 1 POLLIN)) (revs (make-s32vector 1 0)))
+                            (let rl ((acc "") (n 0))
+                              (cond ((str-index-of acc "\n") (str-trim (substring acc 0 (str-index-of acc "\n"))))
+                                    ((>= n 80) "")
+                                    (else (let ((c (fd-read-nb rfd 128)))
+                                            (if (and (string? c) (> (string-length c) 0))
+                                                (rl (string-append acc c) n)
+                                                (begin (sys-poll fds evs revs 1 25) (rl acc (+ n 1))))))))))
+                    (curl (or (get-environment-variable "COLLAR_CURL") (sys-default-curl)))
+                    (res (capture-cmd (list curl "-sS" "-X" "POST"
+                                            "-H" "Content-Type: application/json"
+                                            "--data" "{\"model\":\"m\",\"messages\":[]}"
+                                            (string-append "http://127.0.0.1:" pstr "/" tok "/v1/messages")) '())))
+               (fd-close! rfd)
+               (check-true "_claude-relay aborts connection on overage response" (not (= (car res) 0)))
+               (check-true "_claude-relay writes overage flag file" (file-exists? ovpath))
+               (fd-close! rwfd)
+               (let wait ((n 0))
+                 (unless (or (proc-wait-nb rpid) (>= n 40)) (sleep-ms 25) (wait (+ n 1)))))))))
+
+      ;; 9) Full End-to-End `collar -p --provider claude-code` (2-turn tool loop + overage + login error)
+      (run-with-mock
+       18929 "claude-relay" 6
+       (lambda (cap)
+         (let* ((e2e-dir (make-pathname tmp "cc-e2e"))
+                (sdir (make-pathname e2e-dir "session"))
+                (bin-dir (make-pathname e2e-dir "bin"))
+                (sids-log (make-pathname e2e-dir "session-ids.log"))
+                (turns-log (make-pathname e2e-dir "turns.log"))
+                (flags-log (make-pathname e2e-dir "flags.log"))
+                (mock-claude (make-pathname bin-dir "claude"))
+                (curl (or (get-environment-variable "COLLAR_CURL") (sys-default-curl)))
+                (old-path (or (get-environment-variable "PATH") "")))
+           (mkdir-p-mode! bin-dir #o700)
+           (write-file-atomic!
+            mock-claude
+            (string-append
+             "#!" (or (auth-find-bin "bash") (sys-default-bash)) "\n"
+             "set -e\n"
+             "if [ -n \"${ANTHROPIC_API_KEY:-}\" ]; then echo 'ANTHROPIC_API_KEY leaked' >&2; exit 9; fi\n"
+             "for a in \"$@\"; do\n"
+             "  if [ \"$a\" = \"auth\" ]; then\n"
+             "    if [ \"${CC_TEST_MODE:-ok}\" = \"login\" ]; then\n"
+             "      printf '{\"loggedIn\":false,\"authMethod\":\"none\",\"apiProvider\":\"firstParty\"}\\n'; exit 1\n"
+             "    fi\n"
+             "    printf '{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"apiProvider\":\"firstParty\"}\\n'\n"
+             "    exit 0\n"
+             "  fi\n"
+             "done\n"
+             "sid=''; eff=''; tools='unset'; perm=''; maxt=''\n"
+             "while [ $# -gt 0 ]; do\n"
+             "  case \"$1\" in\n"
+             "    --session-id) sid=\"$2\"; shift 2 ;;\n"
+             "    --effort) eff=\"$2\"; shift 2 ;;\n"
+             "    --tools) tools=\"$2\"; shift 2 ;;\n"
+             "    --permission-mode) perm=\"$2\"; shift 2 ;;\n"
+             "    --max-turns) maxt=\"$2\"; shift 2 ;;\n"
+             "    *) shift ;;\n"
+             "  esac\n"
+             "done\n"
+             "printf '%s\\n' \"$sid\" >> '" sids-log "'\n"
+             "printf '%s|%s|%s|%s\\n' \"$eff\" \"$tools\" \"$perm\" \"$maxt\" >> '" flags-log "'\n"
+             "read -r _stdin_line\n"
+             ;; Hit the real loopback relay (verifies relay + chunked SSE / overage)
+             "if [ \"${CC_TEST_MODE:-ok}\" = \"overage\" ]; then\n"
+             "  '" curl "' -sS -X POST -H 'Content-Type: application/json' --data '{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}]}' \"$ANTHROPIC_BASE_URL/v1/messages\" >/dev/null || exit 1\n"
+             "fi\n"
+             "'" curl "' -sS -X POST -H 'Content-Type: application/json' --data '{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-reminder>cli</system-reminder>\"},{\"type\":\"text\",\"text\":\"run it\"}]}]}' \"$ANTHROPIC_BASE_URL/v1/messages\" >/dev/null\n"
+             "printf '{\"type\":\"system\",\"subtype\":\"init\",\"tools\":[\"mcp__collar__bash\"]}\\n'\n"
+             "printf '{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\",\"message\":{\"id\":\"msg_e2e\",\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":20,\"cache_creation_input_tokens\":5}}}}\\n'\n"
+             "if [ ! -f '" turns-log "' ]; then\n"
+             "  printf '1' > '" turns-log "'\n"
+             "  printf '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\"}}}\\n'\n"
+             "  printf '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"running shell\"}}}\\n'\n"
+             "  printf '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig_turn1\"}}}\\n'\n"
+             "  printf '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_cc1\",\"name\":\"mcp__collar__bash\"}}}\\n'\n"
+             "  printf '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\\\"command\\\\\":\\\\\"echo CC_SHELL_RAN\\\\\"}\"}}}\\n'\n"
+             "  printf '{\"type\":\"stream_event\",\"event\":{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":15}}}\\n'\n"
+             "  printf '{\"type\":\"stream_event\",\"event\":{\"type\":\"message_stop\"}}\\n'\n"
+             "else\n"
+             "  printf '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\"}}}\\n'\n"
+             "  printf '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"CLAUDE_E2E_OK\"}}}\\n'\n"
+             "  printf '{\"type\":\"stream_event\",\"event\":{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":8}}}\\n'\n"
+             "  printf '{\"type\":\"stream_event\",\"event\":{\"type\":\"message_stop\"}}\\n'\n"
+             "fi\n")
+            #o700)
+           (let ((res (capture-cmd
+                       (list collar-bin "-p" "run it"
+                             "--provider" "claude-code"
+                             "--model" "claude-opus-5-5"
+                             "--thinking" "xhigh"
+                             "--base-url" "http://127.0.0.1:18929"
+                             "--session" sdir)
+                       `(("PATH" . ,(string-append bin-dir ":" old-path))
+                         ("ANTHROPIC_API_KEY" . "must-not-reach-claude")))))
+             (check-equal "e2e claude-code 2-turn tool loop exits 0" (car res) 0)
+             (check-true "e2e claude-code returns final answer" (str-contains? (cdr res) "CLAUDE_E2E_OK"))
+             (let ((sids (str-split-lines (str-trim (or (read-file-string sids-log) ""))))
+                   (flags (str-split-lines (str-trim (or (read-file-string flags-log) ""))))
+                   (tjson (or (read-file-string (make-pathname sdir "transcript.json")) ""))
+                   (req2 (or (read-file-string (make-pathname cap "req-2.json")) "")))
+               (check-equal "e2e claude-code ran 2 turns with one session ID" (length sids) 2)
+               (check-equal "e2e claude-code keeps same --session-id across turns" (car sids) (cadr sids))
+               (check-equal "e2e claude-code passes xhigh, empty --tools, dontAsk, max-turns 1"
+                            (car flags) "xhigh||dontAsk|1")
+               (check-true "e2e claude-code persists signed thinking and bash result in transcript"
+                           (and (str-contains? tjson "sig_turn1") (str-contains? tjson "CC_SHELL_RAN")))
+               (check-true "e2e claude-code turn 2 relay forwards signed thinking, prefixed tool_use and shell output"
+                           (and (str-contains? req2 "sig_turn1")
+                                (str-contains? req2 "mcp__collar__bash")
+                                (str-contains? req2 "CC_SHELL_RAN")
+                                (str-contains? req2 "<system-reminder>cli</system-reminder>")))))
+           ;; Login failure E2E
+           (let ((lres (capture-cmd
+                        (list collar-bin "-p" "hi" "--provider" "claude-code"
+                              "--model" "claude-opus-5-5"
+                              "--session" (make-pathname e2e-dir "sess-login"))
+                        `(("PATH" . ,(string-append bin-dir ":" old-path))
+                          ("CC_TEST_MODE" . "login")))))
+             (check-equal "e2e claude-code login failure exits 1" (car lres) 1)
+             (check-true "e2e claude-code login failure tells user to run claude auth login"
+                         (str-contains? (cdr lres) "claude auth login")))
+           ;; Overage abort E2E
+           (run-with-mock
+            18930 "claude-overage" 2
+            (lambda (_cap2)
+              (let ((ores (capture-cmd
+                           (list collar-bin "-p" "hi" "--provider" "claude-code"
+                                 "--model" "claude-opus-5-5"
+                                 "--base-url" "http://127.0.0.1:18930"
+                                 "--session" (make-pathname e2e-dir "sess-overage"))
+                           `(("PATH" . ,(string-append bin-dir ":" old-path))
+                             ("CC_TEST_MODE" . "overage")))))
+                (check-equal "e2e claude-code overage abort exits 1" (car ores) 1)
+                (check-true "e2e claude-code overage abort reports usage credits"
+                            (str-contains? (cdr ores) "usage credits")))))))))))
 
   ;;; 9. TUI Dock Spacing & Cursor Offset
   (let* ((cfg (load-config '()))

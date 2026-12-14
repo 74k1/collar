@@ -2131,20 +2131,16 @@
   (let* ((pending (cdr (ts-images ts)))
          (mine (filter (lambda (im) (str-contains? text (vector-ref im 0))) pending)))
     (ts-images-set! ts (cons (car (ts-images ts)) (filter (lambda (im) (not (memq im mine))) pending)))
-    (cond
-      ((null? mine) '())
-      ((eq? (ss-proto ss) 'claude-code)
-       (tui-append-item! ts (vector 'notice "Images do not travel through the claude-code relay; the message went without them." #t))
-       '())
-      (else
-       (filter-map (lambda (im)
-                     (let ((bytes (handle-exceptions _ #f (read-file-string (vector-ref im 1)))))
-                       (if bytes
-                           (cons (vector-ref im 3) (base64-encode bytes))
-                           (begin
-                             (tui-append-item! ts (vector 'notice (string-append "Could not read `" (vector-ref im 1) "`.") #t))
-                             #f))))
-                   (reverse mine))))))
+    (if (null? mine)
+        '()
+        (filter-map (lambda (im)
+                      (let ((bytes (handle-exceptions _ #f (read-file-string (vector-ref im 1)))))
+                        (if bytes
+                            (cons (vector-ref im 3) (base64-encode bytes))
+                            (begin
+                              (tui-append-item! ts (vector 'notice (string-append "Could not read `" (vector-ref im 1) "`.") #t))
+                              #f))))
+                    (reverse mine)))))
 
 ;; Your message: shown as you see it, sent with its pastes in full and its images.
 ;; The transcript is a file, and you may edit it as the model may: with !, or from
@@ -2364,12 +2360,13 @@
            (req (prov-build-request (ss-proto ss) (ss-model ss) sys-p
                                     (ss-items-vec ss) (ss-shell-name ss)
                                     provider: (ss-provider ss)
-                                    thinking: (ss-thinking ss))))
-      (tui-append-item! ts asst)
+                                    thinking: (ss-thinking ss)
+                                    session-id: (session-id ss))))
       (let ((ps (handle-exceptions exn
                   (begin
-                    (tui-append-item! ts (vector 'notice (string-append "Request error: " (format "~A" exn)) #t))
+                    (tui-append-item! ts (vector 'notice (string-append "Request error: " (condition->message exn)) #t))
                     (ts-phase-set! ts 'idle)
+                    (tui-run-end! ts #t)
                     #f)
                   (prov-start-stream!
                    (ss-proto ss) (ss-base-url ss) (ss-api-key ss) req (ss-dir ss)
@@ -2383,6 +2380,7 @@
                                   (vector-set! asst 2 (string-append (vector-ref asst 2) d))
                                   (ts-dirty?-set! ts #t))))))
         (when ps
+          (tui-append-item! ts asst)
           (ts-stream-set! ts ps)
           (ts-phase-set! ts 'streaming))))))
 
@@ -2549,7 +2547,7 @@
   (let* ((cfg (ts-cfg ts))
          (ss (ts-session ts))
          (mp (if ss (cons (ss-model ss) (ss-provider ss)) (cfg-display-model-provider cfg)))
-         (levels (model-default-thinking-levels (cdr mp) (car mp)))
+         (levels (model-thinking-levels (cdr mp) (car mp)))
          (cur (clamp-thinking-level levels (or (cfg-thinking cfg) "off")))
          (idx (let loop ((xs levels) (i 0))
                 (cond ((null? xs) 0)
@@ -2608,7 +2606,7 @@
   (let* ((cfg (ts-cfg ts))
          (ss (ts-session ts))
          (mp (if ss (cons (ss-model ss) (ss-provider ss)) (cfg-display-model-provider cfg)))
-         (levels (model-default-thinking-levels (cdr mp) (car mp)))
+         (levels (model-thinking-levels (cdr mp) (car mp)))
          (cur (clamp-thinking-level levels (or (cfg-thinking cfg) "off")))
          (saved (vector-ref (user-saved-defaults) 2))
          (idx (let loop ((xs levels) (i 0))
@@ -2627,7 +2625,7 @@
               (begin
                 (auth-save! "claude-code" `((type . "claude-cli") (account . ,(or who "claude.ai"))))
                 (tui-append-item! ts (vector 'notice
-                                             (string-append "Logged in to `claude-code` (" (or who "claude.ai") "). Open `/models` (`Alt+M`) to select a Claude model.")
+                                             (string-append "Logged in to `claude-code` (" (or who "claude.ai") "). Open `/models` (`Ctrl+L`) to select a Claude model.")
                                              #f))
                 (tui-flash! ts "logged in · claude-code"))
               ;; Suspend alt-screen & raw TTY cleanly, run `claude auth login` interactively, then restore TUI.
@@ -2646,7 +2644,7 @@
                         (begin
                           (auth-save! "claude-code" `((type . "claude-cli") (account . ,(or who2 "claude.ai"))))
                           (tui-append-item! ts (vector 'notice
-                                                       (string-append "Logged in to `claude-code` (" (or who2 "claude.ai") "). Open `/models` (`Alt+M`) to select a Claude model.")
+                                                       (string-append "Logged in to `claude-code` (" (or who2 "claude.ai") "). Open `/models` (`Ctrl+L`) to select a Claude model.")
                                                        #f))
                           (tui-flash! ts "logged in · claude-code"))
                         (tui-append-item! ts (vector 'notice
@@ -2664,7 +2662,7 @@
     ((or (string=? prov "openrouter") (string=? prov "codex"))
      (let ((ls (handle-exceptions exn
                  (begin
-                   (tui-append-item! ts (vector 'notice (string-append "Login failed to start: " (format "~A" exn)) #t))
+                   (tui-append-item! ts (vector 'notice (string-append "Login failed to start: " (condition->message exn)) #t))
                    #f)
                  (login-start-oauth! prov))))
        (when ls
@@ -3992,17 +3990,24 @@
       (let* ((mp (ts-model-panel ts))
              (sel (mp-selected-model mp))
              (added '())
+             (refreshed-provs '())
              (still '()))
         (for-each
          (lambda (cj)
            (let ((res (catalog-job-pump! cj)))
              (if res
-                 (set! added (append added res))
+                 (when (pair? res)
+                   (set! refreshed-provs (cons (cj-provider cj) refreshed-provs))
+                   (set! added (append added res)))
                  (set! still (cons cj still)))))
          (mp-catalog-jobs mp))
         (mp-catalog-jobs-set! mp (reverse still))
         (when (pair? added)
-          (let ((merged (dedup-models (append (mp-all mp) added))))
+          (let* ((kept (filter (lambda (m)
+                                 (or (not (member (me-provider m) refreshed-provs))
+                                     (mp-same-model? m (mp-cur-prov mp) (mp-cur-model mp))))
+                               (mp-all mp)))
+                 (merged (dedup-models (append added kept))))
             (mp-all-set! mp merged)
             (mp-refilter! mp sel)
             (ts-dirty?-set! ts #t)))
@@ -4050,9 +4055,10 @@
                (let ((text (cdr (assoc 'text res)))
                      (thinking (cdr (assoc 'thinking res)))
                      (tcs (cdr (assoc 'tool-calls res)))
+                     (tblocks (let ((p (assoc 'thinking-blocks res))) (if p (cdr p) '())))
                      (usage (cdr (assoc 'usage res))))
                  (tui-run-call-end! ts usage)
-                 (session-append-assistant! ss text thinking tcs)
+                 (session-append-assistant! ss text thinking tcs tblocks)
                  (ts-dirty?-set! ts #t)
                  (if (pair? tcs)
                      (begin

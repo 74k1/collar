@@ -261,9 +261,27 @@
                           0 0 0 0 0.0
                           0 interactive? "" #f (now-epoch)))))
 
+;; Strip provider/model-bound thinking signatures when changing model or provider mid-session.
+(define (strip-anthropic-thinking-blocks items-vec)
+  (list->vector
+   (map (lambda (it)
+          (if (and (json-object? it)
+                   (equal? (json-alist-ref it "role" #f) "assistant")
+                   (vector? (json-alist-ref it "content" #f)))
+              (let ((blocks (filter (lambda (b)
+                                      (not (and (json-object? b)
+                                                (member (json-alist-ref b "type" "")
+                                                        '("thinking" "redacted_thinking")))))
+                                    (vector->list (json-alist-ref it "content" #())))))
+                (cons (cons "content" (list->vector blocks))
+                      (filter (lambda (p) (not (string=? (car p) "content"))) it)))
+              it))
+        (vector->list items-vec))))
+
 ;; Refresh session endpoint/auth/thinking from cfg (e.g. after /models, /thinking, or Codex refresh).
 (define (session-refresh-endpoint! ss cfg)
-  (let ((old-proto (ss-proto ss)))
+  (let ((old-proto (ss-proto ss))
+        (old-model (ss-model ss)))
     (receive (proto base-url model api-key provider extra-hdrs) (cfg-resolve-endpoint cfg)
       (ss-proto-set! ss proto)
       (ss-base-url-set! ss base-url)
@@ -272,12 +290,18 @@
       (ss-provider-set! ss provider)
       (ss-extra-headers-set! ss extra-hdrs)
       (ss-thinking-set! ss (or (cfg-thinking cfg) "off"))
-      (when (and (not (eq? (proto-schema-family old-proto) (proto-schema-family proto)))
-                 (> (vector-length (ss-items-vec ss)) 0))
-        (let ((portable (extract-portable-messages (ss-items-vec ss))))
-          (ss-prev-items-vec-set! ss (vector))      ; a copy in the old form is nothing to go back to
-          (ss-items-vec-set! ss (build-portable-items proto portable))
-          (session-write-transcript! ss))))))
+      (cond
+        ((and (not (eq? (proto-schema-family old-proto) (proto-schema-family proto)))
+              (> (vector-length (ss-items-vec ss)) 0))
+         (let ((portable (extract-portable-messages (ss-items-vec ss))))
+           (ss-prev-items-vec-set! ss (vector))      ; a copy in the old form is nothing to go back to
+           (ss-items-vec-set! ss (build-portable-items proto portable))
+           (session-write-transcript! ss)))
+        ((and (eq? (proto-schema-family proto) 'anthropic)
+              (or (not (eq? old-proto proto)) (not (equal? old-model model)))
+              (> (vector-length (ss-items-vec ss)) 0))
+         (ss-items-vec-set! ss (strip-anthropic-thinking-blocks (ss-items-vec ss)))
+         (session-write-transcript! ss))))))
 
 ;; Validate native transcript items array for the active provider.
 (define (transcript-items-valid? proto items)
@@ -549,13 +573,14 @@
     (ss-items-vec-set! ss (vec-append-list (ss-items-vec ss) (list item)))
     (session-write-transcript! ss)))
 
-(define (session-append-assistant! ss text thinking tool-calls)
+(define (session-append-assistant! ss text thinking tool-calls #!optional (thinking-blocks '()))
   (ss-prev-items-vec-set! ss (vector))      ; an answer came: the provider took the transcript as it is
   (let ((new-items
          (case (ss-proto ss)
            ((anthropic claude-code)
             (let ((blocks
                    (append
+                    (if (list? thinking-blocks) thinking-blocks '())
                     (if (> (string-length text) 0)
                         (list `(("type" . "text") ("text" . ,text)))
                         '())
@@ -721,7 +746,8 @@
              (req (prov-build-request (ss-proto ss) (ss-model ss) sys-prompt
                                       (ss-items-vec ss) (ss-shell-name ss)
                                       provider: (ss-provider ss)
-                                      thinking: (ss-thinking ss)))
+                                      thinking: (ss-thinking ss)
+                                      session-id: (session-id ss)))
              (res (prov-run-sync! (ss-proto ss) (ss-base-url ss)
                                   (ss-api-key ss) req (ss-dir ss)
                                   extra-headers: (ss-extra-headers ss))))
@@ -751,8 +777,9 @@
           (else
            (let ((text (cdr (assoc 'text res)))
                  (thinking (cdr (assoc 'thinking res)))
-                 (tcs (cdr (assoc 'tool-calls res))))
-             (session-append-assistant! ss text thinking tcs)
+                 (tcs (cdr (assoc 'tool-calls res)))
+                 (tblocks (let ((p (assoc 'thinking-blocks res))) (if p (cdr p) '()))))
+             (session-append-assistant! ss text thinking tcs tblocks)
              (when (cfg-json? cfg)
                (when (and (string? thinking) (> (string-length thinking) 0))
                  (emit-json! `(("type" . "thinking") ("text" . ,thinking))))

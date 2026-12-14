@@ -114,17 +114,19 @@
 ;;; Build JSON request payload for the active provider protocol.
 ;;; items-vec: vector of provider-native message/input objects.
 (define (prov-build-request proto model system-prompt items-vec shell-name
-                            #!key (provider #f) (thinking "off"))
+                            #!key (provider #f) (thinking "off") (session-id #f))
   (let ((th (if (string? thinking) thinking "off"))
         (max-tokens 16384)
         (tools (vector (prov-tool-schema proto shell-name))))
     (case proto
       ((claude-code)
-       `((model    . ,model)
-         (system   . ,system-prompt)
-         (messages . ,items-vec)
-         (tools    . ,tools)
-         (thinking . ,th)))
+       `((model      . ,model)
+         (system     . ,system-prompt)
+         (messages   . ,items-vec)
+         (tools      . ,tools)
+         (shell-name . ,shell-name)
+         (thinking   . ,th)
+         (session-id . ,session-id)))
       ((anthropic)
        (let* ((budget (anthropic-thinking-budget th))
               (mtok (if budget (max max-tokens (+ budget 4096)) max-tokens)))
@@ -200,41 +202,90 @@
 
 ;;; Streaming request handle
 (define-record-type prov-stream
-  (make-prov-stream proto pid fd req-path cfg-path relay-pid extra-files
-                    line-buf raw-acc text-acc thinking-acc
-                    tool-blocks http-status stop-reason
-                    in-tok cached-tok out-tok
-                    on-text on-thinking done?)
+  (%make-prov-stream proto pid fd req-path cfg-path relay-pid extra-files
+                     line-buf raw-acc text-acc thinking-acc
+                     tool-blocks http-status stop-reason
+                     in-tok cached-tok out-tok
+                     on-text on-thinking done?
+                     relay-wfd thinking-blocks claude-state)
   prov-stream?
-  (proto        ps-proto)
-  (pid          ps-pid)
-  (fd           ps-fd           ps-fd-set!)
-  (req-path     ps-req-path)
-  (cfg-path     ps-cfg-path)
-  (relay-pid    ps-relay-pid    ps-relay-pid-set!)
-  (extra-files  ps-extra-files  ps-extra-files-set!)
-  (line-buf     ps-line-buf     ps-line-buf-set!)
-  (raw-acc      ps-raw-acc      ps-raw-acc-set!)
-  (text-acc     ps-text-acc     ps-text-acc-set!)
-  (thinking-acc ps-thinking-acc ps-thinking-acc-set!)
+  (proto           ps-proto)
+  (pid             ps-pid)
+  (fd              ps-fd              ps-fd-set!)
+  (req-path        ps-req-path)
+  (cfg-path        ps-cfg-path)
+  (relay-pid       ps-relay-pid       ps-relay-pid-set!)
+  (extra-files     ps-extra-files     ps-extra-files-set!)
+  (line-buf        ps-line-buf        ps-line-buf-set!)
+  (raw-acc         ps-raw-acc         ps-raw-acc-set!)
+  (text-acc        ps-text-acc        ps-text-acc-set!)
+  (thinking-acc    ps-thinking-acc    ps-thinking-acc-set!)
   ;; alist of (index . (vector id name args-acc-list))
-  (tool-blocks  ps-tool-blocks  ps-tool-blocks-set!)
-  (http-status  ps-http-status  ps-http-status-set!)
-  (stop-reason  ps-stop-reason  ps-stop-reason-set!)
-  (in-tok       ps-in-tok       ps-in-tok-set!)
-  (cached-tok   ps-cached-tok   ps-cached-tok-set!)
-  (out-tok      ps-out-tok      ps-out-tok-set!)
-  (on-text      ps-on-text)
-  (on-thinking  ps-on-thinking)
-  (done?        ps-done?        ps-done?-set!))
+  (tool-blocks     ps-tool-blocks     ps-tool-blocks-set!)
+  (http-status     ps-http-status     ps-http-status-set!)
+  (stop-reason     ps-stop-reason     ps-stop-reason-set!)
+  (in-tok          ps-in-tok          ps-in-tok-set!)
+  (cached-tok      ps-cached-tok      ps-cached-tok-set!)
+  (out-tok         ps-out-tok         ps-out-tok-set!)
+  (on-text         ps-on-text)
+  (on-thinking     ps-on-thinking)
+  (done?           ps-done?           ps-done?-set!)
+  (relay-wfd       ps-relay-wfd       ps-relay-wfd-set!)
+  ;; alist of (index . (vector 'thinking text-chunks sig-chunks)) or (index . (vector 'redacted data))
+  (thinking-blocks ps-thinking-blocks ps-thinking-blocks-set!)
+  ;; #f or (vector expected-tool overage-path completed? rejected-limit claude-error)
+  (claude-state    ps-claude-state    ps-claude-state-set!))
+
+(define (make-prov-stream proto pid fd req-path cfg-path relay-pid extra-files
+                          line-buf raw-acc text-acc thinking-acc
+                          tool-blocks http-status stop-reason
+                          in-tok cached-tok out-tok
+                          on-text on-thinking done?
+                          #!optional (relay-wfd -1) (thinking-blocks '()) (claude-state #f))
+  (%make-prov-stream proto pid fd req-path cfg-path relay-pid extra-files
+                     line-buf raw-acc text-acc thinking-acc
+                     tool-blocks http-status stop-reason
+                     in-tok cached-tok out-tok
+                     on-text on-thinking done?
+                     relay-wfd thinking-blocks claude-state))
+
+(define *claude-usage-credits-error*
+  "Claude Code billing: the plan limit is used up and the request drew from usage credits. Collar aborted it and does not spend usage credits.")
+
+(define (make-claude-state expected-tool overage-path)
+  (vector expected-tool overage-path #f #f #f))
+(define (cs-expected-tool cs)    (vector-ref cs 0))
+(define (cs-overage-path cs)     (vector-ref cs 1))
+(define (cs-completed? cs)       (vector-ref cs 2))
+(define (cs-completed?-set! cs v) (vector-set! cs 2 v))
+(define (cs-rejected-limit cs)   (vector-ref cs 3))
+(define (cs-rejected-limit-set! cs v) (vector-set! cs 3 v))
+(define (cs-error cs)            (vector-ref cs 4))
+(define (cs-error-set! cs v)     (vector-set! cs 4 v))
+
+(define (ps-check-claude-overage! ps)
+  (let ((cs (ps-claude-state ps)))
+    (when (and cs (string? (cs-overage-path cs)) (file-exists? (cs-overage-path cs)))
+      (cs-error-set! cs *claude-usage-credits-error*)
+      (ps-http-status-set! ps 402))))
 
 (define (curl-escape-cfg-val s)
   (str-replace-all (str-replace-all s "\\" "\\\\") "\"" "\\\""))
 
 (define (prov-cleanup-files! ps)
+  (ps-check-claude-overage! ps)
+  (when (and (ps-relay-wfd ps) (>= (ps-relay-wfd ps) 0))
+    (fd-close! (ps-relay-wfd ps))
+    (ps-relay-wfd-set! ps -1))
   (when (and (ps-relay-pid ps) (> (ps-relay-pid ps) 0))
     (proc-kill-group! (ps-relay-pid ps) SIGTERM)
-    (proc-wait-nb (ps-relay-pid ps))
+    (let wait ((i 0))
+      (unless (or (proc-wait-nb (ps-relay-pid ps)) (>= i 10))
+        (sleep-ms 10)
+        (wait (+ i 1))))
+    (when (not (proc-wait-nb (ps-relay-pid ps)))
+      (proc-kill-group! (ps-relay-pid ps) SIGKILL)
+      (proc-wait-nb (ps-relay-pid ps)))
     (ps-relay-pid-set! ps -1))
   (when (and (ps-req-path ps) (file-exists? (ps-req-path ps)))
     (handle-exceptions _ #f (delete-file (ps-req-path ps))))
@@ -252,7 +303,7 @@
       (fd-close! (ps-fd ps))
       (ps-fd-set! ps -1))
     (when (> (ps-pid ps) 0)
-      (proc-kill-group! (ps-pid ps) SIGTERM)
+      (proc-kill-group! (ps-pid ps) (if (eq? (ps-proto ps) 'claude-code) SIGKILL SIGTERM))
       (proc-wait-nb (ps-pid ps)))
     (prov-cleanup-files! ps)
     (ps-done?-set! ps #t)))
@@ -264,65 +315,268 @@
       (substring name (string-length *claude-tool-prefix*))
       name))
 
-;; Prefix historical tool_use names with mcp__collar__ for Claude Code relay.
+;; Claude Code gives each session a version-4 UUID. Deriving one from collar's
+;; session ID keeps every turn of a collar session in one Claude Code session.
+(define (claude-session-id sid)
+  (let* ((hex (sha256-hex sid))
+         (v (modulo (or (string->number (substring hex 16 17) 16) 0) 4))
+         (vhex (number->string (+ 8 v) 16)))
+    (string-append (substring hex 0 8) "-"
+                   (substring hex 8 12) "-4"
+                   (substring hex 13 16) "-"
+                   vhex (substring hex 17 20) "-"
+                   (substring hex 20 32))))
+
+(define (claude-random-uuid)
+  (let* ((hex (bytes->hex (sys-random-bytes 16)))
+         (v (modulo (or (string->number (substring hex 16 17) 16) 0) 4))
+         (vhex (number->string (+ 8 v) 16)))
+    (string-append (substring hex 0 8) "-"
+                   (substring hex 8 12) "-4"
+                   (substring hex 13 16) "-"
+                   vhex (substring hex 17 20) "-"
+                   (substring hex 20 32))))
+
+;; Sessions can contain tool call IDs from other providers with characters
+;; Anthropic rejects. Valid IDs match ^[\w-]{1,64}$; others are SHA-256 hashed.
+(define (claude-tool-id id)
+  (define (valid-char? c)
+    (or (and (char>=? c #\a) (char<=? c #\z))
+        (and (char>=? c #\A) (char<=? c #\Z))
+        (and (char>=? c #\0) (char<=? c #\9))
+        (char=? c #\_)
+        (char=? c #\-)))
+  (if (and (string? id)
+           (>= (string-length id) 1)
+           (<= (string-length id) 64)
+           (let loop ((i 0))
+             (or (= i (string-length id))
+                 (and (valid-char? (string-ref id i)) (loop (+ i 1))))))
+      id
+      (sha256-hex (if (string? id) id ""))))
+
+(define (claude-sanitize-content-blocks content)
+  (cond
+    ((string? content)
+     (if (> (string-length (str-trim content)) 0)
+         (list `(("type" . "text") ("text" . ,content)))
+         '()))
+    ((vector? content)
+     (filter-map
+      (lambda (b)
+        (and (json-object? b)
+             (let ((bt (json-alist-ref b "type" "")))
+               (cond
+                 ((string=? bt "text")
+                  (let ((txt (json-alist-ref b "text" "")))
+                    (and (string? txt) (> (string-length (str-trim txt)) 0)
+                         `(("type" . "text") ("text" . ,txt)))))
+                 ((string=? bt "image") b)
+                 ((string=? bt "document") b)
+                 (else #f)))))
+      (vector->list content)))
+    (else '())))
+
+(define (claude-sanitize-tool-result-content content)
+  (cond
+    ((string? content) content)
+    ((vector? content) (list->vector (claude-sanitize-content-blocks content)))
+    (else "")))
+
+;; Sanitize collar's transcript into strictly valid Anthropic Messages for the
+;; Claude Code relay: merge consecutive same-role messages, drop empty text and
+;; unsigned thinking blocks, sanitize tool IDs, answer interrupted tool calls,
+;; drop orphaned tool results, prefix tool_use names, and end on a user turn.
 (define (claude-prepare-history items-vec)
-  (let* ((lst (vector->list items-vec))
-         (mapped
-          (map (lambda (msg)
-                 (let ((role (json-alist-ref msg "role" ""))
-                       (content (json-alist-ref msg "content" "")))
-                   (cond
-                     ((string? content)
-                      `(("role" . ,role)
-                        ("content" . ,(vector `(("type" . "text")
-                                                ("text" . ,(if (> (string-length (str-trim content)) 0)
-                                                               content ".")))))))
-                     ((vector? content)
-                      (let ((blocks
-                             (map (lambda (b)
-                                    (if (and (json-object? b)
-                                             (equal? (json-alist-ref b "type" "") "tool_use"))
-                                        (let ((nm (json-alist-ref b "name" "")))
-                                          `(("type" . "tool_use")
-                                            ("id" . ,(json-alist-ref b "id" ""))
-                                            ("name" . ,(if (str-prefix? *claude-tool-prefix* nm)
-                                                           nm
-                                                           (string-append *claude-tool-prefix* nm)))
-                                            ("input" . ,(json-alist-ref b "input" '()))))
-                                        b))
-                                  (vector->list content))))
-                        `(("role" . ,role) ("content" . ,(list->vector blocks)))))
-                     (else msg))))
-               lst)))
-    (list->vector mapped)))
+  (let ((messages '())
+        (unanswered '()))
+    (define (add! role blocks)
+      (when (pair? blocks)
+        (if (and (pair? messages) (string=? (caar messages) role))
+            (set-cdr! (car messages) (append (cdar messages) blocks))
+            (set! messages (cons (cons role blocks) messages)))))
+    (define (answer-calls!)
+      (when (pair? unanswered)
+        (add! "user"
+              (map (lambda (id)
+                     `(("type" . "tool_result")
+                       ("tool_use_id" . ,id)
+                       ("is_error" . #t)
+                       ("content" . "No result provided")))
+                   unanswered))
+        (set! unanswered '())))
+    (for-each
+     (lambda (msg)
+       (when (json-object? msg)
+         (let ((role (json-alist-ref msg "role" ""))
+               (content (json-alist-ref msg "content" "")))
+           (cond
+             ((string=? role "user")
+              (cond
+                ((string? content)
+                 (answer-calls!)
+                 (add! "user" (claude-sanitize-content-blocks content)))
+                ((vector? content)
+                 (for-each
+                  (lambda (b)
+                    (when (json-object? b)
+                      (let ((bt (json-alist-ref b "type" "")))
+                        (if (string=? bt "tool_result")
+                            (let ((id (claude-tool-id (json-alist-ref b "tool_use_id" ""))))
+                              (when (member id unanswered)
+                                (set! unanswered
+                                      (filter (lambda (u) (not (string=? u id))) unanswered))
+                                (let* ((has-err? (assoc "is_error" b))
+                                       (err-val (and has-err? (eq? (cdr has-err?) #t)))
+                                       (res-content (claude-sanitize-tool-result-content
+                                                     (json-alist-ref b "content" ""))))
+                                  (add! "user"
+                                        (list (append
+                                               `(("type" . "tool_result")
+                                                 ("tool_use_id" . ,id))
+                                               (if has-err? `(("is_error" . ,err-val)) '())
+                                               `(("content" . ,res-content))))))))
+                            (let ((clean (claude-sanitize-content-blocks (vector b))))
+                              (when (pair? clean)
+                                (answer-calls!)
+                                (add! "user" clean)))))))
+                  (vector->list content)))))
+             ((string=? role "assistant")
+              (answer-calls!)
+              (let ((blocks
+                     (cond
+                       ((string? content)
+                        (if (> (string-length (str-trim content)) 0)
+                            (list `(("type" . "text") ("text" . ,content)))
+                            '()))
+                       ((vector? content)
+                        (filter-map
+                         (lambda (b)
+                           (and (json-object? b)
+                                (let ((bt (json-alist-ref b "type" "")))
+                                  (cond
+                                    ((string=? bt "tool_use")
+                                     (let* ((id (claude-tool-id (json-alist-ref b "id" "")))
+                                            (nm (json-alist-ref b "name" ""))
+                                            (prefixed (if (str-prefix? *claude-tool-prefix* nm)
+                                                          nm
+                                                          (string-append *claude-tool-prefix* nm)))
+                                            (inp (let ((v (json-alist-ref b "input" '())))
+                                                   (if (json-object? v) v '()))))
+                                       `(("type" . "tool_use")
+                                         ("id" . ,id)
+                                         ("name" . ,prefixed)
+                                         ("input" . ,inp))))
+                                    ((string=? bt "text")
+                                     (let ((txt (json-alist-ref b "text" "")))
+                                       (and (string? txt) (> (string-length (str-trim txt)) 0)
+                                            `(("type" . "text") ("text" . ,txt)))))
+                                    ((string=? bt "thinking")
+                                     (let ((sig (json-alist-ref b "signature" #f))
+                                           (th (json-alist-ref b "thinking" "")))
+                                       (and (string? sig) (> (string-length sig) 0)
+                                            `(("type" . "thinking")
+                                              ("thinking" . ,(if (string? th) th ""))
+                                              ("signature" . ,sig)))))
+                                    ((string=? bt "redacted_thinking")
+                                     (let ((data (json-alist-ref b "data" #f)))
+                                       (and (string? data) (> (string-length data) 0)
+                                            `(("type" . "redacted_thinking")
+                                              ("data" . ,data)))))
+                                    (else #f)))))
+                         (vector->list content)))
+                       (else '()))))
+                (when (pair? blocks)
+                  (set! unanswered
+                        (append unanswered
+                                (filter-map (lambda (b)
+                                              (and (equal? (json-alist-ref b "type" "") "tool_use")
+                                                   (json-alist-ref b "id" #f)))
+                                            blocks)))
+                  (add! "assistant" blocks))))))))
+     (vector->list items-vec))
+    (answer-calls!)
+    (unless (and (pair? messages) (string=? (caar messages) "user"))
+      (add! "user" (list `(("type" . "text") ("text" . "Continue.")))))
+    (list->vector
+     (map (lambda (m)
+            `(("role" . ,(car m))
+              ("content" . ,(list->vector (cdr m)))))
+          (reverse messages)))))
+
+;; Compute Claude Code CLI thinking/effort parameters for model + requested level.
+;; Returns (values use-effort? effort-str-or-#f max-thinking-tokens-str-or-#f).
+(define (claude-resolve-thinking-params model thinking)
+  (let* ((entry (model-lookup-entry "claude-code" model))
+         (levels (me-levels entry))
+         (mode (me-thinking-mode entry))
+         (effective (clamp-thinking-level levels (if (string? thinking) thinking "off")))
+         (has-reasoning? (and (any (lambda (lv) (not (string=? lv "off"))) levels) #t))
+         (fixed-budget? (eq? mode 'budget))
+         (use-effort? (and has-reasoning? (not fixed-budget?)))
+         (effort (if (or (string=? effective "off") (string=? effective "minimal"))
+                     "low"
+                     effective))
+         (max-th-tok
+          (cond
+            ((string=? effective "off") "0")
+            (fixed-budget? (number->string (or (anthropic-thinking-budget effective) 2048)))
+            (else #f))))
+    (values use-effort? (and use-effort? effort) max-th-tok)))
 
 ;; Spawn Claude Code CLI stream with loopback history relay + inert tool server.
-(define (prov-start-claude-code! req-obj work-dir on-text on-thinking)
+(define (prov-start-claude-code! req-obj work-dir on-text on-thinking #!optional (base-url #f))
   (let ((cbin (auth-find-bin "claude")))
     (unless cbin
       (error "claude-code: `claude` CLI not found on PATH (run `/login claude-code`)"))
+    (verify-claude-subscription-auth!)
     (let* ((seq (prov-next-seq!))
            (tag (string-append (number->string (sys-getpid)) "-" (number->string seq)))
            (sys-path (make-pathname work-dir (string-append "cc-sys-" tag ".md")))
            (tools-path (make-pathname work-dir (string-append "cc-tools-" tag ".json")))
            (hist-path (make-pathname work-dir (string-append "cc-hist-" tag ".json")))
+           (overage-path (make-pathname work-dir (string-append "cc-overage-" tag ".flag")))
            (model (cdr (assoc 'model req-obj)))
            (sys-str (cdr (assoc 'system req-obj)))
            (items-vec (cdr (assoc 'messages req-obj)))
            (tools-vec (cdr (assoc 'tools req-obj)))
+           (shell-name (let ((p (assoc 'shell-name req-obj)))
+                         (if (and p (string? (cdr p)))
+                             (cdr p)
+                             (if (> (vector-length tools-vec) 0)
+                                 (json-alist-ref (vector-ref tools-vec 0) "name" "bash")
+                                 "bash"))))
            (thinking (cdr (assoc 'thinking req-obj)))
+           (sid-raw (let ((p (assoc 'session-id req-obj)))
+                      (if (and p (string? (cdr p)) (> (string-length (cdr p)) 0))
+                          (cdr p)
+                          (pathname-strip-directory work-dir))))
+           (cc-sid (and (string? sid-raw) (> (string-length sid-raw) 0)
+                        (claude-session-id sid-raw)))
            (hist-vec (claude-prepare-history items-vec))
-           (token (bytes->hex (sys-random-bytes 12)))
-           (self-bin (self-exe-path)))
+           (token (claude-random-uuid))
+           (self-bin (self-exe-path))
+           (origin (cond
+                     ((and (string? base-url)
+                           (or (str-prefix? "http://" base-url) (str-prefix? "https://" base-url)))
+                      base-url)
+                     ((get-environment-variable "COLLAR_CLAUDE_ORIGIN") =>
+                      (lambda (v) (and (> (string-length v) 0) v)))
+                     (else #f))))
       (write-file-atomic! sys-path sys-str #o600)
       (write-file-atomic! tools-path (json->string tools-vec) #o600)
       (write-file-atomic! hist-path (json->string hist-vec) #o600)
-      ;; Start tiny loopback relay (`collar _claude-relay <token> <hist-path>`)
-      (let ((rproc (proc-spawn (list self-bin "_claude-relay" token hist-path) '() #f #f)))
+      (when (file-exists? overage-path) (handle-exceptions _ #f (delete-file overage-path)))
+      ;; Start loopback relay (`collar _claude-relay <token> <hist-path> <overage-path> [origin]`)
+      ;; Keep want-stdin?=#t so closing relay-wfd (or parent crash) terminates the relay & its curl.
+      (let ((rproc (proc-spawn (append (list self-bin "_claude-relay" token hist-path overage-path)
+                                       (if origin (list origin) '()))
+                               '() #f #t)))
         (unless rproc
           (error "claude-code: failed to start loopback relay"))
         (let* ((rpid (vector-ref rproc 0))
                (rfd (vector-ref rproc 1))
+               (rwfd (vector-ref rproc 2))
                (port-str
                 (let ((fds (make-s32vector 1 rfd))
                       (evs (make-s32vector 1 POLLIN))
@@ -342,85 +596,84 @@
                (rport (string->number port-str)))
           (fd-close! rfd)
           (unless (and rport (> rport 0))
+            (when (>= rwfd 0) (fd-close! rwfd))
             (proc-kill-group! rpid SIGKILL)
             (proc-wait-nb rpid)
             (error "claude-code: relay failed to bind loopback port"))
-          (let* ((relay-url (string-append "http://127.0.0.1:" (number->string rport) "/" token))
-                 (mcp-cfg (json->string
-                           `(("mcpServers" . (("collar" . (("command" . ,self-bin)
-                                                          ("args" . ,(vector "_inert-tool" tools-path)))))))))
-                 (eff (cond
-                        ((string=? thinking "off") #f)
-                        ((string=? thinking "minimal") "low")
-                        ((string=? thinking "xhigh") "high")
-                        (else thinking)))
-                 (env (append
-                       (claude-subscription-env-unset)
-                       `(("ANTHROPIC_BASE_URL" . ,relay-url)
-                         ("ENABLE_TOOL_SEARCH" . "false")
-                         ("CLAUDE_CODE_DISABLE_AUTO_MEMORY" . "1")
-                         ("CLAUDE_CODE_DISABLE_CLAUDE_MDS" . "1")
-                         ("CLAUDE_CODE_DISABLE_ATTACHMENTS" . "1")
-                         ("CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS" . "1")
-                         ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" . "1")
-                         ("DISABLE_AUTO_COMPACT" . "1")
-                         ("CLAUDE_CODE_MAX_RETRIES" . "0"))
-                       (if eff
-                           `(("CLAUDE_CODE_EFFORT_LEVEL" . ,eff)
-                             ("MAX_THINKING_TOKENS" . #f))
-                           `(("CLAUDE_CODE_EFFORT_LEVEL" . #f)
-                             ("MAX_THINKING_TOKENS" . "0")))))
-                 (argv (append
-                        (list cbin "-p" "--model" model)
-                        (if eff (list "--effort" eff) '())
-                        (list "--system-prompt-file" sys-path
-                              "--input-format" "stream-json"
-                              "--output-format" "stream-json"
-                              "--verbose"
-                              "--include-partial-messages"
-                              "--tools" ""
-                              "--permission-mode" "dontAsk"
-                              "--strict-mcp-config"
-                              "--mcp-config" mcp-cfg
-                              "--setting-sources" ""
-                              "--settings" "{\"disableAllHooks\":true}"
-                              "--disable-slash-commands"
-                              "--max-turns" "1"
-                              "--no-session-persistence")))
-                 (cproc (proc-spawn argv env #t #t)))
-            (if (not cproc)
-                (begin
-                  (proc-kill-group! rpid SIGTERM)
-                  (proc-wait-nb rpid)
-                  (error "claude-code: failed to spawn claude CLI"))
-                (let* ((cpid (vector-ref cproc 0))
-                       (cfd (vector-ref cproc 1))
-                       (cwfd (vector-ref cproc 2))
-                       (first-user
-                        (let loop ((i 0))
-                          (if (>= i (vector-length hist-vec))
-                              `(("role" . "user") ("content" . "Continue."))
-                              (let ((m (vector-ref hist-vec i)))
-                                (if (equal? (json-alist-ref m "role" "") "user")
-                                    m
-                                    (loop (+ i 1)))))))
-                       (in-line (string-append
-                                 (json->string `(("type" . "user") ("message" . ,first-user)))
-                                 "\n")))
-                  (fd-write-all! cwfd in-line)
-                  (fd-close! cwfd)
-                  (make-prov-stream 'claude-code cpid cfd #f #f rpid
-                                    (list sys-path tools-path hist-path)
-                                    "" '() '() '() '() 0 #f
-                                    0 0 0
-                                    on-text on-thinking #f)))))))))
+          (receive (use-effort? eff max-th-tok) (claude-resolve-thinking-params model thinking)
+            (let* ((relay-url (string-append "http://127.0.0.1:" (number->string rport) "/" token))
+                   (mcp-cfg (json->string
+                             `(("mcpServers" . (("collar" . (("command" . ,self-bin)
+                                                            ("args" . ,(vector "_inert-tool" tools-path)))))))))
+                   (env (append
+                         (claude-subscription-env-unset)
+                         `(("ANTHROPIC_BASE_URL" . ,relay-url)
+                           ("ENABLE_TOOL_SEARCH" . "false")
+                           ("CLAUDE_CODE_DISABLE_AUTO_MEMORY" . "1")
+                           ("CLAUDE_CODE_DISABLE_CLAUDE_MDS" . "1")
+                           ("CLAUDE_CODE_DISABLE_ATTACHMENTS" . "1")
+                           ("CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS" . "1")
+                           ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" . "1")
+                           ("DISABLE_AUTO_COMPACT" . "1")
+                           ("CLAUDE_CODE_MAX_RETRIES" . "0")
+                           ("CLAUDE_CODE_EFFORT_LEVEL" . ,(if (and use-effort? eff) eff #f))
+                           ("MAX_THINKING_TOKENS" . ,max-th-tok))))
+                   (argv (append
+                          (list cbin "-p" "--model" model)
+                          (if cc-sid (list "--session-id" cc-sid) '())
+                          (if (and use-effort? eff) (list "--effort" eff) '())
+                          (list "--system-prompt-file" sys-path
+                                "--input-format" "stream-json"
+                                "--output-format" "stream-json"
+                                "--verbose"
+                                "--include-partial-messages"
+                                "--tools" ""
+                                "--permission-mode" "dontAsk"
+                                "--strict-mcp-config"
+                                "--mcp-config" mcp-cfg
+                                "--setting-sources" ""
+                                "--settings" "{\"disableAllHooks\":true}"
+                                "--disable-slash-commands"
+                                "--max-turns" "1"
+                                "--no-session-persistence")))
+                   (cproc (proc-spawn argv env #t #t)))
+              (if (not cproc)
+                  (begin
+                    (when (>= rwfd 0) (fd-close! rwfd))
+                    (proc-kill-group! rpid SIGTERM)
+                    (proc-wait-nb rpid)
+                    (error "claude-code: failed to spawn claude CLI"))
+                  (let* ((cpid (vector-ref cproc 0))
+                         (cfd (vector-ref cproc 1))
+                         (cwfd (vector-ref cproc 2))
+                         (first-user
+                          (let loop ((i 0))
+                            (if (>= i (vector-length hist-vec))
+                                `(("role" . "user")
+                                  ("content" . ,(vector `(("type" . "text") ("text" . "Continue.")))))
+                                (let ((m (vector-ref hist-vec i)))
+                                  (if (equal? (json-alist-ref m "role" "") "user")
+                                      m
+                                      (loop (+ i 1)))))))
+                         (in-line (string-append
+                                   (json->string `(("type" . "user") ("message" . ,first-user)))
+                                   "\n")))
+                    (sys-ignore-sigpipe!)
+                    (fd-write-all! cwfd in-line)
+                    (fd-close! cwfd)
+                    (make-prov-stream 'claude-code cpid cfd #f #f rpid
+                                      (list sys-path tools-path hist-path overage-path)
+                                      "" '() '() '() '() 0 #f
+                                      0 0 0
+                                      on-text on-thinking #f
+                                      rwfd '() (make-claude-state shell-name overage-path)))))))))))
 
 ;; Spawn non-blocking streaming request (curl SSE or Claude Code CLI).
 (define (prov-start-stream! proto base-url api-key req-obj work-dir
                             #!key (on-text #f) (on-thinking #f) (extra-headers '()))
   (mkdir-p-mode! work-dir #o700)
   (if (eq? proto 'claude-code)
-      (prov-start-claude-code! req-obj work-dir on-text on-thinking)
+      (prov-start-claude-code! req-obj work-dir on-text on-thinking base-url)
       (let* ((seq (prov-next-seq!))
              (pid (sys-getpid))
              (tag (string-append (number->string pid) "-" (number->string seq)))
@@ -506,33 +759,160 @@
 
 ;;; Protocol-specific SSE JSON event handlers
 
-(define (ps-handle-anthropic-json! ps obj)
-  (let ((t (json-alist-ref obj "type" "")))
+(define (ps-ensure-thinking-block! ps idx)
+  (let ((existing (assoc idx (ps-thinking-blocks ps))))
+    (if existing
+        (cdr existing)
+        (let ((v (vector 'thinking '() '())))
+          (ps-thinking-blocks-set! ps (append (ps-thinking-blocks ps) (list (cons idx v))))
+          v))))
+
+(define (ps-add-redacted-thinking! ps idx data)
+  (when (and (string? data) (> (string-length data) 0))
+    (unless (assoc idx (ps-thinking-blocks ps))
+      (ps-thinking-blocks-set! ps (append (ps-thinking-blocks ps)
+                                          (list (cons idx (vector 'redacted data))))))))
+
+(define (ps-append-thinking-text! ps idx txt)
+  (when (and (string? txt) (> (string-length txt) 0))
+    (let ((v (ps-ensure-thinking-block! ps idx)))
+      (when (eq? (vector-ref v 0) 'thinking)
+        (vector-set! v 1 (cons txt (vector-ref v 1)))))))
+
+(define (ps-append-thinking-sig! ps idx sig)
+  (when (and (string? sig) (> (string-length sig) 0))
+    (let ((v (ps-ensure-thinking-block! ps idx)))
+      (when (eq? (vector-ref v 0) 'thinking)
+        (vector-set! v 2 (cons sig (vector-ref v 2)))))))
+
+(define (ps-apply-anthropic-usage! ps u)
+  (when (and u (json-object? u))
+    (let ((in-t (json-alist-ref u "input_tokens" #f))
+          (cr (json-alist-ref u "cache_read_input_tokens" #f))
+          (cw (json-alist-ref u "cache_creation_input_tokens" #f))
+          (out-t (json-alist-ref u "output_tokens" #f)))
+      (when (or (number? in-t) (number? cr) (number? cw))
+        (let ((i (if (number? in-t) in-t 0))
+              (r (if (number? cr) cr 0))
+              (w (if (number? cw) cw 0)))
+          (when (> (+ i r w) 0)
+            (ps-in-tok-set! ps (+ i r w)))))
+      (when (number? cr) (ps-cached-tok-set! ps cr))
+      (when (number? out-t) (ps-out-tok-set! ps out-t)))))
+
+(define (ps-fail-claude! ps msg #!optional (status 500))
+  (let ((cs (ps-claude-state ps)))
+    (when cs
+      (unless (cs-error cs) (cs-error-set! cs msg)))
+    (ps-http-status-set! ps status)
+    (unless cs
+      (ps-raw-acc-set! ps (cons msg (ps-raw-acc ps))))
+    (prov-abort! ps)))
+
+(define (claude-has-word-429? s)
+  (define (alnum? c)
+    (or (and (char>=? c #\a) (char<=? c #\z))
+        (and (char>=? c #\A) (char<=? c #\Z))
+        (and (char>=? c #\0) (char<=? c #\9))))
+  (let ((len (string-length s)))
+    (let loop ((pos 0))
+      (let ((idx (str-index-of s "429" pos)))
+        (if (not idx)
+            #f
+            (let ((before-ok (or (= idx 0) (not (alnum? (string-ref s (- idx 1))))))
+                  (after-ok (or (>= (+ idx 3) len) (not (alnum? (string-ref s (+ idx 3)))))))
+              (if (and before-ok after-ok) #t (loop (+ idx 3)))))))))
+
+(define (claude-retryable-limit-text? text)
+  (let ((lo (string-downcase text)))
+    (or (str-contains? lo "rate limit")
+        (str-contains? lo "rate-limit")
+        (str-contains? lo "rate_limit")
+        (str-contains? lo "ratelimit")
+        (str-contains? lo "too many requests")
+        (claude-has-word-429? lo))))
+
+(define (claude-transient-capacity-text? text)
+  (let ((lo (string-downcase text)))
+    (or (str-contains? lo "overloaded")
+        (str-contains? lo "capacity")
+        (str-contains? lo "try again"))))
+
+(define (claude-too-long-text? text)
+  (and (string? text)
+       (let ((lo (string-downcase text)))
+         (any (lambda (w) (str-contains? lo w))
+              '("prompt is too long" "input is too long" "context length" "context_length"
+                "context window" "maximum context" "too many tokens" "input token count"
+                "exceeds the maximum number of tokens")))))
+
+(define (claude-format-quota-error detail limit)
+  (let ((txt (if (string? detail) (str-trim detail) "")))
+    (if (> (string-length txt) 0)
+        (string-append "Claude Code quota exceeded: " txt)
+        (let ((scope (and (json-object? limit) (json-alist-ref limit "rateLimitType" #f))))
+          (if (and (string? scope) (> (string-length scope) 0))
+              (string-append "Claude Code quota exceeded (" scope ")")
+              "Claude Code quota exceeded")))))
+
+(define (claude-format-assistant-error err-code detail rejected-limit)
+  (let ((txt (if (string? detail) (str-trim detail) "")))
     (cond
-      ((string=? t "message_start")
-       (let* ((msg (json-alist-ref obj "message" '()))
-              (u (json-alist-ref msg "usage" '())))
-         (when (json-object? u)
-           (let ((in-t (json-alist-ref u "input_tokens" 0))
-                 (cr (json-alist-ref u "cache_read_input_tokens" 0))
-                 (cw (json-alist-ref u "cache_creation_input_tokens" 0))
-                 (out-t (json-alist-ref u "output_tokens" 0)))
-             (when (number? in-t) (ps-in-tok-set! ps (+ in-t (if (number? cr) cr 0) (if (number? cw) cw 0))))
-             (when (number? cr) (ps-cached-tok-set! ps cr))
-             (when (number? out-t) (ps-out-tok-set! ps out-t))))))
+      (rejected-limit
+       (claude-format-quota-error txt rejected-limit))
+      ((string=? err-code "rate_limit")
+       (cond
+         ((= (string-length txt) 0) "Claude Code rate limit")
+         ((claude-retryable-limit-text? txt) txt)
+         ((claude-transient-capacity-text? txt) (string-append "Claude Code rate limit: " txt))
+         (else (string-append "Claude Code usage limit: " txt))))
+      ((string=? err-code "billing_error")
+       (if (> (string-length txt) 0)
+           (string-append "Claude Code billing error: " txt)
+           "Claude Code billing error"))
+      ((string=? err-code "authentication_failed")
+       (if (> (string-length txt) 0)
+           txt
+           "Claude subscription login required. Run `claude auth login`."))
+      (else
+       (if (> (string-length txt) 0) txt err-code)))))
+
+(define (ps-handle-anthropic-json! ps obj)
+  (let ((t (json-alist-ref obj "type" ""))
+        (cc? (eq? (ps-proto ps) 'claude-code))
+        (cs (ps-claude-state ps)))
+    (ps-apply-anthropic-usage! ps
+                               (or (json-alist-ref obj "usage" #f)
+                                   (let ((m (json-alist-ref obj "message" #f)))
+                                     (and (json-object? m) (json-alist-ref m "usage" #f)))))
+    (cond
+      ((string=? t "message_start") #f)
       ((string=? t "content_block_start")
        (let* ((idx (json-alist-ref obj "index" 0))
               (cb (json-alist-ref obj "content_block" '()))
               (ct (json-alist-ref cb "type" "")))
          (cond
            ((string=? ct "tool_use")
-            (ps-ensure-tool-block! ps idx
-                                   (json-alist-ref cb "id" "")
-                                   (strip-claude-tool-prefix (json-alist-ref cb "name" ""))))
+            (let ((raw-name (json-alist-ref cb "name" "")))
+              (if (and cc? cs
+                       (not (string=? raw-name
+                                      (string-append *claude-tool-prefix* (cs-expected-tool cs)))))
+                  (ps-fail-claude! ps (string-append "Unexpected Claude Code content: " raw-name))
+                  (ps-ensure-tool-block! ps idx
+                                         (json-alist-ref cb "id" "")
+                                         (strip-claude-tool-prefix raw-name)))))
            ((string=? ct "text")
             (ps-emit-text! ps (json-alist-ref cb "text" "")))
            ((string=? ct "thinking")
-            (ps-emit-thinking! ps (json-alist-ref cb "thinking" ""))))))
+            (let ((init-th (json-alist-ref cb "thinking" "")))
+              (ps-ensure-thinking-block! ps idx)
+              (ps-append-thinking-text! ps idx init-th)
+              (ps-emit-thinking! ps init-th)))
+           ((string=? ct "redacted_thinking")
+            (ps-add-redacted-thinking! ps idx (json-alist-ref cb "data" "")))
+           (cc?
+            (ps-fail-claude! ps (string-append "Unexpected Claude Code content: "
+                                               (or (json-alist-ref cb "name" #f) ct)))))))
       ((string=? t "content_block_delta")
        (let* ((idx (json-alist-ref obj "index" 0))
               (d (json-alist-ref obj "delta" '()))
@@ -541,16 +921,21 @@
            ((string=? dt "text_delta")
             (ps-emit-text! ps (json-alist-ref d "text" "")))
            ((string=? dt "thinking_delta")
-            (ps-emit-thinking! ps (json-alist-ref d "thinking" "")))
+            (let ((th (json-alist-ref d "thinking" "")))
+              (ps-append-thinking-text! ps idx th)
+              (ps-emit-thinking! ps th)))
+           ((string=? dt "signature_delta")
+            (ps-append-thinking-sig! ps idx (json-alist-ref d "signature" "")))
            ((string=? dt "input_json_delta")
             (ps-append-tool-args! ps idx (json-alist-ref d "partial_json" ""))))))
       ((string=? t "message_delta")
-       (let ((u (json-alist-ref obj "usage" '()))
-             (reason (json-alist-ref (json-alist-ref obj "delta" '()) "stop_reason" #f)))
-         (when (string? reason) (ps-stop-reason-set! ps reason))
-         (when (json-object? u)
-           (let ((out-t (json-alist-ref u "output_tokens" #f)))
-             (when (number? out-t) (ps-out-tok-set! ps out-t)))))))))
+       (let ((reason (json-alist-ref (json-alist-ref obj "delta" '()) "stop_reason" #f)))
+         (when (string? reason)
+           (if (and cc?
+                    (not (member reason '("tool_use" "end_turn" "stop_sequence" "refusal"
+                                          "max_tokens" "model_context_window_exceeded"))))
+               (ps-fail-claude! ps (string-append "Unexpected Claude stop reason: " reason))
+               (ps-stop-reason-set! ps reason))))))))
 
 (define (ps-handle-openai-chat-json! ps obj)
   (let ((u (json-alist-ref obj "usage" #f)))
@@ -630,32 +1015,75 @@
        (ps-finish-responses! ps (json-alist-ref obj "response" #f) t)))))
 
 (define (ps-handle-claude-code-line! ps line)
-  (let ((obj (json-parse-safe line)))
+  (let ((obj (json-parse-safe line))
+        (cs (ps-claude-state ps)))
     (if (not (and obj (json-object? obj)))
         (when (> (string-length line) 0)
           (ps-raw-acc-set! ps (cons line (ps-raw-acc ps))))
         (let ((t (json-alist-ref obj "type" "")))
           (cond
+            ((and (string=? t "system")
+                  (equal? (json-alist-ref obj "subtype" #f) "init"))
+             (when cs
+               (let* ((expected (string-append *claude-tool-prefix* (cs-expected-tool cs)))
+                      (tv (json-alist-ref obj "tools" #()))
+                      (adv (if (vector? tv)
+                               (filter string? (vector->list tv))
+                               '())))
+                 (when (or (not (member expected adv))
+                           (any (lambda (n) (not (str-prefix? *claude-tool-prefix* n))) adv))
+                   (ps-fail-claude! ps "Claude Code did not load exactly the collar tool inventory.")))))
+            ((string=? t "rate_limit_event")
+             (let ((info (json-alist-ref obj "rate_limit_info" #f)))
+               (when (and cs (json-object? info)
+                          (equal? (json-alist-ref info "status" #f) "rejected"))
+                 (cs-rejected-limit-set! cs info))))
             ((string=? t "stream_event")
              (let ((ev (json-alist-ref obj "event" #f)))
                (when (and ev (json-object? ev))
                  (ps-handle-anthropic-json! ps ev)
-                 (when (string=? (json-alist-ref ev "type" "") "message_stop")
+                 (when (and (not (ps-done? ps))
+                            (string=? (json-alist-ref ev "type" "") "message_stop"))
+                   (when cs (cs-completed?-set! cs #t))
                    (ps-http-status-set! ps 200)
                    (prov-abort! ps)))))
             ((and (string=? t "assistant") (json-alist-ref obj "error" #f))
-             (let ((err (json-alist-ref obj "error" "claude-code error")))
-               (ps-http-status-set! ps 401)
-               (ps-raw-acc-set! ps (cons (if (string? err) err (json->string err)) (ps-raw-acc ps)))))
+             (let* ((err-raw (json-alist-ref obj "error" "claude-code error"))
+                    (err-code (if (string? err-raw) err-raw (json->string err-raw)))
+                    (msg-obj (json-alist-ref obj "message" #f))
+                    (cvec (and (json-object? msg-obj) (json-alist-ref msg-obj "content" #f)))
+                    (detail (and (vector? cvec)
+                                 (let ((tb (find (lambda (b)
+                                                   (and (json-object? b)
+                                                        (equal? (json-alist-ref b "type" "") "text")
+                                                        (string? (json-alist-ref b "text" #f))))
+                                                 (vector->list cvec))))
+                                   (and tb (json-alist-ref tb "text" #f)))))
+                    (rej (and cs (cs-rejected-limit cs)))
+                    (formatted (claude-format-assistant-error err-code detail rej))
+                    (status (cond
+                              ((string=? err-code "authentication_failed") 401)
+                              ((or rej (string=? err-code "rate_limit")) 429)
+                              ((claude-too-long-text? formatted) 400)
+                              (else 500))))
+               (when (string=? err-code "authentication_failed")
+                 (invalidate-claude-subscription-auth!))
+               (ps-fail-claude! ps formatted status)))
             ((string=? t "result")
-             (let ((is-err? (eq? (json-alist-ref obj "is_error" #f) #t))
-                   (res-txt (json-alist-ref obj "result" "")))
-               (if is-err?
-                   (begin
-                     (ps-http-status-set! ps 500)
-                     (ps-raw-acc-set! ps (cons (if (string? res-txt) res-txt "claude-code error") (ps-raw-acc ps))))
-                   (when (= (ps-http-status ps) 0)
-                     (ps-http-status-set! ps 200))))))))))
+             (let* ((res-txt (let ((r (json-alist-ref obj "result" #f)))
+                               (and (string? r) (> (string-length (str-trim r)) 0) r)))
+                    (errs (json-alist-ref obj "errors" #f))
+                    (errs-txt (and (vector? errs)
+                                   (let ((ss (filter string? (vector->list errs))))
+                                     (and (pair? ss) (str-join ss "; ")))))
+                    (detail (or res-txt errs-txt ""))
+                    (rej (and cs (cs-rejected-limit cs))))
+               (if rej
+                   (ps-fail-claude! ps (claude-format-quota-error detail rej) 429)
+                   (let ((msg (if (> (string-length (str-trim detail)) 0)
+                                  detail
+                                  "Claude Code ended before completing the response.")))
+                     (ps-fail-claude! ps msg (if (claude-too-long-text? msg) 400 500)))))))))))
 
 (define (ps-process-sse-line! ps raw-line)
   (let ((line (str-trim-right raw-line)))
@@ -761,11 +1189,15 @@
                     (len (string-length combined)))
                (let scan ((start 0) (i 0))
                  (cond
+                   ((ps-done? ps)
+                    (ps-line-buf-set! ps ""))
                    ((>= i len)
                     (ps-line-buf-set! ps (substring combined start len)))
                    ((char=? (string-ref combined i) #\newline)
                     (ps-process-sse-line! ps (substring combined start i))
-                    (scan (+ i 1) (+ i 1)))
+                    (if (ps-done? ps)
+                        (ps-line-buf-set! ps "")
+                        (scan (+ i 1) (+ i 1))))
                    (else (scan start (+ i 1))))))
              (loop))))))))
 
@@ -776,16 +1208,29 @@
 ;;   tool-calls: list of (vector id name args-alist raw-args-str),
 ;;   usage: (vector in-tok cached-tok out-tok)
 (define (prov-stream-result ps)
+  (ps-check-claude-overage! ps)
   (let* ((status (ps-http-status ps))
          (reason (ps-stop-reason ps))
+         (cs (ps-claude-state ps))
          (text (apply string-append (reverse (ps-text-acc ps))))
+         (raw (str-join (reverse (ps-raw-acc ps)) "\n"))
          (err (cond
+                ((and cs (cs-error cs))
+                 (cs-error cs))
+                ((and (eq? (ps-proto ps) 'claude-code) cs
+                      (or (not (cs-completed? cs)) (not reason)))
+                 (cond
+                   ((cs-rejected-limit cs)
+                    (claude-format-quota-error raw (cs-rejected-limit cs)))
+                   ((> (string-length (str-trim raw)) 0)
+                    (str-trim raw))
+                   (else
+                    "Claude Code exited before completing the response.")))
                 ((not (<= 200 status 299))
-                 (let ((raw (str-join (reverse (ps-raw-acc ps)) "\n")))
-                   (if (> (string-length raw) 0)
-                       (string-append "HTTP " (number->string status) ": " raw)
-                       (string-append "HTTP " (number->string status) " (request failed)"))))
-                ((member reason '("length" "max_tokens" "max_output_tokens"))
+                 (if (> (string-length raw) 0)
+                     (string-append "HTTP " (number->string status) ": " raw)
+                     (string-append "HTTP " (number->string status) " (request failed)")))
+                ((member reason '("length" "max_tokens" "max_output_tokens" "model_context_window_exceeded"))
                  (string-append "Model reached its output limit"
                                 (if (> (ps-out-tok ps) 0) (string-append " (" (number->string (ps-out-tok ps)) " tokens)") "")
                                 ". Try a smaller task or lower the thinking level."))
@@ -794,6 +1239,23 @@
                 ((and (null? (ps-tool-blocks ps)) (string=? (str-trim text) ""))
                  "Model returned no answer or command.")
                 (else #f)))
+         (tblocks (filter-map
+                   (lambda (entry)
+                     (let ((v (cdr entry)))
+                       (cond
+                         ((eq? (vector-ref v 0) 'redacted)
+                          (let ((data (vector-ref v 1)))
+                            (and (string? data) (> (string-length data) 0)
+                                 `(("type" . "redacted_thinking") ("data" . ,data)))))
+                         ((eq? (vector-ref v 0) 'thinking)
+                          (let ((txt (apply string-append (reverse (vector-ref v 1))))
+                                (sig (apply string-append (reverse (vector-ref v 2)))))
+                            (and (> (string-length sig) 0)
+                                 `(("type" . "thinking")
+                                   ("thinking" . ,txt)
+                                   ("signature" . ,sig)))))
+                         (else #f))))
+                   (ps-thinking-blocks ps)))
          (tcs (map (lambda (entry)
                      (let* ((v (cdr entry))
                             (id (let ((s (vector-ref v 0)))
@@ -806,32 +1268,43 @@
                                       (if (and p (json-object? p)) p '()))))
                        (vector id name parsed raw)))
                    (ps-tool-blocks ps))))
-    `((ok?        . ,(not err))
-      (status     . ,status)
-      (error      . ,err)
-      (text       . ,text)
-      (thinking   . ,(apply string-append (reverse (ps-thinking-acc ps))))
-      (tool-calls . ,tcs)
-      (usage      . ,(vector (ps-in-tok ps) (ps-cached-tok ps) (ps-out-tok ps))))))
+    `((ok?             . ,(not err))
+      (status          . ,status)
+      (error           . ,err)
+      (text            . ,text)
+      (thinking        . ,(apply string-append (reverse (ps-thinking-acc ps))))
+      (thinking-blocks . ,tblocks)
+      (tool-calls      . ,tcs)
+      (usage           . ,(vector (ps-in-tok ps) (ps-cached-tok ps) (ps-out-tok ps))))))
 
 ;; Wait for one complete response in headless mode.
 (define (prov-run-sync! proto base-url api-key req-obj work-dir #!key (extra-headers '()))
-  (let ((ps (prov-start-stream! proto base-url api-key req-obj work-dir extra-headers: extra-headers))
-        (fds (make-s32vector 1 0))
-        (evs (make-s32vector 1 POLLIN))
-        (revs (make-s32vector 1 0)))
-    (let loop ()
-      (if (prov-pump! ps)
-          (prov-stream-result ps)
-          (begin
-            (s32vector-set! fds 0 (ps-fd ps))
-            (sys-poll fds evs revs 1 250)
-            (loop))))))
+  (handle-exceptions exn
+    `((ok?             . #f)
+      (status          . 0)
+      (error           . ,(condition->message exn))
+      (text            . "")
+      (thinking        . "")
+      (thinking-blocks . ())
+      (tool-calls      . ())
+      (usage           . #(0 0 0)))
+    (let ((ps (prov-start-stream! proto base-url api-key req-obj work-dir extra-headers: extra-headers))
+          (fds (make-s32vector 1 0))
+          (evs (make-s32vector 1 POLLIN))
+          (revs (make-s32vector 1 0)))
+      (let loop ()
+        (if (prov-pump! ps)
+            (prov-stream-result ps)
+            (begin
+              (s32vector-set! fds 0 (ps-fd ps))
+              (sys-poll fds evs revs 1 250)
+              (loop)))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Hidden internal helpers for `claude-code` subscription transport:
 ;;;   `collar _inert-tool <tools.json>` — advertises strictly 1 tool, denies calls
-;;;   `collar _claude-relay <token> <history.json>` — loopback Anthropic history relay
+;;;   `collar _claude-relay <token> <history.json> [overage-flag] [origin]`
+;;;     — loopback Anthropic history + prompt-cache relay with overage abort
 ;;; ---------------------------------------------------------------------------
 
 (define (claude-inert-tool-main args)
@@ -859,12 +1332,93 @@
                                ("content" . ,(vector `(("type" . "text")
                                                        ("text" . "Denied: collar executes tools directly."))))))
                             (else '()))))
-                    (when id
+                    (when (and id (not (eq? id 'null)))
                       (display (json->string `(("jsonrpc" . "2.0") ("id" . ,id) ("result" . ,result))))
                       (newline)
                       (flush-output)))))
               (loop))))
         0)))
+
+(define (claude-strip-cache-control block)
+  (if (json-object? block)
+      (filter (lambda (p) (not (string=? (car p) "cache_control"))) block)
+      block))
+
+(define (claude-block-list val)
+  (if (vector? val) (vector->list val) '()))
+
+;; Collar's history replaces Claude Code's. Claude Code gets only the first user
+;; message and puts its own context in front of it (environment, model, account
+;; email, date). That copy replaces Collar's first user message so the context
+;; stays in the cached prefix. A cache breakpoint goes at the end of the last
+;; two user messages (within the API's four-breakpoint limit).
+(define (claude-with-history native history-vec)
+  (let* ((native-msgs (claude-block-list (json-alist-ref native "messages" #())))
+         (cache
+          (let loop ((ms native-msgs) (found #f))
+            (if (null? ms)
+                (or found '(("type" . "ephemeral")))
+                (let* ((m (car ms))
+                       (bs (if (json-object? m) (claude-block-list (json-alist-ref m "content" #())) '()))
+                       (next (let bloop ((xs bs) (f found))
+                               (if (null? xs)
+                                   f
+                                   (let* ((b (car xs))
+                                          (cc (and (json-object? b) (json-alist-ref b "cache_control" #f))))
+                                     (bloop (cdr xs) (if (and cc (json-object? cc)) cc f)))))))
+                  (loop (cdr ms) next)))))
+         (existing-cc
+          (length
+           (filter (lambda (b) (and (json-object? b) (assoc "cache_control" b)))
+                   (append (claude-block-list (json-alist-ref native "system" #()))
+                           (claude-block-list (json-alist-ref native "tools" #()))))))
+         (spare0 (max 0 (min 2 (- 4 existing-cc))))
+         (hist-list (vector->list history-vec))
+         (opening (let loop ((xs hist-list) (i 0))
+                    (cond ((null? xs) #f)
+                          ((and (json-object? (car xs))
+                                (equal? (json-alist-ref (car xs) "role" #f) "user"))
+                           i)
+                          (else (loop (cdr xs) (+ i 1))))))
+         (rendered (if (and (pair? native-msgs) (json-object? (car native-msgs)))
+                       (map claude-strip-cache-control
+                            (claude-block-list (json-alist-ref (car native-msgs) "content" #())))
+                       '()))
+         (replaced
+          (let loop ((xs hist-list) (i 0) (acc '()))
+            (if (null? xs)
+                (reverse acc)
+                (let* ((m (car xs))
+                       (m2 (if (and opening (= i opening) (pair? rendered))
+                               (cons (cons "content" (list->vector rendered))
+                                     (filter (lambda (p) (not (string=? (car p) "content"))) m))
+                               m)))
+                  (loop (cdr xs) (+ i 1) (cons m2 acc))))))
+         (marked
+          (let loop ((xs (reverse replaced)) (spare spare0) (acc '()))
+            (if (null? xs)
+                acc
+                (let ((m (car xs)))
+                  (if (and (> spare 0)
+                           (json-object? m)
+                           (equal? (json-alist-ref m "role" #f) "user")
+                           (vector? (json-alist-ref m "content" #f))
+                           (> (vector-length (json-alist-ref m "content" #())) 0))
+                      (let* ((cvec (json-alist-ref m "content" #()))
+                             (n (vector-length cvec))
+                             (last-b (vector-ref cvec (- n 1)))
+                             (marked-b (if (json-object? last-b)
+                                           (append (claude-strip-cache-control last-b)
+                                                   (list (cons "cache_control" cache)))
+                                           last-b))
+                             (new-cvec (vector-copy cvec)))
+                        (vector-set! new-cvec (- n 1) marked-b)
+                        (let ((m2 (cons (cons "content" new-cvec)
+                                        (filter (lambda (p) (not (string=? (car p) "content"))) m))))
+                          (loop (cdr xs) (- spare 1) (cons m2 acc))))
+                      (loop (cdr xs) spare (cons m acc))))))))
+    (cons (cons "messages" (list->vector marked))
+          (filter (lambda (p) (not (string=? (car p) "messages"))) native))))
 
 (define (decode-chunked-body raw)
   (let ((len (string-length raw)))
@@ -887,22 +1441,31 @@
   (let ((fds (make-s32vector 1 cfd))
         (evs (make-s32vector 1 POLLIN))
         (revs (make-s32vector 1 0))
-        (deadline (+ (now-ms) 15000)))
-    (define (read-more acc)
-      (if (>= (now-ms) deadline)
-          #f
-          (let ((c (fd-read-nb cfd 32768)))
-            (cond
-              ((not c) acc)
-              ((string=? c "") (sys-poll fds evs revs 1 25) (read-more acc))
-              (else (string-append acc c))))))
+        (deadline (+ (now-ms) 15000))
+        (max-hdr-bytes 262144)
+        (max-body-bytes 67108864))
+    (define (read-chunk)
+      (let loop ()
+        (if (>= (now-ms) deadline)
+            #f
+            (let ((c (fd-read-nb cfd 32768)))
+              (cond
+                ((not c) 'eof)
+                ((string=? c "") (sys-poll fds evs revs 1 25) (loop))
+                (else c))))))
     (let hdr-loop ((acc ""))
-      (let ((sep (or (str-index-of acc "\r\n\r\n") (str-index-of acc "\n\n"))))
+      (let* ((sep-rn (str-index-of acc "\r\n\r\n"))
+             (sep-n  (str-index-of acc "\n\n"))
+             (sep    (cond ((and sep-rn sep-n) (min sep-rn sep-n))
+                           (sep-rn sep-rn)
+                           (else sep-n)))
+             (sep-len (if (and sep sep-rn (= sep sep-rn)) 4 2)))
         (if (not sep)
-            (let ((next (read-more acc)))
-              (if (or (not next) (string=? next acc)) #f (hdr-loop next)))
-            (let* ((sep-len (if (str-index-of acc "\r\n\r\n") 4 2))
-                   (hdr-str (substring acc 0 sep))
+            (if (> (string-length acc) max-hdr-bytes)
+                #f
+                (let ((ch (read-chunk)))
+                  (if (or (not ch) (eq? ch 'eof)) #f (hdr-loop (string-append acc ch)))))
+            (let* ((hdr-str (substring acc 0 sep))
                    (body0 (substring acc (+ sep sep-len)))
                    (lines (str-split-lines hdr-str))
                    (req-line (if (pair? lines) (car lines) ""))
@@ -919,128 +1482,294 @@
                    (chunked? (and te-p (str-contains? (string-downcase (cdr te-p)) "chunked")))
                    (cl-p (assoc "content-length" hdrs))
                    (clen (if cl-p (or (string->number (cdr cl-p)) 0) 0)))
-              (if chunked?
-                  (let cloop ((b body0))
-                    (let ((dec (decode-chunked-body b)))
-                      (if dec
-                          (vector method path hdrs dec)
-                          (let ((next (read-more b)))
-                            (if (or (not next) (string=? next b))
-                                (vector method path hdrs b)
-                                (cloop next))))))
-                  (let body-loop ((b body0))
-                    (if (>= (string-length b) clen)
-                        (vector method path hdrs (substring b 0 clen))
-                        (let ((next (read-more b)))
-                          (if (or (not next) (string=? next b))
-                              (vector method path hdrs b)
-                              (body-loop next))))))))))))
+              (cond
+                ((> clen max-body-bytes) #f)
+                (chunked?
+                 (let cloop ((chunks (if (> (string-length body0) 0) (list body0) '()))
+                             (tot (string-length body0)))
+                   (let* ((joined (apply string-append (reverse chunks)))
+                          (dec (decode-chunked-body joined)))
+                     (cond
+                       (dec (vector method path hdrs dec))
+                       ((> tot max-body-bytes) #f)
+                       (else
+                        (let ((ch (read-chunk)))
+                          (if (or (not ch) (eq? ch 'eof))
+                              (vector method path hdrs joined)
+                              (cloop (cons ch chunks) (+ tot (string-length ch))))))))))
+                (else
+                 (let body-loop ((chunks (if (> (string-length body0) 0) (list body0) '()))
+                                 (tot (string-length body0)))
+                   (if (>= tot clen)
+                       (let ((full (apply string-append (reverse chunks))))
+                         (vector method path hdrs (substring full 0 clen)))
+                       (let ((ch (read-chunk)))
+                         (if (or (not ch) (eq? ch 'eof))
+                             (vector method path hdrs (apply string-append (reverse chunks)))
+                             (body-loop (cons ch chunks) (+ tot (string-length ch)))))))))))))))
+
+;; Parse HTTP/1.1 response status + headers from curl -i output, skipping any 1xx interim headers.
+;; Returns (vector status-line code hdrs-alist remaining-body) or #f if headers are incomplete.
+(define (relay-extract-response-head raw)
+  (let loop ((s raw))
+    (let* ((sep-rn (str-index-of s "\r\n\r\n"))
+           (sep-n  (str-index-of s "\n\n"))
+           (sep    (cond ((and sep-rn sep-n) (min sep-rn sep-n))
+                         (sep-rn sep-rn)
+                         (else sep-n)))
+           (slen   (if (and sep sep-rn (= sep sep-rn)) 4 2)))
+      (if (not sep)
+          #f
+          (let* ((hdr-str (substring s 0 sep))
+                 (rest (substring s (+ sep slen)))
+                 (lines (str-split-lines hdr-str))
+                 (status-line (if (pair? lines) (str-trim-right (car lines)) "HTTP/1.1 502 Bad Gateway"))
+                 (parts (string-split status-line " "))
+                 (code (if (>= (length parts) 2) (or (string->number (cadr parts)) 502) 502)))
+            (if (and (>= code 100) (< code 200) (not (= code 101)))
+                (loop rest)
+                (let ((hdrs (filter-map
+                             (lambda (l)
+                               (let ((col (str-index-of l ":")))
+                                 (and col (cons (string-downcase (str-trim (substring l 0 col)))
+                                                (str-trim (substring l (+ col 1)))))))
+                             (if (pair? lines) (cdr lines) '()))))
+                  (vector status-line code hdrs rest))))))))
+
+(define (relay-write-chunk! cfd data)
+  (if (= (string-length data) 0)
+      #t
+      (fd-write-all! cfd (string-append (number->string (string-length data) 16) "\r\n" data "\r\n"))))
+
+(define (relay-close-stream! st kill-curl?)
+  (let ((cfd (vector-ref st 0))
+        (cpid (vector-ref st 1))
+        (rfd (vector-ref st 2))
+        (cfg-p (vector-ref st 7))
+        (req-p (vector-ref st 8)))
+    (when (> cpid 0)
+      (when kill-curl? (proc-kill-group! cpid SIGKILL))
+      (let wait ((i 0))
+        (unless (or (proc-wait-nb cpid) (>= i 5))
+          (sleep-ms 5)
+          (wait (+ i 1))))
+      (vector-set! st 1 -1))
+    (when (>= rfd 0) (fd-close! rfd) (vector-set! st 2 -1))
+    (when (>= cfd 0) (fd-close! cfd) (vector-set! st 0 -1))
+    (when (and (string? cfg-p) (file-exists? cfg-p)) (handle-exceptions _ #f (delete-file cfg-p)))
+    (when (and (string? req-p) (file-exists? req-p)) (handle-exceptions _ #f (delete-file req-p)))))
+
+;; Pump one active relay stream. Returns #t if still open, #f when completed/aborted.
+(define (relay-pump-stream! st overage-path)
+  (let ((cfd (vector-ref st 0))
+        (rfd (vector-ref st 2))
+        (is-gen? (vector-ref st 5)))
+    (define (forward-head! parsed)
+      (let* ((status-line (vector-ref parsed 0))
+             (code (vector-ref parsed 1))
+             (hdrs (vector-ref parsed 2))
+             (body0 (vector-ref parsed 3))
+             (rl-st (let ((p (assoc "anthropic-ratelimit-unified-status" hdrs)))
+                      (and p (string-downcase (cdr p)))))
+             (rl-ov (let ((p (assoc "anthropic-ratelimit-unified-overage-status" hdrs)))
+                      (and p (string-downcase (cdr p))))))
+        (if (and is-gen?
+                 (equal? rl-st "rejected")
+                 (and (string? rl-ov) (str-prefix? "allowed" rl-ov)))
+            (begin
+              (when (and (string? overage-path) (> (string-length overage-path) 0))
+                (handle-exceptions _ #f (write-file-atomic! overage-path "overage\n" #o600)))
+              (relay-close-stream! st #t)
+              'closed)
+            (let* ((no-body? (or (vector-ref st 6) (= code 204) (= code 304) (< code 200)))
+                   (fwd-hdrs (filter (lambda (p)
+                                       (not (member (car p)
+                                                    '("transfer-encoding" "content-encoding"
+                                                      "content-length" "connection" "keep-alive"))))
+                                     hdrs))
+                   (head-str (string-append
+                              status-line "\r\n"
+                              (apply string-append
+                                     (map (lambda (kv) (string-append (car kv) ": " (cdr kv) "\r\n"))
+                                          fwd-hdrs))
+                              (if no-body? "" "transfer-encoding: chunked\r\n")
+                              "connection: close\r\n\r\n")))
+              (vector-set! st 6 no-body?)
+              (vector-set! st 3 #t)
+              (vector-set! st 4 "")
+              (cond
+                ((not (fd-write-all! cfd head-str))
+                 (relay-close-stream! st #t)
+                 'closed)
+                (no-body?
+                 (relay-close-stream! st #f)
+                 'closed)
+                ((and (> (string-length body0) 0) (not (relay-write-chunk! cfd body0)))
+                 (relay-close-stream! st #t)
+                 'closed)
+                (else 'open))))))
+    (let loop ()
+      (let ((ch (fd-read-nb rfd 16384)))
+        (cond
+          ((not ch)
+           ;; EOF from curl
+           (when (not (vector-ref st 3))
+             (let ((parsed (relay-extract-response-head (vector-ref st 4))))
+               (when parsed (forward-head! parsed))))
+           (when (and (>= (vector-ref st 0) 0) (vector-ref st 3) (not (vector-ref st 6)))
+             (fd-write-all! (vector-ref st 0) "0\r\n\r\n"))
+           (relay-close-stream! st #f)
+           #f)
+          ((string=? ch "")
+           #t)
+          ((vector-ref st 3)
+           (if (relay-write-chunk! cfd ch)
+               (loop)
+               (begin (relay-close-stream! st #t) #f)))
+          (else
+           (let ((next-buf (string-append (vector-ref st 4) ch)))
+             (if (> (string-length next-buf) 262144)
+                 (begin (relay-close-stream! st #t) #f)
+                 (begin
+                   (vector-set! st 4 next-buf)
+                   (let ((parsed (relay-extract-response-head next-buf)))
+                     (if parsed
+                         (if (eq? (forward-head! parsed) 'closed) #f (loop))
+                         (loop))))))))))))
 
 (define (claude-relay-main args)
   (if (< (length args) 2)
       2
-      (let* ((token (car args))
-             (hist-path (cadr args))
-             (prefix (string-append "/" token "/"))
-             (hist-vec (or (json-parse-safe (or (read-file-string hist-path) "[]")) #()))
-             (bound (tcp-listen-loopback 0)))
-        (if (not bound)
-            1
-            (let ((lfd (car bound))
-                  (port (cdr bound))
-                  (forwarded? #f)
-                  (curl-bin (or (get-environment-variable "COLLAR_CURL") (sys-default-curl)))
-                  (dir (pathname-directory hist-path))
-                  (fds (make-s32vector 1 0))
-                  (evs (make-s32vector 1 POLLIN))
-                  (revs (make-s32vector 1 0))
-                  (deadline (+ (now-ms) 300000)))
-              (display port) (newline) (flush-output)
-              (s32vector-set! fds 0 lfd)
-              (let accept-loop ((seq 0))
-                (when (< (now-ms) deadline)
+      (begin
+        (sys-ignore-sigpipe!)
+        (sys-install-term-flag!)
+        (let* ((token (car args))
+               (hist-path (cadr args))
+               (overage-path (and (>= (length args) 3)
+                                  (> (string-length (caddr args)) 0)
+                                  (caddr args)))
+               (raw-origin (if (and (>= (length args) 4) (> (string-length (list-ref args 3)) 0))
+                               (list-ref args 3)
+                               "https://api.anthropic.com"))
+               (origin (if (str-suffix? "/" raw-origin)
+                           (substring raw-origin 0 (- (string-length raw-origin) 1))
+                           raw-origin))
+               (prefix (string-append "/" token "/"))
+               (hist-vec (or (json-parse-safe (or (read-file-string hist-path) "[]")) #()))
+               (watch-stdin? (stdin-is-fifo?))
+               (bound (tcp-listen-loopback 0)))
+          (when watch-stdin? (fd-set-nonblock! 0))
+          (if (not bound)
+              1
+              (let ((lfd (car bound))
+                    (port (cdr bound))
+                    (forwarded? #f)
+                    (curl-bin (or (get-environment-variable "COLLAR_CURL") (sys-default-curl)))
+                    (dir (or (pathname-directory hist-path) "/tmp"))
+                    (streams '())
+                    (seq 0)
+                    (deadline (+ (now-ms) 900000)))
+                (display port) (newline) (flush-output)
+                (define (accept-one!)
                   (let ((cfd (tcp-accept-nb lfd)))
-                    (cond
-                      ((not cfd)
-                       (sys-poll fds evs revs 1 100)
-                       (accept-loop seq))
-                      ((eq? cfd 'error) #f)
-                      (else
-                       (let ((req (relay-read-http-request cfd)))
-                         (if (not req)
-                             (fd-close! cfd)
-                             (let* ((method (vector-ref req 0))
-                                    (path (vector-ref req 1))
-                                    (hdrs (vector-ref req 2))
-                                    (body (vector-ref req 3)))
-                               (if (not (str-prefix? prefix path))
-                                   (begin
-                                     (fd-write-all! cfd "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
-                                     (fd-close! cfd))
-                                   (let* ((up-path (substring path (+ (string-length token) 1)))
-                                          (qpos (str-index-of up-path "?"))
-                                          (clean-path (if qpos (substring up-path 0 qpos) up-path))
-                                          (is-gen? (and (string=? method "POST") (string=? clean-path "/v1/messages"))))
-                                     (if (and is-gen? forwarded?)
-                                         (begin
-                                           (fd-write-all! cfd "HTTP/1.1 409 Conflict\r\nConnection: close\r\n\r\n")
-                                           (fd-close! cfd))
-                                         (let* ((out-body
-                                                 (if is-gen?
-                                                     (begin
-                                                       (set! forwarded? #t)
-                                                       (let ((obj (json-parse-safe body)))
-                                                         (if (and obj (json-object? obj))
-                                                             (json->string
-                                                              (cons (cons "messages" hist-vec)
-                                                                    (filter (lambda (p) (not (string=? (car p) "messages"))) obj)))
-                                                             body)))
-                                                     body))
-                                                (tag (string-append "rl-" (number->string (sys-getpid)) "-" (number->string seq)))
-                                                (cfg-p (make-pathname dir (string-append tag ".cfg")))
-                                                (req-p (make-pathname dir (string-append tag ".body")))
-                                                (fwd-hdrs (filter (lambda (p)
-                                                                    (not (member (car p) '("host" "connection" "content-length" "accept-encoding" "transfer-encoding"))))
-                                                                  hdrs))
-                                                (cfg-str (string-append
-                                                          "url = \"" (curl-escape-cfg-val (string-append "https://api.anthropic.com" up-path)) "\"\n"
-                                                          (apply string-append
-                                                                 (map (lambda (kv)
-                                                                        (string-append "header = \""
-                                                                                       (curl-escape-cfg-val (car kv)) ": "
-                                                                                       (curl-escape-cfg-val (cdr kv)) "\"\n"))
-                                                                      fwd-hdrs)))))
-                                           (write-file-atomic! cfg-p cfg-str #o600)
-                                           (when (> (string-length out-body) 0)
-                                             (write-file-atomic! req-p out-body #o600))
-                                           (let* ((argv (append (list curl-bin "--http1.1" "-sS" "-N" "--no-buffer" "-i"
-                                                                      "-X" method "-K" cfg-p)
-                                                                (if (> (string-length out-body) 0)
-                                                                    (list "--data-binary" (string-append "@" req-p))
-                                                                    '())))
-                                                  (cp (proc-spawn argv '() #f #f)))
-                                             (when cp
-                                               (let ((cpid (vector-ref cp 0))
-                                                     (rfd (vector-ref cp 1))
-                                                     (pfds (make-s32vector 1 0))
-                                                     (pevs (make-s32vector 1 POLLIN))
-                                                     (prevs (make-s32vector 1 0)))
-                                                 (s32vector-set! pfds 0 rfd)
-                                                 (let stream-loop ()
-                                                   (let ((ch (fd-read-nb rfd 16384)))
-                                                     (cond
-                                                       ((not ch)
-                                                        (fd-close! rfd)
-                                                        (proc-wait-nb cpid))
-                                                       ((string=? ch "")
-                                                        (sys-poll pfds pevs prevs 1 50)
-                                                        (stream-loop))
-                                                       (else
-                                                        (fd-write-all! cfd ch)
-                                                        (stream-loop)))))))
-                                             (fd-close! cfd)
-                                             (when (file-exists? cfg-p) (handle-exceptions _ #f (delete-file cfg-p)))
-                                             (when (file-exists? req-p) (handle-exceptions _ #f (delete-file req-p)))))))))))
-                       (accept-loop (+ seq 1)))))))
-              (fd-close! lfd)
-              0)))))
+                    (when (and cfd (not (eq? cfd 'error)))
+                      (let ((req (relay-read-http-request cfd)))
+                        (if (not req)
+                            (fd-close! cfd)
+                            (let* ((method (vector-ref req 0))
+                                   (path (vector-ref req 1))
+                                   (hdrs (vector-ref req 2))
+                                   (body (vector-ref req 3)))
+                              (if (not (str-prefix? prefix path))
+                                  (begin
+                                    (fd-write-all! cfd "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                                    (fd-close! cfd))
+                                  (let* ((up-path (substring path (+ (string-length token) 1)))
+                                         (qpos (str-index-of up-path "?"))
+                                         (clean-path (if qpos (substring up-path 0 qpos) up-path))
+                                         (is-gen? (and (string=? method "POST") (string=? clean-path "/v1/messages"))))
+                                    (if (and is-gen? forwarded?)
+                                        (begin
+                                          (fd-write-all! cfd "HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                                          (fd-close! cfd))
+                                        (let* ((rewritten
+                                                (if is-gen?
+                                                    (let ((obj (json-parse-safe body)))
+                                                      (if (and obj (json-object? obj))
+                                                          (begin
+                                                            (set! forwarded? #t)
+                                                            (json->string (claude-with-history obj hist-vec)))
+                                                          #f))
+                                                    body)))
+                                          (if (not rewritten)
+                                              (fd-close! cfd)
+                                              (let* ((s seq)
+                                                     (_ (set! seq (+ seq 1)))
+                                                     (tag (string-append "rl-" (number->string (sys-getpid)) "-" (number->string s)))
+                                                     (cfg-p (make-pathname dir (string-append tag ".cfg")))
+                                                     (req-p (make-pathname dir (string-append tag ".body")))
+                                                     (fwd-hdrs (filter (lambda (p)
+                                                                         (not (member (car p)
+                                                                                      '("host" "connection" "content-length"
+                                                                                        "accept-encoding" "transfer-encoding" "expect"))))
+                                                                       hdrs))
+                                                     (cfg-str (string-append
+                                                               "url = \"" (curl-escape-cfg-val (string-append origin up-path)) "\"\n"
+                                                               "header = \"Expect:\"\n"
+                                                               (apply string-append
+                                                                      (map (lambda (kv)
+                                                                             (string-append "header = \""
+                                                                                            (curl-escape-cfg-val (car kv)) ": "
+                                                                                            (curl-escape-cfg-val (cdr kv)) "\"\n"))
+                                                                           fwd-hdrs)))))
+                                                (write-file-atomic! cfg-p cfg-str #o600)
+                                                (when (> (string-length rewritten) 0)
+                                                  (write-file-atomic! req-p rewritten #o600))
+                                                (let* ((argv (append (list curl-bin "--http1.1" "-sS" "-N" "--no-buffer" "-i"
+                                                                           "--connect-timeout" "30" "--max-time" "900"
+                                                                           "-X" method "-K" cfg-p)
+                                                                     (if (> (string-length rewritten) 0)
+                                                                         (list "--data-binary" (string-append "@" req-p))
+                                                                         '())))
+                                                       (cp (proc-spawn argv '() #f #f)))
+                                                  (if (not cp)
+                                                      (begin
+                                                        (fd-close! cfd)
+                                                        (when (file-exists? cfg-p) (handle-exceptions _ #f (delete-file cfg-p)))
+                                                        (when (file-exists? req-p) (handle-exceptions _ #f (delete-file req-p))))
+                                                      (set! streams
+                                                            (cons (vector cfd (vector-ref cp 0) (vector-ref cp 1)
+                                                                          #f "" is-gen? (string=? method "HEAD") cfg-p req-p)
+                                                                  streams))))))))))))))))
+                (let loop ()
+                  (when (and (< (now-ms) deadline) (not (sys-terminated?)))
+                    (let* ((n-fixed (if watch-stdin? 2 1))
+                           (n-st (length streams))
+                           (nfds (+ n-fixed n-st))
+                           (fds (make-s32vector nfds 0))
+                           (evs (make-s32vector nfds POLLIN))
+                           (revs (make-s32vector nfds 0)))
+                      (s32vector-set! fds 0 lfd)
+                      (when watch-stdin? (s32vector-set! fds 1 0))
+                      (let fill ((xs streams) (i n-fixed))
+                        (when (pair? xs)
+                          (s32vector-set! fds i (vector-ref (car xs) 2))
+                          (fill (cdr xs) (+ i 1))))
+                      (let ((r (sys-poll fds evs revs nfds 100)))
+                        (when (and (not (sys-terminated?)) (>= r 0))
+                          (let ((parent-gone?
+                                 (and watch-stdin?
+                                      (let ((rv (s32vector-ref revs 1)))
+                                        (or (not (= 0 (bitwise-and rv (bitwise-ior POLLHUP POLLERR))))
+                                            (and (not (= 0 (bitwise-and rv POLLIN)))
+                                                 (not (fd-read-nb 0 64))))))))
+                            (unless parent-gone?
+                              (when (not (= 0 (bitwise-and (s32vector-ref revs 0) POLLIN)))
+                                (accept-one!))
+                              (set! streams
+                                    (filter (lambda (st) (relay-pump-stream! st overage-path))
+                                            streams))
+                              (loop))))))))
+                (for-each (lambda (st) (relay-close-stream! st #t)) streams)
+                (fd-close! lfd)
+                0))))))

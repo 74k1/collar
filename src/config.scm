@@ -357,8 +357,8 @@
           (cond
             ((string=? chosen "claude-code")
              (values 'claude-code
-                     "cli://claude"
-                     (or (cfg-model cfg) "claude-sonnet-4-6")
+                     (or (cfg-base-url cfg) "cli://claude")
+                     (or (cfg-model cfg) (claude-default-cached-model) "claude-sonnet-4-6")
                      "cli-login"
                      "claude-code"
                      '()))

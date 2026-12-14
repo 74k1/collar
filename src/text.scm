@@ -4,9 +4,21 @@
 
 (import (chicken base)
         (chicken bitwise)
+        (chicken condition)
         (chicken port)
         (chicken string)
         (chicken format))
+
+(define (condition->message exn)
+  (if (condition? exn)
+      (let ((msg (get-condition-property exn 'exn 'message #f))
+            (args (get-condition-property exn 'exn 'arguments '())))
+        (cond
+          ((and (string? msg) (pair? args))
+           (string-append msg ": " (str-join (map (lambda (a) (format "~A" a)) args) " ")))
+          ((string? msg) msg)
+          (else (format "~A" exn))))
+      (format "~A" exn)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Core list / vector / hash-table helpers (zero external eggs)

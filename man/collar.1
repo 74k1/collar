@@ -105,6 +105,21 @@ One of
 .Cm codex ,
 .Cm claude-code ,
 or a provider defined in the configuration file.
+The
+.Cm claude-code
+provider uses a Claude subscription through the
+.Xr claude 1
+CLI (sign in once with
+.Li claude auth login
+or
+.Li /login claude-code ) ,
+sends conversation history and images through a per-turn loopback relay that
+preserves prompt caching and stops before spending usage credits, keeps one
+Claude Code session ID per
+.Nm
+session, and exposes only
+.Nm Ns 's
+shell tool.
 .It Fl -thinking Ar level
 One of
 .Cm off , minimal , low , medium , high , xhigh , max .

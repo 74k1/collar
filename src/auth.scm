@@ -171,21 +171,33 @@
               (cons k #f))))
      vars)))
 
+(define (with-tmp-cwd thunk)
+  (let ((orig (handle-exceptions _ #f (current-directory)))
+        (tmp (or (get-environment-variable "TMPDIR") "/tmp")))
+    (if (and orig tmp (directory-exists? tmp))
+        (dynamic-wind
+          (lambda () (handle-exceptions _ #f (change-directory tmp)))
+          thunk
+          (lambda () (handle-exceptions _ #f (change-directory orig))))
+        (thunk))))
+
 (define (claude-auth-status)
   (let ((cbin (auth-find-bin "claude")))
     (if (not cbin)
         (values #f #f "claude CLI not found on PATH")
-        (let ((proc (proc-spawn (list cbin "--setting-sources" "" "auth" "status")
-                                (claude-subscription-env-unset)
-                                #t #f)))
+        (let ((proc (with-tmp-cwd
+                     (lambda ()
+                       (proc-spawn (list cbin "--setting-sources" "" "auth" "status")
+                                   (claude-subscription-env-unset)
+                                   #f #f)))))
           (if (not proc)
-              (values #f #f "failed to run claude auth status")
+              (values #f #f "Cannot verify the Claude subscription. Run `claude auth login` and check `claude auth status`.")
               (let ((pid (vector-ref proc 0))
                     (fd (vector-ref proc 1))
                     (fds (make-s32vector 1 0))
                     (evs (make-s32vector 1 POLLIN))
                     (revs (make-s32vector 1 0))
-                    (deadline (+ (now-ms) 8000)))
+                    (deadline (+ (now-ms) 10000)))
                 (s32vector-set! fds 0 fd)
                 (let loop ((chunks '()))
                   (let ((c (fd-read-nb fd 8192)))
@@ -195,19 +207,54 @@
                        (proc-wait-nb pid)
                        (let* ((raw (str-trim (apply string-append (reverse chunks))))
                               (obj (json-parse-safe raw)))
-                         (if (and obj (json-object? obj)
-                                  (eq? (json-alist-ref obj "loggedIn" #f) #t))
-                             (values #t
-                                     (or (json-alist-ref obj "email" #f)
-                                         (json-alist-ref obj "authMethod" "claude.ai"))
-                                     "ok")
-                             (values #f #f (if (> (string-length raw) 0) raw "not logged in")))))
+                         (cond
+                           ((not (and obj (json-object? obj)))
+                            (values #f #f "Cannot verify the Claude subscription. Run `claude auth login` and check `claude auth status`."))
+                           ((and (eq? (json-alist-ref obj "loggedIn" #f) #t)
+                                 (equal? (json-alist-ref obj "authMethod" #f) "claude.ai")
+                                 (equal? (json-alist-ref obj "apiProvider" #f) "firstParty"))
+                            (values #t
+                                    (or (json-alist-ref obj "email" #f) "claude.ai")
+                                    "ok"))
+                           (else
+                            (values #f #f "Claude subscription login required. Run `claude auth login`.")))))
                       ((string=? c "")
                        (if (>= (now-ms) deadline)
                            (begin (proc-kill-group! pid SIGKILL) (fd-close! fd) (proc-wait-nb pid)
-                                  (values #f #f "claude auth status timed out"))
+                                  (values #f #f "Cannot verify the Claude subscription. Run `claude auth login` and check `claude auth status`."))
                            (begin (sys-poll fds evs revs 1 50) (loop chunks))))
                       (else (loop (cons c chunks))))))))))))
+
+;; Cache valid Claude subscription auth checks for 5 minutes (never cache failures).
+(define *claude-auth-ttl-ms* 300000)
+(define *claude-auth-cache* '())
+
+(define (claude-auth-cache-key)
+  (string-append (or (get-environment-variable "CLAUDE_CONFIG_DIR") "")
+                 "\x00"
+                 (or (get-environment-variable "HOME") "")
+                 "\x00"
+                 (or (get-environment-variable "PATH") "")))
+
+(define (invalidate-claude-subscription-auth!)
+  (let ((key (claude-auth-cache-key)))
+    (set! *claude-auth-cache*
+          (filter (lambda (p) (not (string=? (car p) key))) *claude-auth-cache*))))
+
+(define (verify-claude-subscription-auth! #!optional (now-fn now-ms))
+  (let* ((key (claude-auth-cache-key))
+         (now (now-fn))
+         (hit (assoc key *claude-auth-cache*)))
+    (if (and hit (< (- now (cdr hit)) *claude-auth-ttl-ms*))
+        #t
+        (receive (ok? _who detail) (claude-auth-status)
+          (if ok?
+              (begin
+                (set! *claude-auth-cache*
+                      (cons (cons key now)
+                            (filter (lambda (p) (not (string=? (car p) key))) *claude-auth-cache*)))
+                #t)
+              (error detail))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; OpenAI Codex OAuth constants, JWT claim extraction, and token refresh
@@ -487,16 +534,45 @@
 ;;; Model catalog representation, built-in defaults, cache & async refresh
 ;;; ---------------------------------------------------------------------------
 
-;; Model entry: (vector provider id name thinking-levels context-window)
-(define (make-model-entry prov id #!optional (name #f) (levels #f) (ctx #f))
+;; Model entry: (vector provider id name thinking-levels context-window thinking-mode)
+;; thinking-mode: 'default | 'effort | 'budget | 'none
+(define (make-model-entry prov id #!optional (name #f) (levels #f) (ctx #f) (thinking-mode 'default))
   (vector prov id (or name id) (or levels (model-default-thinking-levels prov id))
-          (or ctx (model-default-ctx-window id))))
+          (or ctx (model-default-ctx-window id))
+          thinking-mode))
 
-(define (me-provider m) (vector-ref m 0))
-(define (me-id m)       (vector-ref m 1))
-(define (me-name m)     (vector-ref m 2))
-(define (me-levels m)   (vector-ref m 3))
-(define (me-ctx m)      (vector-ref m 4))
+(define (me-provider m)      (vector-ref m 0))
+(define (me-id m)            (vector-ref m 1))
+(define (me-name m)          (vector-ref m 2))
+(define (me-levels m)        (vector-ref m 3))
+(define (me-ctx m)           (vector-ref m 4))
+(define (me-thinking-mode m) (if (> (vector-length m) 5) (vector-ref m 5) 'default))
+
+(define (claude-5-model? id)
+  (let ((lo (string-downcase id)))
+    (and (str-prefix? "claude-" lo)
+         (or (str-contains? lo "-5-")
+             (str-suffix? "-5" lo)))))
+
+(define (claude-fixed-budget-model? version)
+  (let ((lo (string-downcase version)))
+    (and (str-prefix? "claude-" lo)
+         (or (str-contains? lo "3-7")
+             (str-contains? lo "-4")
+             (claude-5-model? lo)))))
+
+(define (claude-1m-disabled?)
+  (let ((v (get-environment-variable "CLAUDE_CODE_DISABLE_1M_CONTEXT")))
+    (and (string? v)
+         (member (string-downcase (str-trim v)) '("1" "true" "yes" "on"))
+         #t)))
+
+(define (claude-4-6-short-model? version)
+  (let ((lo (string-downcase version)))
+    (or (string=? lo "claude-opus-4-6")
+        (string=? lo "claude-sonnet-4-6")
+        (str-prefix? "claude-opus-4-6-" lo)
+        (str-prefix? "claude-sonnet-4-6-" lo))))
 
 (define (model-default-thinking-levels prov id)
   (let ((lo (string-downcase id)))
@@ -509,16 +585,20 @@
            (str-prefix? "gpt-5" lo)
            (str-prefix? "gpt-6" lo))
        '("off" "low" "medium" "high" "xhigh"))
-      ((or (string=? prov "claude-code")
-           (string=? prov "anthropic")
+      ((and (string=? prov "claude-code") (claude-5-model? lo))
+       '("low" "medium" "high" "xhigh" "max"))
+      ((string=? prov "claude-code")
+       '("off" "low" "medium" "high" "xhigh" "max"))
+      ((or (string=? prov "anthropic")
            (str-contains? lo "claude"))
-       '("off" "minimal" "low" "medium" "high" "max"))
+       '("off" "minimal" "low" "medium" "high" "xhigh" "max"))
       (else *thinking-levels*))))
 
 (define (model-default-ctx-window id)
   (let ((m (string-downcase id)))
     (cond
-      ((str-contains? m "[1m]")    1000000)
+      ((str-contains? m "[1m]")    (if (claude-1m-disabled?) 200000 1000000))
+      ((str-contains? m "fable-5") (if (claude-1m-disabled?) 200000 1000000))
       ((str-contains? m "deepseek-v4") 1048576)
       ((str-contains? m "gemini")  1000000)
       ((str-contains? m "gpt-5")   400000)
@@ -611,16 +691,59 @@
                                 (lambda (p) (write (cons 'collar-models-used-v1 all) p) (newline p)))
                               #o600))))))
 
-;; Persistent disk cache of discovered model lists: (collar-models-cache-v1 (prov . ((id name ctx) ...)) ...)
+;; Persistent disk cache of discovered model lists:
+;; (collar-models-cache-v1 (prov . ((id name ctx [levels] [thinking-mode]) ...)) ...)
 (define (models-cache-load)
   (let ((form (read-sexp-file (models-cache-path))))
     (if (and (pair? form) (eq? (car form) 'collar-models-cache-v1) (list? (cdr form)))
         (cdr form)
         '())))
 
+(define (decode-cached-model-row prov row)
+  (and (list? row) (>= (length row) 1) (string? (car row))
+       (let* ((id (car row))
+              (nm (if (and (>= (length row) 2) (string? (cadr row))) (cadr row) id))
+              (cx (if (and (>= (length row) 3) (number? (caddr row))) (caddr row) #f))
+              (lv (if (and (>= (length row) 4)
+                           (list? (list-ref row 3))
+                           (pair? (list-ref row 3))
+                           (null? (filter (lambda (x) (not (valid-thinking-level? x)))
+                                          (list-ref row 3))))
+                      (list-ref row 3)
+                      #f))
+              (tm (if (and (>= (length row) 5)
+                           (memq (list-ref row 4) '(default effort budget none)))
+                      (list-ref row 4)
+                      'default)))
+         (make-model-entry prov id nm lv cx tm))))
+
+(define (model-lookup-entry prov id)
+  (let* ((cache (models-cache-load))
+         (c-entry (and (string? prov) (assoc prov cache)))
+         (hit (and c-entry (list? (cdr c-entry))
+                   (find (lambda (row) (and (list? row) (pair? row) (equal? (car row) id)))
+                         (cdr c-entry)))))
+    (or (and hit (decode-cached-model-row prov hit))
+        (make-model-entry prov id))))
+
+(define (model-thinking-levels prov id)
+  (me-levels (model-lookup-entry prov id)))
+
+(define (model-ctx-window prov id)
+  (me-ctx (model-lookup-entry prov id)))
+
+(define (claude-default-cached-model)
+  (let ((c-entry (assoc "claude-code" (models-cache-load))))
+    (and c-entry (list? (cdr c-entry)) (pair? (cdr c-entry))
+         (list? (cadr c-entry)) (pair? (cadr c-entry)) (string? (caadr c-entry))
+         (caadr c-entry))))
+
 (define (models-cache-save! prov entries)
   (let* ((cur (models-cache-load))
-         (serialized (map (lambda (m) (list (me-id m) (me-name m) (me-ctx m))) entries))
+         (serialized (map (lambda (m)
+                            (list (me-id m) (me-name m) (me-ctx m)
+                                  (me-levels m) (me-thinking-mode m)))
+                          entries))
          (next (cons (cons prov serialized)
                      (filter (lambda (p) (not (equal? (car p) prov))) cur)))
          (path (models-cache-path))
@@ -657,7 +780,8 @@
          (env-provs (filter identity
                             (list (and (get-environment-variable "ANTHROPIC_API_KEY") "anthropic")
                                   (and (get-environment-variable "OPENROUTER_API_KEY") "openrouter")
-                                  (and (get-environment-variable "OPENAI_API_KEY") "openai"))))
+                                  (and (get-environment-variable "OPENAI_API_KEY") "openai")
+                                  (and (auth-find-bin "claude") "claude-code"))))
          (all-provs (delete-duplicates (append (if cur-prov (list cur-prov) '())
                                                custom-names logged env-provs)))
          (models '()))
@@ -665,29 +789,29 @@
     (when (and (string? cur-prov) (string? cur-model)
                (> (string-length cur-prov) 0) (> (string-length cur-model) 0)
                (not (string=? cur-prov "unconfigured")))
-      (set! models (cons (make-model-entry cur-prov cur-model) models)))
+      (set! models (cons (model-lookup-entry cur-prov cur-model) models)))
     ;; Include cached & configured & builtin models for every available provider
     (for-each
      (lambda (pname)
-       (let ((c-entry (assoc pname cache)))
-         (when (and c-entry (list? (cdr c-entry)))
+       (let* ((c-entry (assoc pname cache))
+              (has-cache? (and c-entry (list? (cdr c-entry)) (pair? (cdr c-entry)))))
+         (when has-cache?
            (for-each (lambda (row)
-                       (when (and (list? row) (>= (length row) 1) (string? (car row)))
-                         (let ((id (car row))
-                               (nm (if (>= (length row) 2) (cadr row) (car row)))
-                               (cx (if (>= (length row) 3) (caddr row) #f)))
-                           (set! models (cons (make-model-entry pname id nm #f cx) models)))))
-                     (cdr c-entry))))
-       (let ((custom (assoc pname (cfg-providers cfg))))
-         (when (and custom (list? (cdr custom)))
-           (let ((ms (sexp-ref (cdr custom) "models" '())))
-             (when (list? ms)
-               (for-each (lambda (mid)
-                           (when (string? mid)
-                             (set! models (cons (make-model-entry pname mid) models))))
-                         ms)))))
-       (for-each (lambda (bm) (set! models (cons bm models)))
-                 (builtin-models-for-provider pname)))
+                       (let ((me (decode-cached-model-row pname row)))
+                         (when me (set! models (cons me models)))))
+                     (cdr c-entry)))
+         (let ((custom (assoc pname (cfg-providers cfg))))
+           (when (and custom (list? (cdr custom)))
+             (let ((ms (sexp-ref (cdr custom) "models" '())))
+               (when (list? ms)
+                 (for-each (lambda (mid)
+                             (when (string? mid)
+                               (set! models (cons (make-model-entry pname mid) models))))
+                           ms)))))
+         ;; For claude-code, rely on live CLI discovery / cache (avoid stale hardcoded versions).
+         (unless (string=? pname "claude-code")
+           (for-each (lambda (bm) (set! models (cons bm models)))
+                     (builtin-models-for-provider pname)))))
      all-provs)
     (dedup-models (reverse models))))
 
@@ -756,24 +880,27 @@
   (let ((cbin (auth-find-bin "claude")))
     (if (not cbin)
         #f
-        (let ((proc (proc-spawn
-                     (list cbin "-p"
-                           "--input-format" "stream-json"
-                           "--output-format" "stream-json"
-                           "--verbose"
-                           "--tools" ""
-                           "--setting-sources" ""
-                           "--settings" "{\"disableAllHooks\":true}"
-                           "--strict-mcp-config"
-                           "--disable-slash-commands"
-                           "--no-session-persistence")
-                     (claude-subscription-env-unset)
-                     #f #t)))
+        (let ((proc (with-tmp-cwd
+                     (lambda ()
+                       (proc-spawn
+                        (list cbin "-p"
+                              "--input-format" "stream-json"
+                              "--output-format" "stream-json"
+                              "--verbose"
+                              "--tools" ""
+                              "--setting-sources" ""
+                              "--settings" "{\"disableAllHooks\":true}"
+                              "--strict-mcp-config"
+                              "--disable-slash-commands"
+                              "--no-session-persistence")
+                        (claude-subscription-env-unset)
+                        #f #t)))))
           (if (not proc)
               #f
               (let ((pid (vector-ref proc 0))
                     (rfd (vector-ref proc 1))
                     (wfd (vector-ref proc 2)))
+                (sys-ignore-sigpipe!)
                 (fd-write-all! wfd "{\"type\":\"control_request\",\"request_id\":\"initialize\",\"request\":{\"subtype\":\"initialize\"}}\n")
                 (fd-close! wfd)
                 (make-catalog-job "claude-code" 'claude-code pid rfd #f '() (+ (now-ms) 8000) #f)))))))
@@ -836,9 +963,9 @@
                                                   ("originator" . "codex_cli_rs")
                                                   ("Accept" . "application/json"))
                                                 (if aid `(("ChatGPT-Account-Id" . ,aid)) '())))))))
-    ;; Claude Code (auth.sexp)
+    ;; Claude Code (auth.sexp or claude CLI on PATH)
     (unless (or (hash-table-ref/default seen "claude-code" #f) (not (wanted? "claude-code")))
-      (when (auth-get "claude-code")
+      (when (or (auth-get "claude-code") (auth-find-bin "claude"))
         (add-job! "claude-code" (catalog-spawn-claude-code))))
     ;; Anthropic env key
     (unless (or (hash-table-ref/default seen "anthropic" #f) (not (wanted? "anthropic")))
@@ -854,6 +981,72 @@
                                         `(("Authorization" . ,(string-append "Bearer " ok))))))))
     (reverse jobs)))
 
+(define (claude-build-catalog-models rows)
+  (let ((entries '()))
+    (define (upsert! id entry skip-if-exists?)
+      (let ((exists? (any (lambda (e) (string=? (me-id e) id)) entries)))
+        (cond
+          ((and skip-if-exists? exists?) #f)
+          (exists?
+           (set! entries (map (lambda (e) (if (string=? (me-id e) id) entry e)) entries)))
+          (else
+           (set! entries (append entries (list entry)))))))
+    (for-each
+     (lambda (row)
+       (when (json-object? row)
+         (let* ((val (json-alist-ref row "value" ""))
+                (resolved (json-alist-ref row "resolvedModel" #f))
+                (target (if (and (string? resolved) (> (string-length resolved) 0)) resolved val)))
+           (when (and (string? val) (> (string-length val) 0) (string? target))
+             (let* ((version (if (str-suffix? "[1m]" target)
+                                 (substring target 0 (- (string-length target) 4))
+                                 target)))
+               (when (str-prefix? "claude-" version)
+                 (let* ((extended? (or (str-suffix? "[1m]" val) (str-suffix? "[1m]" target)))
+                        (id (if extended? (string-append version "[1m]") version))
+                        (eff-raw (json-alist-ref row "supportedEffortLevels" #f))
+                        (effort (if (vector? eff-raw)
+                                    (filter (lambda (x)
+                                              (and (string? x)
+                                                   (member x '("minimal" "low" "medium" "high" "xhigh" "max"))))
+                                            (vector->list eff-raw))
+                                    '()))
+                        (supports-off? (not (eq? (json-alist-ref row "supportsThinkingOff" #t) #f)))
+                        (fixed-budget? (and (null? effort) supports-off? (claude-fixed-budget-model? version)))
+                        (levels (let ((lvs (append
+                                            (if supports-off? '("off") '())
+                                            (cond
+                                              ((pair? effort)
+                                               (filter (lambda (lv) (member lv effort))
+                                                       '("minimal" "low" "medium" "high" "xhigh" "max")))
+                                              (fixed-budget? '("minimal" "low" "medium" "high"))
+                                              (else '())))))
+                                  (if (null? lvs) '("low") lvs)))
+                        (mode (cond
+                                ((pair? effort) 'effort)
+                                (fixed-budget? 'budget)
+                                (else 'none)))
+                        (short? (or (claude-1m-disabled?)
+                                    (and (not extended?) (claude-4-6-short-model? version))))
+                        (row-ctx (json-alist-ref row "contextWindow" #f))
+                        (known-ctx (cond
+                                     ((and (number? row-ctx) (> row-ctx 0))
+                                      (inexact->exact (truncate row-ctx)))
+                                     ((str-contains? (string-downcase version) "fable-5") 1000000)
+                                     (else 200000)))
+                        (ctx (cond
+                               (short? (min 200000 known-ctx))
+                               (extended? 1000000)
+                               (else known-ctx)))
+                        (disp (json-alist-ref row "displayName" #f))
+                        (nm (if (string=? val "default")
+                                id
+                                (if (and (string? disp) (> (string-length disp) 0)) disp id)))
+                        (entry (make-model-entry "claude-code" id nm levels ctx mode)))
+                   (upsert! id entry (string=? val "default")))))))))
+     rows)
+    entries))
+
 (define (catalog-parse-output prov kind raw)
   (case kind
     ((claude-code)
@@ -862,18 +1055,13 @@
            '()
            (let* ((obj (json-parse-safe (str-trim (car lines))))
                   (resp (and obj (json-object? obj) (json-alist-ref obj "response" #f)))
-                  (inner (and (json-object? resp) (json-alist-ref resp "response" #f)))
+                  (req-id (and (json-object? resp) (json-alist-ref resp "request_id" #f)))
+                  (sub (and (json-object? resp) (json-alist-ref resp "subtype" #f)))
+                  (inner (and (equal? req-id "initialize") (equal? sub "success")
+                              (json-alist-ref resp "response" #f)))
                   (ms (and (json-object? inner) (json-alist-ref inner "models" #f))))
              (if (vector? ms)
-                 (filter-map
-                  (lambda (row)
-                    (and (json-object? row)
-                         (let* ((val (json-alist-ref row "value" ""))
-                                (res (or (json-alist-ref row "resolvedModel" #f) val))
-                                (nm (or (json-alist-ref row "displayName" #f) res)))
-                           (and (string? res) (str-prefix? "claude-" res)
-                                (make-model-entry "claude-code" res nm)))))
-                  (vector->list ms))
+                 (claude-build-catalog-models (vector->list ms))
                  (loop (cdr lines)))))))
     (else
      (let ((obj (json-parse-safe raw)))
