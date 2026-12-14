@@ -2696,7 +2696,7 @@
                      (ctx-col (cond ((> pct 90.0) 'error) ((> pct 70.0) 'warning) (else 'dim)))
                      (cost (ss-total-cost ss)))
                 (append
-                 (list (theme-fg ctx-col (string-append "ctx " (fmt-tokens ctx-tok))))
+                 (if (> ctx-tok 0) (list (theme-fg ctx-col (string-append "ctx " (fmt-tokens ctx-tok)))) '())
                  (if (> cost 0.0) (list (dim (string-append "$" (fmt-fixed cost 2)))) '())))))
          (nm (and ss (> (string-length (ss-name ss)) 0) (truncate-to-width (ss-name ss) 32 "…")))
          (nj (cdr (ts-jobs ts)))
