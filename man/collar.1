@@ -35,6 +35,12 @@
 .Op Fl s Ar signal
 .Ar n ...
 .Nm
+.Cm secret
+.Op Fl f
+.Op Fl t Ar seconds
+.Ar NAME
+.Op Ar why
+.Nm
 .Cm goal
 .Op Fl n Ar attempts
 .Op Fl t Ar seconds
@@ -184,6 +190,26 @@ Facts live in
 .It Cm rlm Ar subcommand
 Recursive calls over data that stays on disk:
 .Cm slice , search , infer , map , trace .
+.It Cm secret Oo Fl f Oc Oo Fl t Ar seconds Oc Ar NAME Op Ar why
+Ask you for a value the model will not see.
+The command is meant for the model: it leaves a request, and the fullscreen
+interface asks you with a masked prompt that shows
+.Ar NAME
+and
+.Ar why .
+What you type is stored in the session and is in the environment of every
+later command as
+.Ar NAME .
+Before the model, the screen or a log gets what a command printed, the value
+is replaced by
+.Li [secret NAME] .
+A secret that is stored is not asked for again without
+.Fl f .
+The command waits
+.Ar seconds
+for you (300 by default).
+See
+.Sx CAVEATS .
 .It Cm goal Oo Fl n Ar attempts Oc Oo Fl t Ar seconds Oc Ar check Oo Ar options Oc Fl p Ar prompt
 Run
 .Nm
@@ -298,6 +324,9 @@ Name this session, or print its id and name.
 Start a new session.
 .It /jobs
 The session's background jobs, and the end of the picked one's log.
+.It /settings
+What the configuration file holds, one row each: Enter or Left and Right
+change a row, and the change is written to the file.
 .It /transcript
 Print the path of the transcript and the meter.
 .It /spinner , /label
@@ -415,9 +444,12 @@ was started in, and in addition
 .Ev COLLAR_PROVIDER ,
 .Ev COLLAR_MODEL ,
 .Ev COLLAR_BASE_URL ,
-.Ev COLLAR_JOBS
+.Ev COLLAR_JOBS ,
+.Ev COLLAR_UI
+(1 in the fullscreen interface)
 and
-.Ev COLLAR_BIN .
+.Ev COLLAR_BIN ,
+and the session's secrets under their names.
 The directory of the running
 .Nm
 is put first in
@@ -443,6 +475,8 @@ The model may edit it, and so may you.
 The session's name, directory, model and totals.
 .It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /meter.json
 Tokens and cost of recursive calls.
+.It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /secrets/ Ns Ar NAME
+A secret of the session, mode 0600.
 .It Pa ~/.local/state/collar/jobs/ Ns Ar n Ns Pa /
 One background job:
 .Pa cmd ,
@@ -478,6 +512,8 @@ exits 1 if a job was not running.
 .Cm goal
 exits 0 when the check passes and 1 when it still fails after the last
 attempt.
+.Cm secret
+exits 0 when the value is stored and 1 when you refused or did not answer.
 A command that was misused exits 2.
 .Sh EXAMPLES
 Ask once:
@@ -553,3 +589,10 @@ is not a sandbox.
 A background job is not confined either, and nothing stops it when
 .Nm
 exits.
+.Pp
+.Cm secret
+keeps a value out of the conversation, not out of reach.
+A command can read the variable and send it anywhere, or print it in another
+form, which the filter does not recognise.
+The file that holds it is readable by every command of the session.
+Do not store what the model's commands must not be able to use.

@@ -126,8 +126,9 @@
 
 ;; Format completed shell output for the model, tail-truncating cleanly if >50KB
 ;; and persisting full output to $COLLAR_SESSION/logs/ when truncated.
+;; What the model gets never holds a secret of the session: see secret.scm.
 (define (shell-job-format-result sj session-dir cmd-seq)
-  (let* ((raw (shell-job-output-string sj))
+  (let* ((raw (secrets-redact (shell-job-output-string sj) (secrets-read session-dir)))
          (len (string-length raw))
          (code (or (sj-exit-code sj) 0))
          (body
@@ -668,9 +669,13 @@
 
 ;; What every command of a session sees. The directory of this binary leads PATH, so
 ;; `collar kb`, `collar bg` and the rest are this collar and not another one.
+;; It also holds the session's secrets, each under its own name.
 (define (session-child-env ss)
   (let ((self (self-exe-path)))
-    `(("COLLAR_SESSION"    . ,(ss-dir ss))
+    (append
+     (secrets-read (ss-dir ss))
+     `(("COLLAR_SESSION"    . ,(ss-dir ss))
+       ("COLLAR_UI"         . ,(if (ss-interactive? ss) "1" "0"))
       ("COLLAR_TRANSCRIPT" . ,(ss-transcript-path ss))
       ("COLLAR_METER"      . ,(ss-meter-path ss))
       ("COLLAR_SHELL"      . ,(ss-shell-name ss))
@@ -680,7 +685,7 @@
       ("COLLAR_JOBS"       . ,(jobs-dir))
       ("COLLAR_BIN"        . ,self)
       ("PATH"              . ,(string-append (or (pathname-directory self) ".") ":"
-                                             (or (get-environment-variable "PATH") ""))))))
+                                             (or (get-environment-variable "PATH") "")))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Headless (-p / --print) Freehand agent loop

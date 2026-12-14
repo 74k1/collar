@@ -98,7 +98,7 @@ the start of the line leaves the mode.
 **Commands.** Type `/` and the commands are listed above the prompt with what each does;
 `Tab` completes, and `Enter` runs the one the list points at, so `/lo` and `Enter` is
 `/login`: `/models`, `/thinking`, `/login`, `/logout`, `/resume [id]`, `/name [text]`,
-`/clear`, `/jobs`, `/transcript`, `/spinner`, `/label`, `/kb`, `/help`, `/quit`.
+`/clear`, `/jobs`, `/settings`, `/transcript`, `/spinner`, `/label`, `/kb`, `/help`, `/quit`.
 
 **Changes.** In a jj or git working copy collar snapshots before and after each command the
 model runs. A command that changed files shows them and their diff, drawn by
@@ -109,6 +109,11 @@ is sent to the model.
 image file attaches the file. Either leaves `[Image #1]` in the prompt and a row above it
 with the name, size and dimensions. It enters the transcript as a native image block, so
 the model can remove it again.
+
+**Secrets.** `collar secret NAME [why]`, run by the model, makes collar ask you with a
+masked prompt. What you type is in the environment of later commands as `$NAME` and is
+replaced by `[secret NAME]` in whatever they print before the model sees it. It keeps a
+value out of the conversation, not out of reach: see the man page's caveats.
 
 **Pastes.** Ten lines or a thousand characters pasted at once stand in the prompt as one
 note, `[pasted #1 · 212 lines]`. The model gets the text.
@@ -148,4 +153,4 @@ make install PREFIX=~/.local          # binary and man page
 
 ## Not here yet
 
-A secret prompt, a settings panel.
+Favourite models with an order of your own, a bell when a run ends, a cost budget.

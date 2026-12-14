@@ -32,6 +32,7 @@ SRCS := \
 	src/jobs.scm \
 	src/changes.scm \
 	src/images.scm \
+	src/secret.scm \
 	src/agent.scm \
 	src/goal.scm \
 	src/tui.scm \

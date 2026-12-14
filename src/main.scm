@@ -15,6 +15,7 @@
 (include "jobs.scm")
 (include "changes.scm")
 (include "images.scm")
+(include "secret.scm")
 (include "agent.scm")
 (include "goal.scm")
 (include "tui.scm")
@@ -31,6 +32,7 @@
     "       collar jobs [-a] [--json]         number, state, time, command\n"
     "       collar wait [-t seconds] [n...]   return when they have ended, with their status\n"
     "       collar kill [-s signal] <n...>    signal a job and everything it started\n"
+    "       collar secret NAME [why]          ask you for a value the model will not see\n"
     "       collar goal [-n attempts] <check> [options] -p <prompt>\n"
     "                                         run collar until the check passes\n"
     "       collar kb | rlm                   programs the model reaches through its one shell\n\n"
@@ -71,6 +73,8 @@
      (wait-main (cdr args)))
     ((and (pair? args) (string=? (car args) "kill"))
      (kill-main (cdr args)))
+    ((and (pair? args) (string=? (car args) "secret"))
+     (secret-main (cdr args)))
     ((and (pair? args) (string=? (car args) "kb"))
      (kb-main (cdr args)))
     ((and (pair? args) (string=? (car args) "goal"))

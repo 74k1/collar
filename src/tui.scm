@@ -1085,7 +1085,7 @@
                   ;; The prompt as a shell, command completion, the run in progress, jobs, change tracking
                   shell-mode comp run jobs vcs snap
                   ;; The jobs panel, and long pastes standing folded in the prompt
-                  jobs-panel pastes images)
+                  jobs-panel pastes images secret settings)
   tui-state?
   (cfg                ts-cfg)
   (cols               ts-cols               ts-cols-set!)
@@ -1155,7 +1155,9 @@
   (snap               ts-snap               ts-snap-set!)         ;; #(base job kind item ids) while changes are tracked
   (jobs-panel         ts-jobs-panel         ts-jobs-panel-set!)   ;; #f | #(index tall?)
   (pastes             ts-pastes             ts-pastes-set!)       ;; ((note . text) ...), newest first
-  (images             ts-images             ts-images-set!))      ;; (count . (#(marker path label media) ...)) not yet sent
+  (images             ts-images             ts-images-set!)       ;; (count . (#(marker path label media) ...)) not yet sent
+  (secret             ts-secret             ts-secret-set!)       ;; #f | #(name why request-path typed) while you are asked
+  (settings           ts-settings           ts-settings-set!))    ;; #f | the row the settings panel is on
 
 (define (tui-state-new cfg cols rows branch)
   (make-tui-state cfg cols rows branch
@@ -1173,7 +1175,7 @@
                   "" #f "" #f
                   #f 0 0 #t #f
                   #f #f #f (cons 0 0) 'unknown #f
-                  #f '() (cons 0 '())))
+                  #f '() (cons 0 '()) #f #f))
 
 (define (tui-flash! ts msg #!optional (dur-ms 1600))
   (ts-flash-msg-set! ts msg)
@@ -1367,7 +1369,7 @@
         ss)))
 
 (define (tui-any-panel-open? ts)
-  (or (ts-picker ts) (ts-model-panel ts) (ts-thinking-panel ts) (ts-jobs-panel ts)))
+  (or (ts-picker ts) (ts-model-panel ts) (ts-thinking-panel ts) (ts-jobs-panel ts) (ts-settings ts)))
 
 (define (tui-close-panels! ts)
   (when (ts-model-panel ts)
@@ -1375,6 +1377,7 @@
     (ts-model-panel-set! ts #f))
   (ts-thinking-panel-set! ts #f)
   (ts-jobs-panel-set! ts #f)
+  (ts-settings-set! ts #f)
   (ts-picker-set! ts #f))
 
 (define (tui-has-queued? ts)
@@ -1505,6 +1508,7 @@
     ("/name"       "[text]"     "name this session")
     ("/clear"      ""           "start a new session")
     ("/jobs"       ""           "what runs in the background")
+    ("/settings"   ""           "what config.sexp holds")
     ("/transcript" ""           "where the model's memory is, and the meter")
     ("/spinner"    "[name]"     "the working spinner")
     ("/label"      "[text]"     "and its label")
@@ -1677,6 +1681,170 @@
     (if (null? ps)
         t
         (loop (cdr ps) (str-replace-all t (caar ps) (cdar ps))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Settings: what config.sexp holds, one row each
+;;; ---------------------------------------------------------------------------
+
+(define *timeout-steps* '(30 60 120 300 600 1800 3600))
+
+;; Each row: #(label value-thunk act!). act! gets ts and a direction (-1, 0 for Enter, 1).
+(define (settings-rows)
+  (let ((toggle (lambda (label key get set!)
+                  (vector label
+                          (lambda (cfg) (if (get cfg) "on" "off"))
+                          (lambda (ts dir)
+                            (let ((cfg (ts-cfg ts)))
+                              (set! cfg (not (get cfg)))
+                              (handle-exceptions _ #f (save-user-setting! key (get cfg)))))))))
+    (list
+     (vector "model"
+             (lambda (cfg) (let ((mp (cfg-display-model-provider cfg))) (string-append (car mp) " · " (cdr mp))))
+             (lambda (ts dir) (tui-open-models-panel! ts "")))
+     (vector "thinking"
+             (lambda (cfg) (or (cfg-thinking cfg) "off"))
+             (lambda (ts dir) (tui-open-thinking-panel! ts)))
+     (vector "spinner"
+             (lambda (cfg) (or (cfg-spinner cfg) "random"))
+             (lambda (ts dir) (tui-open-spinner-picker! ts)))
+     (vector "label"
+             (lambda (cfg) (or (cfg-spinner-label cfg) "random"))
+             (lambda (ts dir) (tui-open-label-picker! ts)))
+     (toggle "labels of the bolder kind" "nsfw" cfg-nsfw cfg-nsfw-set!)
+     (toggle "copy what the mouse selects" "copyOnSelect" cfg-copy-on-select cfg-copy-on-select-set!)
+     (toggle "the terminal's own cursor" "showHardwareCursor" cfg-show-hardware-cursor cfg-show-hardware-cursor-set!)
+     (vector "a command may run for"
+             (lambda (cfg) (fmt-duration (cfg-default-timeout-s cfg)))
+             (lambda (ts dir)
+               (let* ((cfg (ts-cfg ts))
+                      (cur (cfg-default-timeout-s cfg))
+                      (n (length *timeout-steps*))
+                      (at (let loop ((xs *timeout-steps*) (i 0))
+                            (cond ((null? xs) 2) ((>= (car xs) cur) i) (else (loop (cdr xs) (+ i 1))))))
+                      (next (list-ref *timeout-steps* (modulo (+ at (if (< dir 0) -1 1)) n))))
+                 (cfg-default-timeout-s-set! cfg next)
+                 (handle-exceptions _ #f (save-user-setting! "defaultTimeoutS" next))))))))
+
+(define (tui-open-settings! ts)
+  (tui-close-panels! ts)
+  (ts-settings-set! ts 0)
+  (ts-dirty?-set! ts #t))
+
+(define (settings-render ts width)
+  (let* ((rows (settings-rows))
+         (idx (max 0 (min (ts-settings ts) (- (length rows) 1))))
+         (dim (lambda (s) (theme-fg 'dim s)))
+         (label-w (apply max (map (lambda (r) (string-length (vector-ref r 0))) rows))))
+    (map (lambda (l) (truncate-to-width l width "…"))
+         (append
+          (list "" (string-append "   " (dim "Settings")) "")
+          (let loop ((rs rows) (i 0) (acc '()))
+            (if (null? rs)
+                (reverse acc)
+                (let* ((r (car rs)) (sel? (= i idx)) (label (vector-ref r 0)))
+                  (loop (cdr rs) (+ i 1)
+                        (cons (string-append " " (if sel? (theme-fg 'accent "›") " ") " "
+                                             (theme-fg (if sel? 'accent 'text) label)
+                                             (make-string (+ 3 (- label-w (string-length label))) #\space)
+                                             (theme-fg 'muted ((vector-ref r 1) (ts-cfg ts))))
+                              acc)))))
+          (list "" (string-append "   " (dim "↑↓ move · enter or ←→ change · esc back · kept in config.sexp")))))))
+
+(define (tui-handle-settings-key! ts key)
+  (let* ((rows (settings-rows))
+         (n (length rows))
+         (idx (max 0 (min (ts-settings ts) (- n 1))))
+         (act! (vector-ref (list-ref rows idx) 2)))
+    (cond
+      ((or (eq? key 'esc) (eq? key 'ctrl-c)) (ts-settings-set! ts #f))
+      ((eq? key 'up) (ts-settings-set! ts (modulo (- idx 1) n)))
+      ((eq? key 'down) (ts-settings-set! ts (modulo (+ idx 1) n)))
+      ((eq? key 'left) (act! ts -1))
+      ((or (eq? key 'right) (eq? key 'enter) (equal? key " ")) (act! ts (if (eq? key 'enter) 0 1))))
+    (ts-dirty?-set! ts #t)))
+
+;;; ---------------------------------------------------------------------------
+;;; A secret a command asked for (secret.scm is the command's side)
+;;; ---------------------------------------------------------------------------
+
+;; What a command printed, as the screen shows it: safe to draw, and without the
+;; session's secrets.
+(define (tui-shown-output ts sj)
+  (let ((ss (ts-session ts)) (raw (shell-job-output-string sj)))
+    (display-safe-text (if ss (secrets-redact raw (secrets-read (ss-dir ss))) raw))))
+
+(define *asks-scanned-ms* 0)
+
+(define (tui-secret-answer! req-path answer)
+  (handle-exceptions _ #f (delete-file req-path))
+  (handle-exceptions _ #f
+    (write-file-atomic! (string-append (substring req-path 0 (- (string-length req-path) 4)) ".done")
+                        (string-append answer "\n") #o600)))
+
+;; A running command of this session may be waiting for a secret: look four times a
+;; second. When the command is gone, so is the question.
+(define (tui-asks-tick! ts now)
+  (let ((ss (ts-session ts)) (sc (ts-secret ts)))
+    (cond
+      ((and sc (not (ts-tool-job ts)))
+       (tui-secret-answer! (vector-ref sc 2) "refused")
+       (ts-secret-set! ts #f)
+       (ts-dirty?-set! ts #t))
+      ((and ss (not sc) (ts-tool-job ts) (>= (- now *asks-scanned-ms*) 250))
+       (set! *asks-scanned-ms* now)
+       (let* ((dir (asks-dir (ss-dir ss)))
+              (reqs (if (directory-exists? dir)
+                        (filter (lambda (f) (str-suffix? ".req" f)) (handle-exceptions _ '() (directory dir)))
+                        '())))
+         (when (pair? reqs)
+           (let* ((path (make-pathname dir (car reqs)))
+                  (lines (str-split-lines (or (handle-exceptions _ #f (read-file-string path)) "")))
+                  (name (if (pair? lines) (str-trim (car lines)) ""))
+                  (why (if (and (pair? lines) (pair? (cdr lines)))
+                           (one-line-summary (display-safe-text (cadr lines)) 160)
+                           "")))
+             (if (secret-allowed-name? name)
+                 (begin (ts-secret-set! ts (vector name why path ""))
+                        (ts-dirty?-set! ts #t))
+                 (tui-secret-answer! path "refused")))))))))
+
+(define (secret-render ts width)
+  (let* ((sc (ts-secret ts))
+         (dim (lambda (s) (theme-fg 'dim s)))
+         (typed (vector-ref sc 3))
+         (dots (let loop ((i 0) (n 0))
+                 (if (>= i (string-length typed))
+                     (str-repeat "•" n)
+                     (receive (_ next) (utf8-decode-at typed i) (loop next (+ n 1)))))))
+    (map (lambda (l) (truncate-to-width l width "…"))
+         (append
+          (list ""
+                (string-append "   " (dim "Secret · ") (theme-fg 'strong (vector-ref sc 0))))
+          (if (string=? (vector-ref sc 1) "") '() (list (string-append "   " (theme-fg 'muted (vector-ref sc 1)))))
+          (list (string-append "   " (dim "A command asked for it. The model gets the name, never what you type."))
+                ""
+                (string-append " " (theme-fg 'change "┃") " " dots "\x1b[7m \x1b[27m")
+                ""
+                (string-append "   " (dim "enter store · esc refuse")))))))
+
+(define (tui-handle-secret-key! ts key)
+  (let* ((sc (ts-secret ts))
+         (typed (vector-ref sc 3)))
+    (cond
+      ((or (eq? key 'esc) (eq? key 'ctrl-c))
+       (tui-secret-answer! (vector-ref sc 2) "refused")
+       (ts-secret-set! ts #f))
+      ((eq? key 'enter)
+       (when (> (string-length typed) 0)
+         (tui-secret-answer! (vector-ref sc 2)
+                             (if (secret-store! (ss-dir (ts-session ts)) (vector-ref sc 0) typed) "ok" "refused"))
+         (ts-secret-set! ts #f)))
+      ((eq? key 'backspace)
+       (when (> (string-length typed) 0)
+         (vector-set! sc 3 (substring typed 0 (utf8-prev-index typed (string-length typed))))))
+      ((eq? key 'ctrl-u) (vector-set! sc 3 ""))
+      ((string? key) (vector-set! sc 3 (string-append typed key))))
+    (ts-dirty?-set! ts #t)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Images in the prompt
@@ -2031,7 +2199,7 @@
           (it (cdr (ts-tool-job ts))))
       (shell-job-abort! sj)
       (vector-set! it 5 'error)
-      (vector-set! it 6 (display-safe-text (shell-job-output-string sj)))
+      (vector-set! it 6 (tui-shown-output ts sj))
       (vector-set! it 7 #t)
       (vector-set! it 9 (- (now-ms) (sj-start-ms sj)))
       (vector-set! it 10 'cancelled))
@@ -2326,6 +2494,8 @@
                 #f)))
       ((string=? cmd "/jobs")
        (tui-open-jobs-panel! ts))
+      ((string=? cmd "/settings")
+       (tui-open-settings! ts))
       ((string=? cmd "/models")
        (tui-open-models-panel! ts arg))
       ((string=? cmd "/thinking")
@@ -2555,12 +2725,16 @@
 
 (define (tui-render-dock ts cols rows now)
   (cond
+    ((ts-secret ts)
+     (values (secret-render ts cols) #f #f))
     ((ts-model-panel ts)
      (values (mp-render (ts-model-panel ts) cols (max 8 (- rows 2)) now) #f #f))
     ((ts-thinking-panel ts)
      (values (tp-render (ts-thinking-panel ts) cols now) #f #f))
     ((ts-jobs-panel ts)
      (values (jp-render ts cols (max 8 (- rows 2))) #f #f))
+    ((ts-settings ts)
+     (values (settings-render ts cols) #f #f))
     ((ts-picker ts)
      (values (picker-render (ts-picker ts) cols (max 5 (- rows 2)) now) #f #f))
     (else
@@ -2963,12 +3137,16 @@
 
 (define (tui-handle-key! ts key)
   (cond
+    ((ts-secret ts)
+     (tui-handle-secret-key! ts key))
     ((ts-model-panel ts)
      (tui-handle-model-panel-key! ts key))
     ((ts-thinking-panel ts)
      (tui-handle-thinking-panel-key! ts key))
     ((ts-jobs-panel ts)
      (tui-handle-jobs-panel-key! ts key))
+    ((ts-settings ts)
+     (tui-handle-settings-key! ts key))
     ((ts-picker ts)
      (tui-handle-picker-key! ts key))
     (else
@@ -3138,7 +3316,9 @@
                     (ts-in-buf-set! ts (substring buf (+ end-idx 6)))
                     (let ((norm (str-replace-all (str-replace-all pasted "\r\n" "\n") "\r" "\n")))
                       (cond
-                        ((ts-jobs-panel ts) #f)
+                        ((ts-secret ts)
+                         (tui-handle-secret-key! ts (str-replace-all norm "\n" "")))
+                        ((or (ts-jobs-panel ts) (ts-settings ts)) #f)
                         ((ts-model-panel ts)
                          (tui-handle-model-panel-key! ts (str-replace-all norm "\n" " ")))
                         ((ts-picker ts)
@@ -3416,7 +3596,7 @@
       (let* ((sj (car (ts-tool-job ts)))
              (it (cdr (ts-tool-job ts)))
              (done? (shell-job-pump! sj)))
-        (vector-set! it 6 (display-safe-text (shell-job-output-string sj)))
+        (vector-set! it 6 (tui-shown-output ts sj))
         (ts-dirty?-set! ts #t)
         (when done?
           (let* ((ss (ts-session ts))
@@ -3437,7 +3617,7 @@
       (let* ((sj (car (ts-tool-job ts)))
              (it (cdr (ts-tool-job ts)))
              (done? (shell-job-pump! sj)))
-        (vector-set! it 6 (display-safe-text (shell-job-output-string sj)))
+        (vector-set! it 6 (tui-shown-output ts sj))
         (ts-dirty?-set! ts #t)
         (when done?
           (let* ((code (or (sj-exit-code sj) 0))
@@ -3461,6 +3641,7 @@
                                         #f))))
             (when (tui-has-queued? ts) (tui-dequeue-to-editor! ts))))))
     (tui-changes-tick! ts)
+    (tui-asks-tick! ts now)
     (when (ts-jobs-panel ts) (ts-dirty?-set! ts #t))
     ;; The model stopped: close the run with its line
     (when (and (ts-run ts) (eq? (ts-phase ts) 'idle))
