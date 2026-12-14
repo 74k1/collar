@@ -663,8 +663,12 @@
 ;;; Catalogs are cached on disk and refetched at most once per five minutes.
 ;;; The cache file's mtime is the clock, so the limit holds across processes;
 ;;; the last attempt is remembered too, so a failing provider is not hammered.
+;;; A provider that has no list yet (you have just signed in) does not wait for that
+;;; clock: it is asked when the picker opens, though no more often than every half minute.
 (define *catalog-ttl-s* 300)
+(define *catalog-retry-s* 30)
 (define *catalog-last-attempt* 0)
+(define *catalog-asked* '())             ; (provider . epoch) of this process's requests
 (define (catalog-mark!) (set! *catalog-last-attempt* (now-epoch)))
 (define (catalog-stale?)
   (let ((mt (file-mtime-ms (models-cache-path))))
@@ -743,12 +747,24 @@
                 (fd-close! wfd)
                 (make-catalog-job "claude-code" 'claude-code pid rfd #f '() (+ (now-ms) 8000) #f)))))))
 
-;; Start background catalog refresh jobs for all configured / logged-in providers.
-(define (catalog-start-refreshes! cfg)
+;; Start background catalog refresh jobs for the configured and signed-in providers:
+;; all of them, or only those that have no cached list yet.
+(define (catalog-start-refreshes! cfg #!optional (only-missing? #f))
   (cfg-ensure-secrets! cfg)
   (let ((jobs '())
-        (seen (make-hash-table equal?)))
-    (define (add-job! j) (when j (set! jobs (cons j jobs))))
+        (seen (make-hash-table equal?))
+        (cache (if only-missing? (models-cache-load) '()))
+        (now (now-epoch)))
+    (define (wanted? prov)
+      (or (not only-missing?)
+          (and (not (assoc prov cache))
+               (let ((a (assoc prov *catalog-asked*)))
+                 (or (not a) (>= (- now (cdr a)) *catalog-retry-s*))))))
+    (define (add-job! prov j)
+      (when j
+        (set! *catalog-asked*
+              (cons (cons prov now) (filter (lambda (p) (not (equal? (car p) prov))) *catalog-asked*)))
+        (set! jobs (cons j jobs))))
     ;; Custom providers from config.sexp
     (for-each
      (lambda (entry)
@@ -759,50 +775,51 @@
                 (burl (sexp-ref pcfg "baseUrl" #f))
                 (key (cfg-resolve-custom-key pcfg)))
            (hash-table-set! seen pname #t)
-           (when (and (string? burl) (> (string-length burl) 0) (string? key) (> (string-length key) 0))
+           (when (and (wanted? pname)
+                      (string? burl) (> (string-length burl) 0) (string? key) (> (string-length key) 0))
              (let ((base (if (str-suffix? "/" burl) (substring burl 0 (- (string-length burl) 1)) burl)))
                (if (string=? api "anthropic")
-                   (add-job! (catalog-spawn-curl pname 'anthropic (string-append base "/v1/models")
-                                                 `(("x-api-key" . ,key) ("anthropic-version" . "2023-06-01"))))
-                   (add-job! (catalog-spawn-curl pname 'openai (string-append base "/models")
-                                                 `(("Authorization" . ,(string-append "Bearer " key))
-                                                   ("Accept" . "application/json"))))))))))
+                   (add-job! pname (catalog-spawn-curl pname 'anthropic (string-append base "/v1/models")
+                                                       `(("x-api-key" . ,key) ("anthropic-version" . "2023-06-01"))))
+                   (add-job! pname (catalog-spawn-curl pname 'openai (string-append base "/models")
+                                                       `(("Authorization" . ,(string-append "Bearer " key))
+                                                         ("Accept" . "application/json"))))))))))
      (cfg-providers cfg))
     ;; OpenRouter (auth.sexp or OPENROUTER_API_KEY)
-    (unless (hash-table-ref/default seen "openrouter" #f)
+    (unless (or (hash-table-ref/default seen "openrouter" #f) (not (wanted? "openrouter")))
       (let* ((cred (auth-get "openrouter"))
              (key (or (and cred (sexp-ref cred 'key #f))
                       (get-environment-variable "OPENROUTER_API_KEY"))))
         (when (and (string? key) (> (string-length key) 0))
-          (add-job! (catalog-spawn-curl "openrouter" 'openrouter
+          (add-job! "openrouter" (catalog-spawn-curl "openrouter" 'openrouter
                                         "https://openrouter.ai/api/v1/models/user"
                                         `(("Authorization" . ,(string-append "Bearer " key))
                                           ("Accept" . "application/json")))))))
     ;; Codex (auth.sexp)
-    (unless (hash-table-ref/default seen "codex" #f)
+    (unless (or (hash-table-ref/default seen "codex" #f) (not (wanted? "codex")))
       (receive (acc aid) (auth-resolve-codex!)
         (when (and (string? acc) (> (string-length acc) 0))
-          (add-job! (catalog-spawn-curl "codex" 'codex
+          (add-job! "codex" (catalog-spawn-curl "codex" 'codex
                                         "https://chatgpt.com/backend-api/codex/models?client_version=0.100.0"
                                         (append `(("Authorization" . ,(string-append "Bearer " acc))
                                                   ("originator" . "codex_cli_rs")
                                                   ("Accept" . "application/json"))
                                                 (if aid `(("ChatGPT-Account-Id" . ,aid)) '())))))))
     ;; Claude Code (auth.sexp)
-    (unless (hash-table-ref/default seen "claude-code" #f)
+    (unless (or (hash-table-ref/default seen "claude-code" #f) (not (wanted? "claude-code")))
       (when (auth-get "claude-code")
-        (add-job! (catalog-spawn-claude-code))))
+        (add-job! "claude-code" (catalog-spawn-claude-code))))
     ;; Anthropic env key
-    (unless (hash-table-ref/default seen "anthropic" #f)
+    (unless (or (hash-table-ref/default seen "anthropic" #f) (not (wanted? "anthropic")))
       (let ((ak (get-environment-variable "ANTHROPIC_API_KEY")))
         (when (and ak (> (string-length ak) 0))
-          (add-job! (catalog-spawn-curl "anthropic" 'anthropic "https://api.anthropic.com/v1/models"
+          (add-job! "anthropic" (catalog-spawn-curl "anthropic" 'anthropic "https://api.anthropic.com/v1/models"
                                         `(("x-api-key" . ,ak) ("anthropic-version" . "2023-06-01")))))))
     ;; OpenAI env key
-    (unless (hash-table-ref/default seen "openai" #f)
+    (unless (or (hash-table-ref/default seen "openai" #f) (not (wanted? "openai")))
       (let ((ok (get-environment-variable "OPENAI_API_KEY")))
         (when (and ok (> (string-length ok) 0))
-          (add-job! (catalog-spawn-curl "openai" 'openai "https://api.openai.com/v1/models"
+          (add-job! "openai" (catalog-spawn-curl "openai" 'openai "https://api.openai.com/v1/models"
                                         `(("Authorization" . ,(string-append "Bearer " ok))))))))
     (reverse jobs)))
 

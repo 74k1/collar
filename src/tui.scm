@@ -1340,7 +1340,12 @@
          (saved-th (vector-ref saved 2))
          (raw-models (collect-available-models cfg cur-prov cur-model))
          (sorted (mp-sort-models raw-models cur-prov cur-model saved-prov saved-model))
-         (jobs (if (catalog-stale?) (begin (catalog-mark!) (handle-exceptions _ '() (catalog-start-refreshes! cfg))) '()))
+         ;; Older than five minutes: ask every provider. Otherwise ask only those that
+         ;; have no list yet, which is the provider you have just signed in to.
+         (jobs (handle-exceptions _ '()
+                 (if (catalog-stale?)
+                     (begin (catalog-mark!) (catalog-start-refreshes! cfg))
+                     (catalog-start-refreshes! cfg #t))))
          (mp (make-model-panel sorted sorted 0 (or initial-query "")
                                cur-prov cur-model saved-prov saved-model saved-th
                                (or (cfg-thinking cfg) "off") #f
