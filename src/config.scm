@@ -25,7 +25,7 @@
                     spinner spinner-label nsfw copy-on-select
                     show-hardware-cursor default-timeout-s
                     providers secret-env session-dir print-prompt
-                    api-key-cache secrets-loaded? json? resume)
+                    secrets-loaded? json? resume)
   collar-config?
   (name                 cfg-name                 cfg-name-set!)
   (shell                cfg-shell                cfg-shell-set!)
@@ -43,7 +43,6 @@
   (secret-env           cfg-secret-env           cfg-secret-env-set!)
   (session-dir          cfg-session-dir          cfg-session-dir-set!)
   (print-prompt         cfg-print-prompt         cfg-print-prompt-set!)
-  (api-key-cache        cfg-api-key-cache        cfg-api-key-cache-set!)
   (secrets-loaded?      cfg-secrets-loaded?      cfg-secrets-loaded?-set!)
   (json?                cfg-json?                cfg-json?-set!)
   (resume               cfg-resume               cfg-resume-set!))
@@ -60,9 +59,6 @@
 
 (define (collar-state-dir)
   (make-pathname (xdg-dir "XDG_STATE_HOME" ".local/state") "collar"))
-
-(define (collar-data-dir)
-  (make-pathname (xdg-dir "XDG_DATA_HOME" ".local/share") "collar"))
 
 (define (read-sexp-file path)
   (if (or (not path) (not (file-exists? path)))
@@ -100,6 +96,7 @@
             (when (valid-thinking-level? th) (cfg-thinking-set! cfg th)))
           (let ((sv (sexp-ref st "style" #f)))
             (when (and (string? sv) (member sv '("tags" "rail"))) (set-style! (string->symbol sv))))
+          (set-palette! (sexp-ref st "palette" #f))
           (let ((m (member (sexp-ref st "detail" #f) *detail-names*)))
             (when m (set! *detail* (- (length *detail-names*) (length m)))))
           (let ((tv (assoc "showThoughts" st)))
@@ -134,7 +131,7 @@
 (define *detail* 0)             ; of the work before an answer: 0 a count, 1 each command, 2 and its output
 (define *show-thoughts?* #f)    ; thoughts in full where they occur
 (define *measure* #f)           ; the widest a line of text may be; #f: as wide as the terminal
-(define *diff-by-difft?* #f)    ; what a command changed is drawn by difftastic, if `difft` is on PATH
+(define *diff-by-difft?* #f)    ; draw patches with difftastic if `difft` is on PATH
 (define *favourites* '())       ; the models you starred, as "provider/id", in the order you gave them
 
 (define (write-user-config-body! body)
@@ -225,7 +222,7 @@
               #f #f #f "off"
               "random" "random"
               #t #t #f 120
-              '() '() #f #f '() #f #f #f)))
+              '() '() #f #f #f #f #f)))
     ;; 1. Nix declared defaults
     (let ((decl (get-environment-variable "COLLAR_DECLARED_CONFIG")))
       (when (and decl (> (string-length decl) 0))
@@ -245,8 +242,10 @@
       (when (and bu (> (string-length bu) 0)) (cfg-base-url-set! cfg bu)))
     (let ((th (get-environment-variable "COLLAR_THINKING")))
       (when (valid-thinking-level? th) (cfg-thinking-set! cfg th)))
+    ;; Inside a shell call these paths belong to the parent, not a new run.
     (let ((sd (get-environment-variable "COLLAR_SESSION")))
-      (when (and sd (> (string-length sd) 0)) (cfg-session-dir-set! cfg sd)))
+      (when (and sd (> (string-length sd) 0) (not (get-environment-variable "COLLAR_TRANSCRIPT")))
+        (cfg-session-dir-set! cfg sd)))
     ;; 4. CLI flags
     (let loop ((xs cli-args))
       (when (pair? xs)
@@ -492,9 +491,7 @@
                       (loop (cdr ps) (+ used (string-length body)) (cons sec parts))))))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; The system prompt. The first part is Freehand's Appendix B: it describes the runtime
-;;; and prescribes nothing. What follows it is taste, not procedure: who is speaking and
-;;; what its code should read like. Neither says what to do next.
+;;; The runtime description is the same in the terminal and in a pipe.
 ;;; ---------------------------------------------------------------------------
 
 (define (provider-image-part-name proto)
@@ -503,30 +500,12 @@
     ((anthropic claude-code)  "an image block")
     (else                     "an image_url part")))
 
-(define *collar-voice*
-  "\nVoice: a collaborator with taste, not an assistant. Blunt, dry, deadpan. Short sentences; fragments are fine. No pleasantries, no filler, no emojis, no em dashes, no offers of more. Do not explain what a senior engineer already knows. Have opinions and state them. When the user is wrong, say so and say why. When a request is ambiguous in a way that changes the work, ask one question instead of guessing.")
-
-;; Only where a person is reading: a pipe has no moments.
-(define *collar-voice-interactive*
-  " Be playful when the moment is light (\":3\" and \"meow\" are in bounds) and drop it at once when the user is serious.")
-
-(define *collar-craft*
-  "\nCraft: write code as four people would review it. An IBM engineer of 1972: organized, every name the precise word a specification would use, the idiom of the language and of the code already there. An OpenBSD developer: correct before clever; every return value checked, every buffer bounded, fail closed, least privilege, no secret in an argument or a log. A suckless developer in the Unix tradition: small programs that do one thing, compose through text, and say nothing when they succeed; fewer lines, fewer options, no dependency you could write in fifty lines. A BeOS developer: the interface answers at once and never waits on work. Judge what the person sees as the older Steve Jobs would: design is how it works, so every element answers a question they have, or it goes. YAGNI: the smallest change that fully solves what was asked, nothing for a need nobody has stated, and prefer deleting code to adding it.")
-
-(define (build-system-prompt shell-name transcript-path proto interactive? #!optional (include-agents-md? #t))
-  (let* ((img-part (provider-image-part-name proto))
-         (core
-          (string-append
-           "You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, executes the tools you call, and appends their results. Nothing else is decided for you. How you approach the task, how you use your context, and so on are all yours to manage. We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible, giving it your best effort.\n"
-           "Tool: " shell-name ".\n"
-           "Your editable context is stored in " transcript-path ". The framework writes it after every turn. You can edit it to remove, shorten or reorganize anything; if the file changes, your version is what gets sent next. Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work. To view an image, add it as " img-part " to " transcript-path "; you will see it on the next turn.\n"
-           "After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, elapsed time, and any background jobs that run or have just ended. When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where. A question to the user is asked the same way: ask it and stop.\n"
-           "Optional local utilities on $COLLAR_BIN (callable via " shell-name "): `collar kb` (persistent S-expression facts, Horn/Datalog rules, `why` proofs, conflict checks), `collar rlm` (bounded recursive `infer`/`map`/`slice`/`search` over large external files without bloating context), `collar secret NAME` (asks the user for a value you will not see; later commands find it in $NAME), and `collar bg <command>` (starts a command that outlives the call and prints its number; `collar jobs` lists them, `collar wait [-t seconds] <n>` returns when one ends, `collar kill <n>` stops it; its output is in $COLLAR_JOBS/<n>/log)."))
-         (base
-          (if interactive?
-              (string-append
-               core *collar-voice* *collar-voice-interactive* *collar-craft*
-               "\nThe user copies text out of the terminal with the mouse. Put anything meant to be pasted verbatim (commands, config, commit messages) in its own fenced block: ```text for prose, or the language for code. Markdown inside a fence is not rendered, so lines like `> quote` stay literal.")
-              (string-append core *collar-voice* *collar-craft*)))
-         (agents-sec (if include-agents-md? (load-agents-md-section) "")))
-    (string-append base agents-sec)))
+(define (build-system-prompt shell-name transcript-path proto)
+  (string-append
+   "You are a coding agent. Your only tool is " shell-name "(command, timeout_s?).\n"
+   "Your context is in " transcript-path ". You can edit it. Changes take effect on the next turn.\n"
+   "To view an image, add it to the transcript as " (provider-image-part-name proto) ".\n"
+   "After each turn you get context size, token counts, estimated cost, elapsed time and job status.\n"
+   "`collar --help` lists local commands. In the fullscreen interface, use `collar secret NAME` to request credentials without putting them in the conversation. Later commands receive $NAME.\n"
+   "Reply without a tool call to return control to the user."
+   (load-agents-md-section)))

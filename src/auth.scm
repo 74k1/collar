@@ -284,11 +284,10 @@
 ;;; ---------------------------------------------------------------------------
 
 (define-record-type login-session
-  (make-login-session provider listen-fd port verifier state auth-url redirect-uri deadline-ms)
+  (make-login-session provider listen-fd verifier state auth-url redirect-uri deadline-ms)
   login-session?
   (provider     ls-provider)
   (listen-fd    ls-listen-fd    ls-listen-fd-set!)
-  (port         ls-port)
   (verifier     ls-verifier)
   (state        ls-state)
   (auth-url     ls-auth-url)
@@ -316,11 +315,10 @@
                                   "&code_challenge=" (url-encode challenge)
                                   "&code_challenge_method=S256")))
          (auth-open-browser! url)
-         (make-login-session "openrouter" lfd port verifier state url redir deadline)))
+         (make-login-session "openrouter" lfd verifier state url redir deadline)))
       ((string=? provider "codex")
        (let* ((bound (tcp-listen-loopback 1455))
               (lfd (if bound (car bound) -1))
-              (port (if bound (cdr bound) 1455))
               (redir *codex-redirect-uri*)
               (url (string-append *codex-auth-url*
                                   "?response_type=code"
@@ -334,7 +332,7 @@
                                   "&codex_cli_simplified_flow=true"
                                   "&originator=codex_cli_rs")))
          (auth-open-browser! url)
-         (make-login-session "codex" lfd port verifier state url redir deadline)))
+         (make-login-session "codex" lfd verifier state url redir deadline)))
       (else
        (error "login-start-oauth!: unsupported provider" provider)))))
 

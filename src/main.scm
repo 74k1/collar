@@ -10,8 +10,6 @@
 (include "spinners.scm")
 (include "render.scm")
 (include "providers.scm")
-(include "kb.scm")
-(include "rlm.scm")
 (include "jobs.scm")
 (include "changes.scm")
 (include "images.scm")
@@ -34,8 +32,7 @@
     "       collar kill [-s signal] <n...>    signal a job and everything it started\n"
     "       collar secret NAME [why]          ask you for a value the model will not see\n"
     "       collar goal [-n attempts] <check> [options] -p <prompt>\n"
-    "                                         run collar until the check passes\n"
-    "       collar kb | rlm                   programs the model reaches through its one shell\n\n"
+    "                                         run collar until the check passes\n\n"
     "  -p, --print <prompt>     run headless\n"
     "      --json               with a prompt: one JSON object per event (pipe it to jq)\n"
     "  -c, --continue [id]      continue the latest session of this directory, or <id>\n"
@@ -75,13 +72,11 @@
      (kill-main (cdr args)))
     ((and (pair? args) (string=? (car args) "secret"))
      (secret-main (cdr args)))
-    ((and (pair? args) (string=? (car args) "kb"))
-     (kb-main (cdr args)))
     ((and (pair? args) (string=? (car args) "goal"))
      (goal-main (cdr args)))
-    ((and (pair? args) (string=? (car args) "rlm"))
-     (let ((cfg (load-config '())))
-       (rlm-main cfg (cdr args))))
+    ((and (pair? args) (not (str-prefix? "-" (car args))))
+     (fprintf (current-error-port) "collar: unknown command: ~A. See collar --help.\n" (car args))
+     2)
     (else
      ;; A prompt can come from -p, from stdin, or both (stdin is appended: `git diff | h -p review`).
      ;; With a prompt we run once and print the answer; without one we need a terminal.

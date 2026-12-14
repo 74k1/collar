@@ -49,9 +49,6 @@
         xs
         (loop (cdr xs) (- k 1)))))
 
-(define (drop-right lst n)
-  (take lst (max 0 (- (length lst) n))))
-
 (define (last lst)
   (let loop ((xs lst))
     (if (null? (cdr xs)) (car xs) (loop (cdr xs)))))
@@ -115,11 +112,6 @@
          (b (vector-ref (vector-ref ht 1) (ht-bucket-idx ht k)))
          (p (ht-assoc eq-fn k b)))
     (if p (cdr p) (error "hash-table-ref: key not found" k))))
-
-(define (hash-table-exists? ht k)
-  (let* ((eq-fn (vector-ref ht 0))
-         (b (vector-ref (vector-ref ht 1) (ht-bucket-idx ht k))))
-    (and (ht-assoc eq-fn k b) #t)))
 
 (define (hash-table-set! ht k v)
   (let* ((eq-fn (vector-ref ht 0))
@@ -483,44 +475,6 @@
                       (if (> (+ w cw) limit)
                           (string-append (substring text 0 i) "…")
                           (loop next (+ w cw)))))))))))
-
-;; Middle-truncate plain text keeping head and tail.
-(define (middle-truncate-to-width text width)
-  (if (<= (visible-width text) width)
-      text
-      (if (<= width 1)
-          "…"
-          (let* ((len (string-length text))
-                 (left-budget (quotient (+ width 1) 2))
-                 (left-end
-                  (let loop ((i 0) (w 0))
-                    (if (>= i len)
-                        i
-                        (receive (cp next) (utf8-decode-at text i)
-                          (let ((cw (char-wcwidth cp)))
-                            (if (> (+ w cw) (- left-budget 1))
-                                i
-                                (loop next (+ w cw))))))))
-                 (left-str (substring text 0 left-end))
-                 (right-budget (- width (visible-width left-str) 1))
-                 ;; Collect codepoint spans from the end
-                 (spans
-                  (let loop ((i 0) (acc '()))
-                    (if (>= i len)
-                        acc
-                        (receive (_ next) (utf8-decode-at text i)
-                          (loop next (cons (cons i next) acc))))))
-                 (right-start
-                  (let loop ((ss spans) (w 0) (pos len))
-                    (if (null? ss)
-                        pos
-                        (let* ((s (car ss))
-                               (seg (substring text (car s) (cdr s)))
-                               (cw (visible-width seg)))
-                          (if (> (+ w cw) right-budget)
-                              pos
-                              (loop (cdr ss) (+ w cw) (car s))))))))
-            (string-append left-str "…" (substring text right-start len))))))
 
 ;; Word-wrap ANSI-styled text into rows of at most `width` cells.
 ;; Preserves active SGR codes across wrapped rows.

@@ -15,7 +15,7 @@
 ;;;;   goal-loop      Turn 1: replies without tool ("not ready") -> goal verify fails.
 ;;;;                  Turn 2: calls bash to create pass-flag file.
 ;;;;                  Turn 3: replies "GOAL_DONE" -> goal verify passes.
-;;;;   rlm            Returns concise answer echoing first 24 chars of context + prompt tag.
+;;;;   nested         One shell call runs two headless children before the parent replies.
 
 (import (chicken base)
         (chicken file)
@@ -111,10 +111,16 @@
     (mkdir-p-mode! capture-dir #o755)
     (write-file-atomic! (make-pathname capture-dir (string-append "req-" (number->string turn-num) ".json"))
                         body #o644))
-  (let* ((obj (json-parse-safe body))
-         (is-anthropic? (str-contains? path "/messages"))
-         (is-responses? (str-contains? path "/responses")))
+  (let ((is-anthropic? (str-contains? path "/messages"))
+        (is-responses? (str-contains? path "/responses")))
     (cond
+      ((string=? scenario "output-limit")
+       (send-sse-response out
+         (list '(("choices" . #((("delta" . (("reasoning" . "still working"))) ("finish_reason" . "length")))))
+               '(("choices" . #()) ("usage" . (("prompt_tokens" . 262412) ("completion_tokens" . 16384))))
+               "[DONE]")))
+      ((string=? scenario "empty-answer")
+       (send-sse-response out (openai-chat-text-events "")))
       ((string=? scenario "freehand-edit")
        (if (= turn-num 1)
            (let ((cmd (string-append
@@ -158,19 +164,14 @@
           (send-sse-response out (anthropic-tool-events "bash" "toolu_g1" "touch goal-passed.flag && echo created")))
          (else
           (send-sse-response out (anthropic-text-events "GOAL_DONE")))))
-      ((string=? scenario "rlm")
-       (let* ((snippet (let ((idx (str-index-of body "External context:")))
-                         (if idx
-                             (substring body idx (min (string-length body) (+ idx 64)))
-                             "no-ctx")))
-              (reply (string-append "RLM_ANS:" (number->string turn-num) ":"
-                                    (if (str-contains? body "ALPHA_DATA") "ALPHA"
-                                        (if (str-contains? body "BETA_DATA") "BETA"
-                                            (if (str-contains? body "GAMMA_DATA") "GAMMA" "OTHER"))))))
-         (cond
-           (is-anthropic? (send-sse-response out (anthropic-text-events reply)))
-           (is-responses? (send-sse-response out (openai-responses-text-events reply)))
-           (else          (send-sse-response out (openai-chat-text-events reply))))))
+      ((string=? scenario "nested")
+       (cond
+         ((= turn-num 1)
+          (send-sse-response out (anthropic-tool-events "bash" "toolu_nested"
+                                  "\"$COLLAR_BIN\" --provider openai -p first && \"$COLLAR_BIN\" --provider openai-responses -p second")))
+         (is-anthropic? (send-sse-response out (anthropic-text-events "PARENT_DONE")))
+         (is-responses? (send-sse-response out (openai-responses-text-events "RESPONSES_DONE")))
+         (else (send-sse-response out (openai-chat-text-events "CHAT_DONE")))))
       (else
        (send-sse-response out (anthropic-text-events "OK"))))))
 

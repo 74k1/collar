@@ -7,8 +7,6 @@
 (include "spinners.scm")
 (include "render.scm")
 (include "providers.scm")
-(include "kb.scm")
-(include "rlm.scm")
 (include "jobs.scm")
 (include "changes.scm")
 (include "images.scm")
@@ -34,7 +32,6 @@
   (let* ((root (or (get-environment-variable "TMPDIR") "/tmp"))
          (tmp (make-pathname root (string-append "collar-test-" (number->string (sys-getpid))))))
     (mkdir-p-mode! tmp #o700)
-    (set-environment-variable! "XDG_DATA_HOME" (make-pathname tmp "xdg-data"))
     (set-environment-variable! "XDG_CONFIG_HOME" (make-pathname tmp "xdg-config"))
     (set-environment-variable! "XDG_STATE_HOME" (make-pathname tmp "xdg-state"))
     tmp))
@@ -363,9 +360,9 @@
          "Here's the comparison of the three mechanisms:\n\n"
          "| Mechanism | Command / Location | Scope & lifetime | Best for | Provenance / Notes |\n"
          "| :--- | :--- | :---: | ---: | --- |\n"
-         "| **KB** | `collar kb` | workspace + global | facts & rules | `why` proof trees |\n"
-         "| **RLM** | `collar rlm` | session traces | large files | pipe \\| escaped |\n"
-         "| **Plan** | `collar plan` | `.collar/plan.sexp` | multi-step | `:receipt` |\n\n"
+         "| **Jobs** | `collar jobs` | session + global | commands & status | `log` files |\n"
+         "| **Wait** | `collar wait` | session jobs | long builds | pipe \\| escaped |\n"
+         "| **Goal** | `collar goal` | one session | repeated checks | `-n` attempts |\n\n"
          "> quoted | pipe\n> ---\n\n"
          "```scheme\n(display \"streaming\")\n```\n"))
        (n (string-length stream-doc))
@@ -405,7 +402,7 @@
  (lambda (proto)
    (for-each
     (lambda (sh)
-      (let* ((req (prov-build-request proto "test-model" "sys" #() sh include-tool?: #t))
+      (let* ((req (prov-build-request proto "test-model" "sys" #() sh))
              (tools (if (eq? proto 'claude-code)
                         (cdr (assoc 'tools req))
                         (json-alist-ref req "tools" #()))))
@@ -417,6 +414,29 @@
           (check-equal (format "tool name ~A/~A" proto sh) tname sh))))
     '("bash" "nu")))
  '(anthropic openai-chat openai-responses codex claude-code))
+
+;; A provider can stop after it has already streamed text or the start of a command.
+(for-each
+ (lambda (proto event expected)
+   (let ((ps (make-prov-stream proto -1 -1 #f #f -1 '() "" '() '("partial") '() '() 200 #f 0 0 0 #f #f #f)))
+     (ps-process-sse-line! ps (string-append "data: " (json->string event)))
+     (let ((res (prov-stream-result ps)))
+       (check-true "a failed stream cannot pass as a complete answer"
+                   (and (not (cdr (assoc 'ok? res))) (str-contains? (cdr (assoc 'error res)) expected))))))
+ '(anthropic openai-responses codex openai-chat anthropic)
+ '((("type" . "message_delta") ("delta" . (("stop_reason" . "max_tokens"))))
+   (("type" . "response.incomplete") ("response" . (("incomplete_details" . (("reason" . "max_output_tokens"))))))
+   (("type" . "response.incomplete") ("response" . (("incomplete_details" . (("reason" . "other"))))))
+   (("choices" . #((("finish_reason" . "content_filter")))))
+   (("type" . "error") ("error" . (("message" . "overloaded")))))
+ '("output limit" "output limit" "incomplete" "content_filter" "error"))
+
+(let ((ps (make-prov-stream 'openai-responses -1 -1 #f #f -1 '() "" '() '() '() '() 200 #f 0 0 0 #f #f #f)))
+  (ps-process-sse-line! ps "{\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"usage\":{\"output_tokens\":12},\"output\":[{\"type\":\"function_call\",\"name\":\"bash\",\"arguments\":\"{\"}]}")
+  (ps-finalize-non-sse! ps)
+  (let ((res (prov-stream-result ps)))
+    (check-true "a truncated non-streamed command also fails with its usage"
+                (and (not (cdr (assoc 'ok? res))) (str-contains? (cdr (assoc 'error res)) "output limit (12 tokens)")))))
 
 ;; Reasoning parameters per protocol
 (let ((ar (prov-build-request 'anthropic "claude-sonnet-4-6" "sys" #() "bash" thinking: "high"))
@@ -472,17 +492,10 @@
     (check-equal "custom provider $ENV apiKey indirection" key "sk-from-env")))
 
 ;;; ---------------------------------------------------------------------------
-;;; 6. Symbolic KB (Datalog inference, why proofs, stratification, conflicts)
+;;; 6. Credentials, user defaults and system prompt
 ;;; ---------------------------------------------------------------------------
 
-(let* ((tmp-root (or (get-environment-variable "TMPDIR") "/tmp"))
-       (tmp (make-pathname tmp-root (string-append "collar-test-" (number->string (sys-getpid)))))
-       (kb-path (make-pathname tmp "kb.sexp")))
-  (mkdir-p-mode! tmp #o700)
-  (set-environment-variable! "COLLAR_KB" kb-path)
-  (set-environment-variable! "XDG_DATA_HOME" (make-pathname tmp "xdg-data"))
-  (set-environment-variable! "XDG_CONFIG_HOME" (make-pathname tmp "xdg-config"))
-  (set-environment-variable! "XDG_STATE_HOME" (make-pathname tmp "xdg-state"))
+(let ((tmp *test-tmp*))
   ;; Whatever shell runs the tests, the tool under test is bash.
   (set-environment-variable! "COLLAR_SHELL" "bash")
 
@@ -515,39 +528,15 @@
                   (< (str-index-of sec "ROOT_RULE") (str-index-of sec "SUB_RULE"))))
     (set-environment-variable! "COLLAR_NO_AGENTS_MD" "1")
     (check-equal "COLLAR_NO_AGENTS_MD disables discovery" (load-agents-md-section sub) "")
+    (let ((p (build-system-prompt "nu" "/t.json" 'openai-responses)))
+      (check-true "the prompt describes the shell and editable transcript"
+                  (and (str-contains? p "nu(command, timeout_s?)") (str-contains? p "/t.json")
+                       (str-contains? p "input_image")))
+      (check-true "the prompt points to help and credential input"
+                  (and (str-contains? p "--help") (str-contains? p "secret NAME")))
+      (check-true "the runtime does not prescribe a voice or coding style"
+                  (not (or (str-contains? p "Voice:") (str-contains? p "Craft:")))))
     (unset-environment-variable! "COLLAR_NO_AGENTS_MD"))
-
-  ;; Assert facts & transitive rule
-  (with-output-to-string (lambda () (kb-main '("assert" "(depends web api)" "--id" "f1" "--source" "arch.md:4"))))
-  (with-output-to-string (lambda () (kb-main '("assert" "(depends api db)" "--id" "f2" "--source" "compose.yml:9"))))
-  (with-output-to-string (lambda () (kb-main '("rule" "r-trans" "(depends ?a ?c)" ":-" "(depends ?a ?b)" "(depends ?b ?c)"))))
-
-  (let ((hits (kb-query-matches '(depends web ?target))))
-    (check-equal "KB transitive closure derives 2 targets (api + db)" (length hits) 2)
-    (check-true "KB derived (depends web db)"
-                (any (lambda (h) (equal? (sexp-ref (car h) 'prop '()) '(depends web db))) hits))
-    (let* ((derived (find (lambda (h) (equal? (sexp-ref (car h) 'prop '()) '(depends web db))) hits))
-           (did (sexp-ref (car derived) 'id ""))
-           (why-out (with-output-to-string (lambda () (kb-main (list "why" did))))))
-      (check-true "KB why includes rule r-trans" (str-contains? why-out "rule=r-trans"))
-      (check-true "KB why traces back to source arch.md:4" (str-contains? why-out "source=arch.md:4"))))
-
-  ;; Negative cycle rejected
-  (let ((rc (with-output-to-string
-              (lambda ()
-                (kb-main '("rule" "r-bad1" "(p ?x)" ":-" "(not (q ?x))"))))))
-    (check-true "stratified single negation allowed" (str-contains? rc "r-bad1")))
-  (let ((rc (kb-main '("rule" "r-bad2" "(q ?x)" ":-" "(p ?x)"))))
-    (check-equal "negative dependency cycle rejected" rc 1))
-
-  ;; Conflict detection
-  (with-output-to-string (lambda () (kb-main '("assert" "(not (depends web api))" "--id" "f-neg"))))
-  (let ((cs (kb-detect-conflicts (kb-closure (kb-load-merged)))))
-    (check-equal "KB detects opposing fact conflict" (length cs) 1))
-
-  ;; Retract clears conflict
-  (with-output-to-string (lambda () (kb-main '("retract" "f-neg"))))
-  (check-equal "KB conflict cleared after retract" (length (kb-detect-conflicts (kb-closure (kb-load-merged)))) 0)
 
   ;;; 7. The goal wrapper's own parts
   (check-equal "a goal's next prompt replaces the one given"
@@ -560,7 +549,7 @@
               (str-contains? (goal-failure-text "make test" (cons 2 "boom\n")) "failed (exit 2):\nboom"))
   (check-equal "a goal needs a check and a prompt" (goal-main '("-p" "x")) 2)
 
-  ;;; 8. End-to-End Mock API Integration Tests (Freehand edit, HTTP 400 rollback, RLM, Goal)
+  ;;; 8. End-to-End Mock API Integration Tests (Freehand edit, HTTP 400 rollback, nested runs, Goal)
   (let ((collar-bin (if (file-exists? "build/collar") "build/collar" "collar"))
         (mock-bin "./build/mock-server"))
     (when (and (file-exists? collar-bin) (file-exists? mock-bin))
@@ -606,6 +595,26 @@
                                (if still (begin (s32vector-set! fds 0 fd) (sys-poll fds evs revs 1 50))
                                    (sys-poll fds evs revs 0 20))
                                (loop next still)))))))))))
+
+      (check-equal "unknown commands stop before starting a session"
+                   (car (capture-cmd (list collar-bin "unknown-command") '())) 2)
+
+      (for-each
+       (lambda (scenario expected)
+         (run-with-mock
+          18926 scenario 1
+          (lambda (cap)
+            (let* ((sdir (make-pathname tmp scenario))
+                   (res (capture-cmd (list collar-bin "-p" "answer" "--provider" "openrouter"
+                                           "--base-url" "http://127.0.0.1:18926" "--session" sdir)
+                                     '(("OPENROUTER_API_KEY" . "test-key"))))
+                   (saved (json-parse (read-file-string (make-pathname sdir "transcript.json")))))
+              (check-equal "a response without an answer or tool is not success" (car res) 1)
+              (check-true "the user sees why the run stopped" (str-contains? (cdr res) expected))
+              (check-equal "no empty assistant message is saved" (vector-length (json-alist-ref saved "items" #())) 1)
+              (check-equal "the failed turn still counts its tokens" (meta-int (session-read-meta sdir) "out" 0)
+                           (if (string=? scenario "output-limit") 16384 18))))))
+       '("output-limit" "empty-answer") '("output limit" "no answer or command"))
 
       ;; 8a. Freehand transcript edit adoption + strictly 1 tool on wire
       (run-with-mock
@@ -664,39 +673,22 @@
                             (str-contains? live "Retrieve what you need from it as you go.")
                             (not (str-contains? live "FIRST_MARK")))))))
 
-      ;; 8c. RLM slice, search, infer, parallel map with budget cap & meter.json rollup
-      (let ((f1 (make-pathname tmp "alpha.txt"))
-            (f2 (make-pathname tmp "beta.txt"))
-            (f3 (make-pathname tmp "gamma.txt"))
-            (sdir (make-pathname tmp "sess-rlm")))
-        (mkdir-p-mode! sdir #o700)
-        (write-file-atomic! f1 "line1\nALPHA_DATA needle here\nline3\n" #o644)
-        (write-file-atomic! f2 "BETA_DATA payload\n" #o644)
-        (write-file-atomic! f3 "GAMMA_DATA payload\n" #o644)
-        (let ((sl (capture-cmd (list collar-bin "rlm" "slice" "--file" f1 "--lines" "2:2") '()))
-              (sr (capture-cmd (list collar-bin "rlm" "search" "--file" f1 "--pattern" "needle") '())))
-          (check-true "rlm slice extracts line 2" (str-contains? (cdr sl) "ALPHA_DATA"))
-          (check-true "rlm search matches pattern" (str-contains? (cdr sr) "2: ALPHA_DATA")))
-        (run-with-mock
-         18923 "rlm" 6
-         (lambda (cap)
-           (let* ((env `(("COLLAR_SESSION" . ,sdir)
-                         ("COLLAR_PROVIDER" . "openai")
-                         ("COLLAR_BASE_URL" . "http://127.0.0.1:18923/v1")
-                         ("OPENAI_API_KEY" . "test-key")))
-                  (inf (capture-cmd (list collar-bin "rlm" "infer" "--prompt" "summarize" "--file" f1) env))
-                  (mp  (capture-cmd (list collar-bin "rlm" "map" "--prompt" "classify" "--concurrency" "2" "--max-calls" "2" f1 f2 f3) env))
-                  (meter (json-parse-safe (or (read-file-string (make-pathname sdir "meter.json")) ""))))
-             (check-equal "rlm infer exit 0" (car inf) 0)
-             (check-true "rlm infer returned answer + trace"
-                         (and (str-contains? (cdr inf) "RLM_ANS") (str-contains? (cdr inf) "[trace:tr-")))
-             (check-equal "rlm map exit 0" (car mp) 0)
-             (check-true "rlm map preserved order and capped 3rd call"
-                         (and (str-contains? (cdr mp) "ALPHA")
-                              (str-contains? (cdr mp) "BETA")
-                              (str-contains? (cdr mp) "call budget exhausted")))
-             (check-true "rlm rolled up token spend to meter.json"
-                         (and meter (> (json-alist-ref meter "in" 0) 0)))))))
+      ;; 8c. A headless child gets its own transcript and meter.
+      (run-with-mock
+       18923 "nested" 4
+       (lambda (cap)
+         (let* ((sdir (make-pathname tmp "sess-parent"))
+                (res (capture-cmd
+                      (list collar-bin "-p" "PARENT_REQUEST" "--provider" "anthropic"
+                            "--base-url" "http://127.0.0.1:18923" "--session" sdir)
+                      '(("ANTHROPIC_API_KEY" . "test-key") ("OPENAI_API_KEY" . "test-key"))))
+                (live (or (read-file-string (make-pathname sdir "transcript.json")) "")))
+           (check-equal "nested runs exit 0" (car res) 0)
+           (check-true "the parent retains its own request and sees both answers"
+                       (and (str-contains? live "PARENT_REQUEST") (str-contains? live "CHAT_DONE")
+                            (str-contains? live "RESPONSES_DONE") (str-contains? live "PARENT_DONE")))
+           (check-equal "only parent output tokens count towards the parent total"
+                        (meta-int (session-read-meta sdir) "out" 0) 55))))
 
       ;; 8d. A goal: the check fails, collar runs, it fails again, collar continues, it passes
       (run-with-mock
@@ -789,8 +781,18 @@
   (check-equal "fmt-duration seconds" (fmt-duration 6) "6s")
   (check-equal "fmt-duration minutes" (fmt-duration 75) "1m 15s")
   (check-equal "fmt-duration always has the seconds" (fmt-duration 3600) "1h 0s")
-  (check-equal "the line that closes a run" (run-metrics-text 6 29100 623 48.4) "6s · ↑29.1K ↓623 · 48 tok/s")
-  (check-equal "a run with no call finished" (run-metrics-text 3 0 0 #f) "3s")
+  (let ((ts (tui-state-new (load-config '()) 80 24 #f)))
+    (tui-run-begin! ts)
+    (let ((run (ts-run ts)))
+      (vector-set! run 3 1000)
+      (tui-run-call-end! ts #(29100 0 48))
+      (check-equal "throughput is live only" (tui-run-live-text ts (+ (vector-ref run 0) 6000))
+                   "6s · ↑29.1K ↓48 · 48 tok/s"))
+    (tui-run-end! ts #f)
+    (check-equal "a completed run leaves no telemetry" (ts-items ts) '())
+    (tui-run-begin! ts)
+    (tui-run-end! ts #t)
+    (check-equal "an interrupted run says so" (ts-items ts) '(#(notice "Interrupted" #f))))
   (check-equal "no speed from less than a quarter second" (tok-per-second 100 100) #f)
   (let ((esc (string (integer->char 27))) (bel (string (integer->char 7))) (bs (string (integer->char 8))))
     (check-equal "command output keeps its colour"
@@ -813,11 +815,8 @@
     (check-equal "three rows at most, the first a count"
                  (cddr (map strip-terminal-sequences (tool-rows failed 'preview)))
                  '("   … 3 lines above" "   4" "   5"))
-    (vector-set! failed 11 '(("±" . "Makefile")))
-    (vector-set! failed 12 "- old\n+ new\n")
-    (check-equal "what it changed is shown without a key: the file, then the diff"
-                 (cdddr (cddr (map strip-terminal-sequences (tool-rows failed 'preview))))
-                 '("   ± Makefile" "   - old" "   + new")))
+    (receive (head cut?) (tool-head-row failed 17 0)
+      (check-true "the exit code survives a narrow terminal" (str-contains? (strip-terminal-sequences head) "exit 2"))))
   (let* ((mine (make-tool-item "user" "!" "ls" 120 'success "a\nb\n\n" #f #f))
          (rows (map strip-terminal-sequences (tool-rows mine 'preview))))
     (check-equal "a command of your own shows what it printed, without the blank end" (length rows) 4)
@@ -856,9 +855,9 @@
     (check-equal "a thought in full stands under the mark that folds it"
                  (map strip-terminal-sequences (thought-rows "a thought\nand more" #t 60))
                  '(" ▾ a thought" "   and more"))
-    (check-equal "folded, it is one row that counts its lines"
+    (check-equal "manually folding a visible thought leaves no line count"
                  (map strip-terminal-sequences (thought-rows "a thought\nand more" #f 60))
-                 '(" ▸ thought, 2 lines"))
+                 '(" ▸ thought"))
     (check-equal "nothing thought is no row" (thought-rows "  \n" #t 60) '())
     (receive (dock cur-r _c) (tui-render-dock ts 80 24 0)
       (check-equal "the commands are listed above the prompt" (length dock) 5)
@@ -868,12 +867,6 @@
     (tui-handle-key! ts 'tab)
     (check-equal "tab completes to the command the list points at" (ed-text ed) "/logout ")
     (check-equal "a completed command is no longer listed" (tui-completions ts) '()))
-  (let ((p (build-system-prompt "bash" "/t.json" 'anthropic #t #f))
-        (q (build-system-prompt "bash" "/t.json" 'anthropic #f #f)))
-    (check-true "the prompt carries the craft" (str-contains? p "YAGNI"))
-    (check-true "the prompt names the job commands" (str-contains? p "collar bg"))
-    (check-true "a person may get a joke" (str-contains? p "meow"))
-    (check-true "a pipe does not" (not (str-contains? q "meow"))))
 
   ;;; 11. Background jobs
   (let ((id (job-start! (list "sh" "-c" "echo out; echo err >&2; exit 3") "echo out" "/sess/a")))
@@ -935,11 +928,80 @@
         (let ((b (run (vcs-snapshot-command 'git))))
           (check-true "a git snapshot is an id" (vcs-id? a))
           (check-true "a changed working copy is another" (and (vcs-id? b) (not (equal? a b))))
-          (check-equal "the files between two snapshots, and what happened to each"
-                       (map vcs-name-line (str-split-lines (run (vcs-names-command 'git a b))))
-                       '(("±" . "a.txt") ("+" . "b.txt")))
-          (check-true "and their diff" (str-contains? (run (vcs-diff-command 'git a b #f)) "two"))
+          (let ((files (vcs-files (run (vcs-names-command 'git a b)) a b)))
+            (check-equal "the files between two snapshots, and what happened to each"
+                         (map (lambda (f) (cons (change-mark f) (change-paths f))) files)
+                         '(("±" "a.txt") ("+" "b.txt")))
+            (let ((patch (run (vcs-diff-command 'git (car files) #f))))
+              (check-true "a patch covers only its file" (and (str-contains? patch "two") (not (str-contains? patch "b.txt"))))))
           (check-equal "the real index is left alone" (run "git status --porcelain") "?? a.txt\n?? b.txt")))))
+
+  ;; Exercise the same asynchronous reader as the screen, in disposable working copies.
+  (for-each
+   (lambda (vcs)
+     (when (find-in-path (symbol->string vcs))
+       (let* ((cwd (current-directory))
+              (repo (make-pathname tmp (symbol->string vcs)))
+              (ts (tui-state-new (load-config '()) 80 24 #f))
+              (path "a 'file' [1]*.txt")
+              (changes (vector 'changes #f #f '())))
+         (define (wait-for-changes)
+           (let loop ((n 0))
+             (tui-changes-tick! ts)
+             (when (and (or (ts-snap ts) (ts-patch-job ts)) (< n 1100))
+               (sleep-ms 10) (loop (+ n 1)))))
+         (define (after)
+           (tui-snap-start! ts 'after changes)
+           (wait-for-changes))
+         (mkdir-p-mode! repo #o700)
+         (change-directory repo)
+         (let ((init (shell-job-start! "init" "sh" (if (eq? vcs 'jj) "JJ_EDITOR=false jj git init ." "git init -q .") 10 '())))
+           (let loop () (unless (shell-job-pump! init) (sleep-ms 10) (loop)))
+           (check-equal "initialize an isolated working copy" (sj-exit-code init) 0))
+         (ts-vcs-set! ts vcs)
+         (write-file-atomic! path "before\n" #o644)
+         (tui-snap-start! ts 'base changes)
+         (wait-for-changes)
+         (write-file-atomic! path "intermediate\n" #o644)
+         (after)
+         (let ((files (vector-ref changes 3)))
+           (check-equal "only the first edit is listed" (map change-paths files) (list (list path)))
+           (when (pair? files)
+             (check-equal "no patch is read before expansion" (change-patch (car files)) #f)
+             (ts-flips-set! ts (list (cons 'file (car files))))))
+         (write-file-atomic! path "after\n" #o644)
+         (write-file-atomic! "other.txt" "unrelated\n" #o644)
+         (after)
+         (let ((files (vector-ref changes 3)))
+           (check-equal "a second edit of the same file replaces its row" (length files) 2)
+           (when (pair? files)
+             (let ((patch (or (change-patch (car files)) "")))
+               (check-true "an open file follows the latest net patch, not the last command"
+                           (and (str-contains? patch "before") (str-contains? patch "after")
+                                (not (str-contains? patch "intermediate")) (not (str-contains? patch "unrelated")))))))
+         (write-file-atomic! path "before\n" #o644)
+         (delete-file "other.txt")
+         (after)
+         (check-equal "reverting changes removes the files and their handles" (list (vector-ref changes 3) (ts-flips ts)) '(() ()))
+         (tui-run-begin! ts)
+         (let ((final (vector-ref (ts-run ts) 6)))
+           (tui-snap-start! ts 'base final)
+           (wait-for-changes)
+           (write-file-atomic! path "finished\n" #o644)
+           (tui-snap-start! ts 'after final)
+           (tui-run-end! ts #f)
+           (tui-run-begin! ts)
+           (wait-for-changes)
+           (write-file-atomic! path "later\n" #o644)
+           (check-equal "a late snapshot cannot replace the next run's base" (vector-ref (vector-ref (ts-run ts) 6) 1) #f)
+           (check-equal "the finished run retains its file" (length (vector-ref final 3)) 1)
+           (when (pair? (vector-ref final 3))
+             (let ((file (car (vector-ref final 3))))
+               (ts-flips-set! ts (list (cons 'file file)))
+               (wait-for-changes)
+               (check-true "a completed run never reads the live working copy" (str-contains? (change-patch file) "finished")))))
+         (change-directory cwd))))
+   '(git jj))
 
   (save-user-setting! "diff" "difftastic")
   (load-config '())
@@ -947,18 +1009,14 @@
   (save-user-setting! "diff" "own")
   (load-config '())
   (check-true "and the version control's own is the default" (not *diff-by-difft?*))
-  (check-equal "a file that is gone is marked so" (vcs-name-line "D old.txt") '("-" . "old.txt"))
   (check-equal "the diff of one file does not name it a second time"
-               (diff-without-its-title "Added regular file a/b.scm:\n   1: x\n" '(("+" . "a/b.scm"))) "   1: x\n")
-  (check-equal "the diff of several keeps its titles"
-               (diff-without-its-title "Added regular file a:\n   1: x\n" '(("+" . "a") ("±" . "b")))
-               "Added regular file a:\n   1: x\n")
-  (check-equal "a rename names both ends" (vcs-name-line "R100\told.txt\tnew.txt") '("±" . "old.txt → new.txt"))
-  (let ((it (make-tool-item "c" "bash" "x" 120 'success "" #f #f)))
-    (vector-set! it 11 '(("+" . "new.scm") ("-" . "old.scm") ("±" . "main.scm")))
-    (check-equal "each changed file stands after its mark"
-                 (strip-terminal-sequences (car (tool-edit-rows it 60)))
-                 "   + new.scm  - old.scm  ± main.scm"))
+               (diff-without-its-title "Added regular file a/b.scm:\n   1: x\n" "a/b.scm") "   1: x\n")
+  (let ((files (vcs-files "D\x00old.txt\x00R100\x00a\x00b\x00A\x00name\twith\nbreaks\x00" "base" "latest")))
+    (check-equal "one expandable row per file, including renames and control characters"
+                 (map (lambda (f) (strip-terminal-sequences (car (file-rows f #f 60)))) files)
+                 '(" ▸ - old.txt" " ▸ ± a → b" " ▸ + name with breaks"))
+    (check-equal "tabs and newlines in the path are not field separators"
+                 (change-paths (last files)) '("name\twith\nbreaks")))
   (let* ((esc (string (integer->char 27)))
          (ground (rgb-fg-code (palette-rgb 'tool-out)))
          (line (on-quiet-ground (string-append "ctx " esc "[38;5;2mnew" esc "[39m tail"))))
@@ -1045,6 +1103,19 @@
                               (and (str-contains? row "a command may run for") (str-suffix? "2m 0s" row))))
                           (settings-render ts 80))
                      #t))
+    (for-each (lambda (k) (tui-handle-key! ts k)) '(down enter))
+    (check-equal "the first alternative uses ANSI colors" *palette-name* "terminal")
+    (for-each
+     (lambda (name)
+       (set-palette! "default")
+       (load-config '())
+       (check-equal "the palette persists" *palette-name* name)
+       (tui-handle-key! ts 'right))
+     '("terminal" "Nord" "Gruvbox Dark" "Catppuccin Mocha" "Solarized Light"))
+    (check-equal "the palette wraps back to the layout default" *palette-name* "default")
+    (tui-handle-key! ts 'left)
+    (check-equal "left cycles palettes in reverse" *palette-name* "Solarized Light")
+    (tui-handle-key! ts 'enter)
     (for-each (lambda (k) (tui-handle-key! ts k)) '(down down down down down down enter))
     (check-equal "enter changes the row it is on" (cfg-copy-on-select cfg) (not was))
     (check-equal "and the change is kept in config.sexp"
@@ -1054,7 +1125,13 @@
     (check-equal "right moves a number up its steps" (cfg-default-timeout-s cfg) 300)
     (tui-handle-key! ts 'left)
     (tui-handle-key! ts 'esc)
-    (check-equal "esc closes the panel" (ts-settings ts) #f))
+    (check-equal "esc closes the panel" (ts-settings ts) #f)
+    (check-true "spinner and label are settings, not slash commands"
+                (not (or (assoc "/spinner" *slash-commands*) (assoc "/label" *slash-commands*))))
+    (tui-open-settings! ts)
+    (for-each (lambda (k) (tui-handle-key! ts k)) '(down down down down down enter))
+    (check-equal "settings opens the label picker" (pk-title (ts-picker ts)) "thinking label")
+    (tui-handle-key! ts 'esc))
 
   ;;; 16b. Work is counted; a click on a first row unfolds it
   (let* ((cfg (load-config '()))
@@ -1063,49 +1140,53 @@
          (c1 (make-tool-item "c1" "bash" "make test" 120 'success "1\n2\n3\n4\n5\n" #f #f))
          (c2 (make-tool-item "c2" "bash" "sed -i s/a/b/ x" 120 'error "boom\n" #t #f))
          (b (vector 'assistant "done" "second thought" ""))
+         (file (make-file-change "±" '("x") "a" "b" #f))
+         (changes (vector 'changes "a" "b" (list file)))
          (plain (lambda () (map strip-terminal-sequences (vector->list (tui-build-transcript-lines ts 80))))))
-    (vector-set! c2 11 '(("±" . "x")))
-    (vector-set! c2 12 "- a\n+ b\n")
-    (for-each (lambda (it) (tui-append-item! ts it)) (list (vector 'user "go" #f) a c1 c2 b))
+    (vector-set! c2 9 1500)
+    (vector-set! c2 10 2)
+    (for-each (lambda (it) (tui-append-item! ts it)) (list (vector 'user "go" #f) a c1 c2 changes b))
     (set! *detail* 0)
     (set! *show-thoughts?* #f)
-    (check-equal "the work before an answer is one row that counts it; what it changed stays in view"
-                 (plain)
-                 '("" " ┃ go" "" " ▸ 2 commands, 1 failed · 2 thoughts" "   ± x" "   - a" "   + b" "" "   done"))
+    (check-equal "only failed commands and net files are visible below a folded run"
+                 (map (lambda (r) (one-line-summary r 80)) (plain))
+                 '("" "┃ go" "" "▸ 2 commands · 1 failed · 1.5s · 1 file" "✗ sed -i s/a/b/ x exit 2 · 1.5s"
+                   "boom" "▸ ± x" "" "done"))
+    (tui-click-row! ts 6)
+    (change-patch-set! file "- a\n+ b")
+    (check-equal "the file expands independently of the commands" (take (drop (plain) 6) 3) '(" ▾ ± x" "   - a" "   + b"))
+    (tui-click-row! ts 6)
+    (check-equal "closing a file releases the patch" (change-patch file) #f)
     (check-equal "a click on a row that heads nothing does nothing" (tui-click-row! ts 1) #f)
     ;; the mouse: press and release in one place, on the row of the count
     (ts-content-vec-set! ts (tui-build-transcript-lines ts 80))
     (tui-handle-mouse! ts 0 6 3 #f)
     (tui-handle-mouse! ts 0 6 3 #t)
-    (check-true "a click on the count unfolds the run" (flipped? (ts-flips ts) 'block a))
+    (check-true "a click on the count unfolds the run" (flipped? (ts-flips ts) 'block c1))
     (check-true "and selects nothing" (not (ts-sel-anchor ts)))
-    (check-equal "each command with the end of its output, each thought as a row"
-                 (plain)
-                 '("" " ┃ go" "" " ▾ 2 commands, 1 failed · 2 thoughts"
-                   " ▸ thought, 1 line"
-                   " ✓ make test" "   … 3 lines above" "   4" "   5" ""
-                   " ✗ sed -i s/a/b/ x" "   boom" "   ± x" "   - a" "   + b" ""
-                   " ▸ thought, 1 line" "" "   done"))
+    (check-equal "each command with the end of its output, no hidden thought rows"
+                 (map (lambda (r) (one-line-summary r 80)) (plain))
+                 '("" "┃ go" "" "▾ 2 commands · 1 failed · 1.5s · 1 file"
+                   "✓ make test" "… 3 lines above" "4" "5" ""
+                   "✗ sed -i s/a/b/ x exit 2 · 1.5s" "boom" "▸ ± x" "" "done"))
     (check-true "the view no longer follows the end" (not (ts-follow-end? ts)))
     (tui-click-row! ts 4)
-    (check-equal "a click on a thought shows it" (list-ref (plain) 4) " ▾ first thought")
-    (tui-click-row! ts 5)
-    (check-equal "a click on a command shows all it printed" (list-ref (plain) 6) " │ 1")
+    (check-equal "a click on a command shows all it printed" (list-ref (plain) 5) " │ 1")
     (check-equal "the row that counts the hidden lines is a handle too"
-                 (begin (tui-click-row! ts 5) (plain) (tui-click-row! ts 6) (list-ref (plain) 6))
+                 (begin (tui-click-row! ts 4) (plain) (tui-click-row! ts 5) (list-ref (plain) 5))
                  " │ 1")
     (tui-click-row! ts 3)
     (check-equal "a second click on the count folds the run again" (length (plain)) 9)
     (tui-set-detail! ts 1)
     (check-true "ctrl+o shows every command and counts nothing"
-                (and (member " ✓ make test" (plain)) (not (member " ▸ 2 commands, 1 failed · 2 thoughts" (plain))) #t))
+                (and (member " ✓ make test" (plain)) (not (any (lambda (r) (str-contains? r "commands")) (plain)))))
     (tui-set-detail! ts 2)
     (check-true "once more, and each command is in full" (and (member " │ 5" (plain)) #t))
     (tui-set-detail! ts 0)
     (tui-set-show-thoughts! ts #t)
     (check-equal "thoughts that are shown stand where they occur, outside the count"
                  (list (list-ref (plain) 3) (list-ref (plain) 5))
-                 '(" ▾ first thought" " ▸ 2 commands, 1 failed"))
+                 '(" ▾ first thought" " ▸ 2 commands · 1 failed · 1.5s · 1 file"))
     (tui-set-show-thoughts! ts #f)
     (let ((c3 (make-tool-item "c3" "bash" "sleep 9" 120 'pending "" #f (now-ms))))
       (tui-append-item! ts c3)
@@ -1118,7 +1199,7 @@
                          (string=? (cadr rows) " ▸ 1 command")))))
     (let ((a (tui-build-transcript-lines ts 80))
           (b (tui-build-transcript-lines ts 80)))
-      (check-true "the rows of what a run changed are drawn once and kept" (eq? (vector-ref a 5) (vector-ref b 5))))
+      (check-true "the rows of what a run changed are drawn once and kept" (eq? (vector-ref a 6) (vector-ref b 6))))
     (tui-flash! ts "copied" 5000)
     (tui-flash! ts "spinner · dots" 5000)
     (check-equal "notes stack, the newest first"
@@ -1126,15 +1207,11 @@
     (check-equal "a note says what it is about, then the rest"
                  (strip-terminal-sequences (render-note "spinner · dots" #f 40)) "spinner dots"))
   (let* ((same (lambda (s) s))
-         (left (list (vector 0 "~/dev/74k1/collar (0cc727e)" same) (vector 4 "whats your system prompt" same)
+         (left (list (vector 0 "~/dev/74k1/collar (0cc727e)" same)
                      (vector 1 "ctx 11.6K" same) (vector 0 "1 job ↓" same)))
          (right "deepseek/deepseek-v4.1-flash · xhigh"))
-    (check-true "a last line that is too narrow cuts the session's name short"
-                (let ((l (format-footer-line left right " · " 98)))
-                  (and (str-contains? l "whats y… · ctx 11.6K · 1 job ↓") (= (visible-width l) 98))))
-    (check-true "narrower, the name goes, and the context and the jobs stay"
-                (let ((l (format-footer-line left right " · " 90)))
-                  (and (str-contains? l "(0cc727e) · ctx 11.6K · 1 job ↓") (not (str-contains? l "whats")))))
+    (check-true "the path, context and jobs fit together"
+                (str-contains? (format-footer-line left right " · " 90) "(0cc727e) · ctx 11.6K · 1 job ↓"))
     (check-true "the jobs are the last to go"
                 (str-contains? (format-footer-line left right " · " 60) "1 job ↓")))
   (let ((ts (tui-state-new (load-config '()) 80 24 #f)))
@@ -1184,9 +1261,83 @@
                                   ("api" . "openai-chat")
                                   ("apiKey" . "sk-test")
                                   ("models" . ("m"))))))))
+    (let* ((ts (tui-state-new cfg 100 24 #f))
+           (initial (tui-title ts))
+           (dir (make-pathname (sessions-root) "named-test"))
+           (auto (make-pathname (sessions-root) "automatic-test")))
+      (check-equal "no exit note without a saved session" (tui-exit-note ts) #f)
+      (cfg-session-dir-set! cfg dir)
+      (session-append-user! (tui-ensure-session! ts) "review config\nsecond line")
+      (check-true "the first prompt sets the terminal title" (str-suffix? ": review config" (tui-title ts)))
+      (tui-handle-slash! ts "/name review changes")
+      (check-true "renaming moves the session to Named" (json-alist-ref (session-read-meta dir) "named" #f))
+      (check-true "the name is in the title, not the footer"
+                  (and (str-suffix? ": review changes" (tui-title ts))
+                       (not (str-contains? (tui-render-footer ts 200) "review changes"))))
+      (tui-handle-slash! ts "/clear")
+      (check-equal "clear restores the startup title" (tui-title ts) initial)
+      (check-equal "exit after clear points to the saved transcript without its contents" (tui-exit-note ts)
+                   (string-append "Transcript: " dir "/transcript.json\nContinue: collar -c named-test\n"))
+      (cfg-session-dir-set! cfg auto)
+      (session-append-user! (tui-ensure-session! ts) "review tests")
+      (check-equal "a first prompt does not count as an explicit name" (json-alist-ref (session-read-meta auto) "named" #t) #f)
+      (tui-handle-slash! ts "/resume")
+      (tui-handle-key! ts "review")
+      (check-equal "Named shows explicit names" (map (lambda (c) (vector-ref c 0)) (pk-shown (ts-picker ts))) (list dir))
+      (tui-handle-key! ts 'tab)
+      (check-equal "Automatic uses the same filter" (list (pk-query (ts-picker ts)) (vector-ref (car (pk-shown (ts-picker ts))) 0))
+                   (list "review" auto))
+      (tui-handle-key! ts 'tab)
+      (tui-handle-key! ts 'enter)
+      (check-true "resume restores the title and naming origin" (and (ss-named? (ts-session ts)) (str-suffix? ": review changes" (tui-title ts))))
+      (ss-name-set! (ts-session ts) "safe\x07\x1b]2;bad\x07\n\xc2\x9c")
+      (check-true "session data cannot send terminal control sequences" (str-suffix? ": safe   " (tui-title ts)))
+      (cfg-session-dir-set! cfg #f)
+      (tui-handle-slash! ts "/clear")
+      (tui-handle-slash! ts "/name empty first")
+      (let ((first (ss-dir (ts-session ts))))
+        (tui-handle-slash! ts "/clear")
+        (tui-handle-slash! ts "/name empty second")
+        (check-true "clearing and naming immediately creates a separate session"
+                    (not (string=? first (ss-dir (ts-session ts)))))
+        (tui-resume! ts first)
+        (check-equal "a session named before its first prompt can be resumed" (ss-name (ts-session ts)) "empty first")
+        (check-true "the exit note follows the resumed session" (str-contains? (tui-exit-note ts) first)))
+      (let ((custom (make-pathname tmp "session with spaces")))
+        (tui-handle-slash! ts "/clear")
+        (cfg-session-dir-set! cfg custom)
+        (tui-handle-slash! ts "/name custom")
+        (check-equal "a custom directory is resumable" (session-find custom) custom)
+        (check-true "the continue command quotes custom session directories"
+                    (str-suffix? (string-append " -c '" custom "'\n") (tui-exit-note ts)))
+        (cfg-session-dir-set! cfg #f)))
+    (let* ((ts (tui-state-new cfg 80 24 #f))
+           (ss (tui-ensure-session! ts))
+           (calls (map (lambda (id) (vector id "sh" '(("command" . "sleep 30")) "{\"command\":\"sleep 30\"}"))
+                       '("running" "queued"))))
+      (session-append-user! ss "start work")
+      (session-append-assistant! ss "" "" calls)
+      (ts-vcs-set! ts #f)
+      (ts-pending-tcs-set! ts calls)
+      (tui-run-begin! ts)
+      (tui-start-next-tool! ts)
+      (tui-cancel-active! ts #t)
+      (let* ((saved (session-load! cfg (ss-dir ss) #t))
+             (items (vector->list (ss-items-vec saved)))
+             (tools (filter (lambda (it) (eq? (vector-ref it 0) 'tool))
+                            (transcript->display-items (ss-items-vec saved) "sh"))))
+        (check-equal "exit pairs each shell call with a result before resume"
+                     (map (lambda (it) (json-alist-ref it "tool_call_id" #f)) (cddr items)) '("running" "queued"))
+        (check-equal "resuming never shows interrupted commands as running" (map (lambda (it) (vector-ref it 5)) tools)
+                     '(error error))))
     (let ((ss (session-create! cfg #f)))
       (session-append-user! ss "hi")
       (check-equal "with no edit pending there is nothing to go back to" (vector-length (ss-prev-items-vec ss)) 0)
+      (let* ((path (ss-transcript-path ss)) (saved (read-file-string path)))
+        (check-equal "an unchanged transcript needs no action" (session-check-transcript-edit! ss) #f)
+        (write-file-atomic! path "{\"items\":false}" #o600)
+        (check-true "a non-array edit is rejected" (string? (session-check-transcript-edit! ss)))
+        (check-equal "the previous transcript is restored on disk" (read-file-string path) saved))
       (write-file-atomic! (ss-transcript-path ss) "[{\"role\":\"user\",\"content\":\"short\"}]" #o600)
       (check-equal "the model's edit of its transcript is adopted" (session-check-transcript-edit! ss) 'adopted)
       (check-equal "and the transcript from before it is kept" (vector-length (ss-prev-items-vec ss)) 1)
@@ -1261,15 +1412,54 @@
       (check-equal "and the list stays on it" (me-id (mp-selected-model mp)) "zeta")
       (tui-handle-model-panel-key! ts 'alt-up)
       (check-equal "alt+up moves it up among the favourites" *favourites* '("local/zeta" "openai/astra"))
-      (check-true "a favourite shows its star and the place alt+number takes" (row-with "★ 1  zeta"))
+      (check-true "a favourite has a star and no number" (row-with "★ zeta"))
       (check-true "the model in use says so, and the others when they were last used"
                   (and (row-with "in use") (row-with "now")
                        (row-with (fmt-ago (- (now-epoch) 500)))))
-      (check-equal "a key that is alt and a digit is a place among the favourites" (map alt-digit '(alt-1 alt-9 alt-0 alt-up tab)) '(1 9 #f #f #f))
-      (tui-handle-model-panel-key! ts 'alt-2)
-      (check-equal "alt+2 takes the second favourite and closes the list"
-                   (list (cfg-provider cfg) (cfg-model cfg) (ts-model-panel ts)) '("openai" "astra" #f)))
+      (let ((before (cfg-model cfg)) (digits "\x1b0\x1b1\x1b2\x1b3\x1b4\x1b5\x1b6\x1b7\x1b8\x1b9"))
+        (ts-in-buf-set! ts digits)
+        (tui-drain-input! ts)
+        (check-true "Alt and a digit leave the picker alone" (and (eq? (ts-model-panel ts) mp) (equal? before (cfg-model cfg))))
+        (tui-handle-key! ts 'esc)
+        (ts-in-buf-set! ts digits)
+        (tui-drain-input! ts)
+        (check-equal "Alt and a digit do not select a favourite or type text"
+                     (list (cfg-model cfg) (ed-text (ts-editor ts)) (ts-flash-msg ts)) (list before "" #f))))
     (favourites-set! '()))
+
+  (for-each
+   (lambda (style)
+     (set-style! style)
+     (let* ((ts (tui-state-new (load-config '()) 40 20 #f))
+            (bad (make-tool-item "t" "sh" "make test" 60 'error "failed\n" #t #f))
+            (file (make-file-change "+" '("new.txt") "a" "b" #f)))
+       (vector-set! bad 10 7)
+       (tui-append-item! ts bad)
+       (tui-append-item! ts (vector 'changes "a" "b" (list file)))
+       (let ((default (tui-build-transcript-lines ts 26)))
+         (set-palette! "terminal")
+         (let* ((rows (vector->list (tui-build-transcript-lines ts 26)))
+                (all (str-join (append rows (render-startup-header "collar" 80)
+                                       (render-thinking-slider 40 '("off" "high" "max") "max" "" 500)) "")))
+           (check-true "the terminal palette does not force RGB values"
+                       (and (not (str-contains? all "38;2;")) (not (str-contains? all "48;2;"))
+                            (str-contains? all "\x1b[91m")))
+           (check-true "palette changes invalidate cached command rows" (not (string=? (vector-ref default 2) (list-ref rows 2))))
+           (check-true "narrow folded failures keep the exit code and fit"
+                       (and (str-contains? (strip-terminal-sequences (list-ref rows 2)) "exit 7")
+                            (not (any (lambda (line) (> (visible-width line) 26)) rows))))
+           (check-true "file handles work in both layouts" (and (tui-click-row! ts 4) (flipped? (ts-flips ts) 'file file))))
+         (for-each
+          (lambda (name error-code)
+            (set-palette! name)
+            (set-style! style)
+            (check-true "named palettes color cached failures in either layout"
+                        (str-contains? (vector-ref (tui-build-transcript-lines ts 26) 2) error-code))
+            (check-true "all semantic colors are defined" (not (any (lambda (role) (not (assq (car role) *palette*))) *snqn-palette*))))
+          '("Nord" "Gruvbox Dark" "Catppuccin Mocha" "Solarized Light")
+          '("38;2;191;97;106m" "38;2;251;73;52m" "38;2;243;139;168m" "38;2;220;50;47m"))
+         (set-palette! "default"))))
+   '(rail tags))
 
   ;;; 17. The tags style, and rows that are drawn once
   (set-style! 'tags)
@@ -1281,10 +1471,9 @@
       (check-equal "and text starts after a gutter of five" cur-c 5)))
   (let ((ok (make-tool-item "c" "bash" "make" 120 'success "done\n" #f #f))
         (bad (make-tool-item "c" "bash" "make" 120 'error "boom\n" #t #f)))
-    (vector-set! ok 11 '(("+" . "Makefile")))
-    (check-equal "a command that worked is tagged OK, and its change MOD"
+    (check-equal "a command that worked is tagged OK"
                  (map strip-terminal-sequences (cdr (tool-rows ok 'preview)))
-                 '("  OK make" "     done" " MOD + Makefile"))
+                 '("  OK make" "     done"))
     (check-true "a failure is tagged ERR"
                 (str-prefix? " ERR make" (strip-terminal-sequences (cadr (tool-rows bad 'preview))))))
   (check-equal "an answer starts in the same column"

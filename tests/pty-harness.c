@@ -153,8 +153,8 @@ static int run_smoke(char **argv) {
         fprintf(stderr, "smoke FAIL: did not receive initial sync frame\n");
         goto fail;
     }
-    if (!strstr(buf, "\x1b[?1049h")) {
-        fprintf(stderr, "smoke FAIL: missing alt-screen enter sequence\n");
+    if (!strstr(buf, "\x1b[22;2t\x1b[?1049h") || !strstr(buf, "\x1b]2;")) {
+        fprintf(stderr, "smoke FAIL: missing alt-screen entry or window title\n");
         goto fail;
     }
     if (!strstr(buf, "USR") && !strstr(buf, "\xe2\x94\x83")) { /* the prompt: USR, or the rail ┃ */
@@ -202,11 +202,11 @@ static int run_smoke(char **argv) {
         goto fail;
     }
 
-    /* Open /spinner picker and close with Esc */
+    /* Open the spinner picker from settings and close it with Esc. */
     len = 0; buf[0] = '\0';
-    write_all(master, "/spinner\r");
+    write_all(master, "/settings\r\x1b[B\x1b[B\x1b[B\x1b[B\r");
     if (!read_until(master, buf, 262144, &len, "shuffle", 2000)) {
-        fprintf(stderr, "smoke FAIL: /spinner picker did not open\n");
+        fprintf(stderr, "smoke FAIL: settings did not open the spinner picker\n");
         goto fail;
     }
     write_all(master, "\x1b");
@@ -276,17 +276,30 @@ static int run_smoke(char **argv) {
         fprintf(stderr, "smoke FAIL: the screen did not come back after the pager\n");
         goto fail;
     }
-    if (!strstr(buf, "\x1b[?1049l") || !strstr(buf, "smoke-shell")) {
+    if (!strstr(buf, "\x1b[?1049l") || !strstr(buf, "smoke-shell") || strstr(buf, "Continue: ")) {
         fprintf(stderr, "smoke FAIL: the pager did not get the terminal and the output\n");
         goto fail;
     }
     usleep(200000);
 
+    len = 0; buf[0] = '\0';
+    write_all(master, "/name test-session\r");
+    if (!read_until(master, buf, 262144, &len, ": test-session\x1b\\", 2000)) {
+        fprintf(stderr, "smoke FAIL: /name did not update the window title\n");
+        goto fail;
+    }
+
     /* Clean exit via /quit */
     len = 0; buf[0] = '\0';
     write_all(master, "/quit\r");
-    if (!read_until(master, buf, 262144, &len, "\x1b[?1049l", 2000)) {
-        fprintf(stderr, "smoke FAIL: missing alt-screen exit sequence on /quit\n");
+    if (!read_until(master, buf, 262144, &len, "\x1b[?1049l\x1b[23;2t", 2000)) {
+        fprintf(stderr, "smoke FAIL: missing alt-screen exit or title restore on /quit\n");
+        goto fail;
+    }
+
+    if (!read_until(master, buf, 262144, &len, "Continue: collar -c s-", 2000) ||
+        !strstr(buf, "Transcript: ") || !strstr(buf, "/transcript.json")) {
+        fprintf(stderr, "smoke FAIL: missing transcript path or continue command\n");
         goto fail;
     }
 

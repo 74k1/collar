@@ -27,8 +27,6 @@ SRCS := \
 	src/spinners.scm \
 	src/render.scm \
 	src/providers.scm \
-	src/kb.scm \
-	src/rlm.scm \
 	src/jobs.scm \
 	src/changes.scm \
 	src/images.scm \

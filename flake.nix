@@ -21,7 +21,7 @@
         in
         rec {
           collar-core = pkgs.callPackage ./nix/collar.nix { };
-          # difftastic draws what a command changed; collar uses it when it is on PATH
+          # /settings can select difftastic to draw a file's patch.
           collar = self.lib.mkCollar { inherit pkgs; extraShellPackages = [ pkgs.difftastic ]; };
           default = collar;
         });

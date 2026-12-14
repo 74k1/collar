@@ -14,15 +14,14 @@ CHICKEN Scheme 5, one native binary, no eggs. Formerly `scsh`.
 - appends one meter line per turn: turn, context, tokens in and out, cost, minutes
 - decides nothing else
 
-A few programs ride on that shell, so the tool count stays at one:
+The same system prompt describes the runtime in the terminal and in a pipe. Put personal
+preferences in `~/.config/collar/AGENTS.md` and project instructions in the repository's
+`AGENTS.md`. Set `COLLAR_NO_AGENTS_MD=1` to skip both.
 
-- `collar kb`: symbolic memory. Facts, Horn/Datalog rules, `why` proofs.
-- `collar rlm`: recursive calls over data that stays on disk.
-- `collar bg`, `jobs`, `wait`, `kill`: commands that outlive the call that started them.
-
-And one stands around it: `collar goal <check> -p <prompt>` runs collar until the check
-passes, a stated number of times at most. The loop itself keeps one rule: a turn without
-a command ends the run.
+An answer without a command ends the run. If the provider reports an output limit
+or returns neither an answer nor a command, collar reports an error and counts the
+reported tokens. `collar goal <check> -p <prompt>` runs collar until the check passes
+or the attempt limit is reached.
 
 ## As a Unix program
 
@@ -47,12 +46,10 @@ collar kill $n                                 # the job and everything it start
 
 - stdout is the answer, or one JSON object per line with `--json`. Diagnostics go to stderr.
 - exit status: 0 answered, 1 failed.
-- success is quiet. `collar kb assert` prints the new fact id and nothing else.
 - everything is a file:
   `~/.config/collar/config.sexp`,
-  `~/.local/state/collar/sessions/<id>/{transcript,meta,meter}.json`,
-  `~/.local/state/collar/jobs/<n>/{cmd,session,pid,log,rc}`,
-  `.collar/kb.sexp`.
+  `~/.local/state/collar/sessions/<id>/{transcript,meta}.json`,
+  `~/.local/state/collar/jobs/<n>/{cmd,session,pid,log,rc}`.
 
 `man/collar.1` is the reference: `man -l man/collar.1`.
 
@@ -60,25 +57,24 @@ collar kill $n                                 # the job and everything it start
 
 After [lazydsh](https://github.com/nuskey8/lazydsh): one column, no frames. The first character of a row says what the row is. An empty session shows the mark, a collar in braille, and nothing else; your first message takes its place.
 
-What the model does before it answers is counted, not shown: a run of commands and thoughts is one row, and under it only what those commands changed. A click on a row that can show more unfolds it; a second click folds it again.
+Successful commands fold into one row. Failures stay visible with their exit status and the end of their output. Click the count to see each command. Click a file to see its patch.
 
 | you see | it answers |
 |---|---|
 | `┃ text` | what you said, and where you type |
-| `▸ 7 commands, 1 failed · 2 thoughts` | what it did to get to its answer; click it, or `Ctrl+O`, to see |
-| `+ file`, `- file`, `± file` and a diff | the file a command added, deleted or changed in the working copy; always in view |
+| `▸ 7 commands · 1 failed · 12s · 2 files` | command count, failures, time spent running commands and number of changed files |
+| `▸ + file`, `▸ - file`, `▸ ± file` | a file added, deleted or changed during the run |
 | `· command`, `12s / 120s` | what has been running for a second or more, for how long, against its timeout |
 | `✓ command`, and a time at the right | in an unfolded run: what it ran, that it worked, how long it took if that was long |
 | `✗ command`, `exit 2` | what failed, and how |
 | three lines under a command | the end of what it printed; the reason, in red, if it failed. Click the command for all of it |
-| `▸ thought, 12 lines` | its reasoning; click it, or `Ctrl+T` for all thoughts |
 | `! command` and its output | what you ran yourself, and the model will see |
 | `!! command` and its output | what you ran yourself, and the model will not |
 | a dim `┃ text` | a note from collar itself |
 | a spinner, a label, `(12s · ↑14.2K ↓40 · ~85 tok/s)` | that it is working: for how long, on how many tokens, how fast |
-| `6s · ↑29.1K ↓623 · 48 tok/s` | that the run is over, and what it took |
 | a few words at the bottom right | that a key or the mouse did something (`copied`); they go away by themselves |
-| the last line | where you are, the session, context, cost, jobs that run; and who answers |
+| the last line | path, context, cost, running jobs, model and thinking level |
+| the terminal title | `path: session name` |
 
 | key | does |
 |---|---|
@@ -92,10 +88,9 @@ What the model does before it answers is counted, not shown: a run of commands a
 | `Down` | in an empty prompt: the session's jobs, and the end of the picked one's log |
 | `Ctrl+O` | more of the work: each command with the end of its output, then with forty lines of it, then the count again |
 | `Alt+O` | all that the last command printed, in `$PAGER`; the run goes on behind it |
-| `Ctrl+T` | show thoughts in full where they occur, or fold them again |
-| a click | on the row of a count, a command or a thought: unfold it, or fold it again |
+| `Ctrl+T` | show or hide reasoning, hidden by default |
+| a click | expand or fold a run, command, file or visible thought |
 | `Ctrl+L` | model picker: `Ctrl+F` stars a favourite, `Alt+↑↓` orders them, `Tab` sorts (yours, recent, name), `Ctrl+S` saves the default, `Alt+R` refetches the list |
-| `Alt+1` … `Alt+9` | use the favourite in that place, from anywhere |
 | `Alt+T` | cycle effort |
 | `Ctrl+C` | clear the prompt; twice to leave. `Ctrl+D` leaves |
 
@@ -107,13 +102,13 @@ the start of the line leaves the mode.
 **Commands.** Type `/` and the commands are listed above the prompt with what each does;
 `Tab` completes, and `Enter` runs the one the list points at, so `/lo` and `Enter` is
 `/login`: `/models`, `/thinking`, `/login`, `/logout`, `/resume [id]`, `/name [text]`,
-`/clear`, `/jobs`, `/settings`, `/transcript`, `/spinner`, `/label`, `/kb`, `/help`, `/quit`.
+`/clear`, `/jobs`, `/settings`, `/transcript`, `/help`, `/quit`.
 
-**Changes.** In a jj or git working copy collar snapshots before and after each command the
-model runs. A command that changed files shows them, each after `+` (new), `-` (gone) or
-`±` (changed), and their diff as jj or git draws it. `/settings` has it drawn by
-[difftastic](https://difftastic.wilfred.me.uk/) instead when `difft` is on `PATH`; the
-package nix builds puts it there. Nothing of this is sent to the model.
+**Changes.** Collar compares the working copy before the first command with the latest
+snapshot from jj or Git. Each file appears once. Reverted edits disappear. Click a file
+to load its patch for that run, even after a later run changes it again.
+If `difft` is on `PATH`, select [Difftastic](https://difftastic.wilfred.me.uk/) in
+`/settings` to draw patches. The Nix package includes it. The model receives none of this.
 
 **Images.** `Ctrl+V` attaches the image on the clipboard; a pasted or dropped path of an
 image file attaches the file. Either leaves `[Image #1]` in the prompt and a row above it
@@ -139,16 +134,14 @@ take from the record is the model's to decide, with the shell it already has.
 **Questions.** There is no ask-the-user tool. A reply without a command ends the run, so
 the model asks and stops, and you answer.
 
-**Style.** The glyphs above are the rail style in the snqn palette, the default. `/settings`
-switches to the tags style, which marks the same rows with words of three letters (`USR`,
-`OK`, `ERR`, `RUN`, `MOD`, `SYS`) in black, white and four signal colours. A style is a
-palette and one table of what stands in the gutter.
+**Style.** The `rail` layout uses glyphs. The `tags` layout uses `USR`, `OK`, `ERR`,
+`RUN` and `SYS`. In `/settings`, use Left and Right on `palette` to choose the layout
+default, your terminal’s 16 ANSI colors, Nord, Gruvbox Dark, Catppuccin Mocha or
+Solarized Light. Changing the layout keeps your palette selection.
 
-**Settings.** `/settings` also keeps how collar starts: commands counted, shown, or shown
-with their output; thoughts folded or shown; text as wide as the terminal or at most 80,
-100 or 120 columns.
+**Settings.** Open `/settings` to preview and select a spinner or label. You can also
+set command detail, show reasoning and limit text to 80, 100 or 120 columns.
 
-All 109 spinners and 573 labels are here (`/spinner`, `/label`).
 A model list is refetched at most once every five minutes and only while the picker is
 open; a provider that has no list yet is asked when the picker opens.
 
@@ -165,9 +158,18 @@ running.
 
 ## Sessions
 
-A session is a directory. It names itself after its first prompt; `/name` renames it.
+When you leave fullscreen, collar prints the path to the last saved `transcript.json`
+and the command to continue that session, `collar -c <id>`. It does not print the
+conversation. If you used `--session` outside the session list, the command uses the
+absolute directory path instead of an ID.
+
+The first prompt supplies the session name unless you set it with `/name`.
+In `/resume`, press `Tab` to switch between **Named** and **Automatic** without losing
+your filter. Older sessions without a recorded naming method appear under **Automatic**.
 `collar -c` continues the latest one started in this directory, `collar -c <id>` a
 particular one (an id, the tail of an id, or a name), and `collar --resume` asks which.
+If a shell command runs `collar -p`, the child gets its own transcript and meter by default.
+The parent does not count the child's tokens or cost.
 
 ## Build
 
@@ -183,4 +185,4 @@ build it again.
 
 ## Not here yet
 
-A bell when a run ends, a cost budget. Mermaid diagrams drawn in the terminal.
+A bell when a run ends, a cost budget.

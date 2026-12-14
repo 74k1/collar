@@ -114,15 +114,16 @@
 ;;; Build JSON request payload for the active provider protocol.
 ;;; items-vec: vector of provider-native message/input objects.
 (define (prov-build-request proto model system-prompt items-vec shell-name
-                            #!key (max-tokens 16384) (stream? #t) (include-tool? #t)
-                                  (provider #f) (thinking "off"))
-  (let ((th (if (string? thinking) thinking "off")))
+                            #!key (provider #f) (thinking "off"))
+  (let ((th (if (string? thinking) thinking "off"))
+        (max-tokens 16384)
+        (tools (vector (prov-tool-schema proto shell-name))))
     (case proto
       ((claude-code)
        `((model    . ,model)
          (system   . ,system-prompt)
          (messages . ,items-vec)
-         (tools    . ,(if include-tool? (vector (prov-tool-schema 'claude-code shell-name)) #()))
+         (tools    . ,tools)
          (thinking . ,th)))
       ((anthropic)
        (let* ((budget (anthropic-thinking-budget th))
@@ -132,12 +133,10 @@
             ("max_tokens" . ,mtok)
             ("system" . ,system-prompt)
             ("messages" . ,items-vec)
-            ("stream" . ,stream?))
+            ("stream" . #t)
+            ("tools" . ,tools))
           (if budget
               `(("thinking" . (("type" . "enabled") ("budget_tokens" . ,budget))))
-              '())
-          (if include-tool?
-              `(("tools" . ,(vector (prov-tool-schema 'anthropic shell-name))))
               '()))))
       ((codex)
        (let ((eff (responses-reasoning-effort th)))
@@ -146,12 +145,10 @@
             ("instructions" . ,system-prompt)
             ("input" . ,items-vec)
             ("store" . #f)
-            ("stream" . #t))
+            ("stream" . #t)
+            ("tools" . ,tools))
           (if eff
               `(("reasoning" . (("effort" . ,eff) ("summary" . "auto"))))
-              '())
-          (if include-tool?
-              `(("tools" . ,(vector (prov-tool-schema 'codex shell-name))))
               '()))))
       ((openai-responses)
        (let ((eff (responses-reasoning-effort th)))
@@ -160,12 +157,10 @@
             ("instructions" . ,system-prompt)
             ("input" . ,items-vec)
             ("max_output_tokens" . ,max-tokens)
-            ("stream" . ,stream?))
+            ("stream" . #t)
+            ("tools" . ,tools))
           (if eff
               `(("reasoning" . (("effort" . ,eff) ("summary" . "auto"))))
-              '())
-          (if include-tool?
-              `(("tools" . ,(vector (prov-tool-schema 'openai-responses shell-name))))
               '()))))
       (else
        ;; openai-chat / openrouter
@@ -198,20 +193,16 @@
           `(("model" . ,model)
             ("messages" . ,msgs)
             ("max_tokens" . ,max-tokens)
-            ("stream" . ,stream?))
-          reason-fields
-          (if stream?
-              `(("stream_options" . (("include_usage" . #t))))
-              '())
-          (if include-tool?
-              `(("tools" . ,(vector (prov-tool-schema 'openai-chat shell-name))))
-              '())))))))
+            ("stream" . #t)
+            ("stream_options" . (("include_usage" . #t)))
+            ("tools" . ,tools))
+          reason-fields))))))
 
 ;;; Streaming request handle
 (define-record-type prov-stream
   (make-prov-stream proto pid fd req-path cfg-path relay-pid extra-files
                     line-buf raw-acc text-acc thinking-acc
-                    tool-blocks cur-event http-status
+                    tool-blocks http-status stop-reason
                     in-tok cached-tok out-tok
                     on-text on-thinking done?)
   prov-stream?
@@ -228,8 +219,8 @@
   (thinking-acc ps-thinking-acc ps-thinking-acc-set!)
   ;; alist of (index . (vector id name args-acc-list))
   (tool-blocks  ps-tool-blocks  ps-tool-blocks-set!)
-  (cur-event    ps-cur-event    ps-cur-event-set!)
   (http-status  ps-http-status  ps-http-status-set!)
+  (stop-reason  ps-stop-reason  ps-stop-reason-set!)
   (in-tok       ps-in-tok       ps-in-tok-set!)
   (cached-tok   ps-cached-tok   ps-cached-tok-set!)
   (out-tok      ps-out-tok      ps-out-tok-set!)
@@ -356,11 +347,8 @@
             (error "claude-code: relay failed to bind loopback port"))
           (let* ((relay-url (string-append "http://127.0.0.1:" (number->string rport) "/" token))
                  (mcp-cfg (json->string
-                           `(("mcpServers"
-                              . ,(if (> (vector-length tools-vec) 0)
-                                     `(("collar" . (("command" . ,self-bin)
-                                                  ("args" . ,(vector "_inert-tool" tools-path)))))
-                                     '())))))
+                           `(("mcpServers" . (("collar" . (("command" . ,self-bin)
+                                                          ("args" . ,(vector "_inert-tool" tools-path)))))))))
                  (eff (cond
                         ((string=? thinking "off") #f)
                         ((string=? thinking "minimal") "low")
@@ -423,7 +411,7 @@
                   (fd-close! cwfd)
                   (make-prov-stream 'claude-code cpid cfd #f #f rpid
                                     (list sys-path tools-path hist-path)
-                                    "" '() '() '() '() "" 0
+                                    "" '() '() '() '() 0 #f
                                     0 0 0
                                     on-text on-thinking #f)))))))))
 
@@ -483,7 +471,7 @@
                 (error "prov-start-stream!: failed to spawn curl"))
               (make-prov-stream proto (vector-ref proc 0) (vector-ref proc 1)
                                 req-path cfg-path -1 '()
-                                "" '() '() '() '() "" 0
+                                "" '() '() '() '() 0 #f
                                 0 0 0
                                 on-text on-thinking #f))))))
 
@@ -557,7 +545,9 @@
            ((string=? dt "input_json_delta")
             (ps-append-tool-args! ps idx (json-alist-ref d "partial_json" ""))))))
       ((string=? t "message_delta")
-       (let ((u (json-alist-ref obj "usage" '())))
+       (let ((u (json-alist-ref obj "usage" '()))
+             (reason (json-alist-ref (json-alist-ref obj "delta" '()) "stop_reason" #f)))
+         (when (string? reason) (ps-stop-reason-set! ps reason))
          (when (json-object? u)
            (let ((out-t (json-alist-ref u "output_tokens" #f)))
              (when (number? out-t) (ps-out-tok-set! ps out-t)))))))))
@@ -575,8 +565,10 @@
   (let ((choices (json-alist-ref obj "choices" #f)))
     (when (and (vector? choices) (> (vector-length choices) 0))
       (let* ((c0 (vector-ref choices 0))
+             (reason (json-alist-ref c0 "finish_reason" #f))
              (delta (or (json-alist-ref c0 "delta" #f)
                         (json-alist-ref c0 "message" #f))))
+        (when (string? reason) (ps-stop-reason-set! ps reason))
         (when (and delta (json-object? delta))
           (let ((txt (json-alist-ref delta "content" #f))
                 (rsn (or (json-alist-ref delta "reasoning_content" #f)
@@ -595,6 +587,23 @@
                        (args (if (json-object? fn) (json-alist-ref fn "arguments" "") "")))
                   (ps-ensure-tool-block! ps idx id name)
                   (ps-append-tool-args! ps idx args))))))))))
+
+;; A Responses stream puts the same status and usage in its final event as a plain JSON response.
+(define (ps-finish-responses! ps resp status)
+  (let ((u (json-alist-ref resp "usage" #f)))
+    (cond
+      ((member status '("response.failed" "failed")) (ps-stop-reason-set! ps "response.failed"))
+      ((member status '("response.incomplete" "incomplete"))
+       (let ((reason (json-alist-ref (json-alist-ref resp "incomplete_details" #f) "reason" #f)))
+         (ps-stop-reason-set! ps (if (member reason '("max_output_tokens" "content_filter"))
+                                     reason "response.incomplete")))))
+    (when (json-object? u)
+      (let ((it (json-alist-ref u "input_tokens" 0))
+            (ot (json-alist-ref u "output_tokens" 0))
+            (cached (json-alist-ref (json-alist-ref u "input_tokens_details" #f) "cached_tokens" 0)))
+        (when (number? it) (ps-in-tok-set! ps it))
+        (when (number? cached) (ps-cached-tok-set! ps cached))
+        (when (number? ot) (ps-out-tok-set! ps ot))))))
 
 (define (ps-handle-openai-responses-json! ps obj)
   (let ((t (json-alist-ref obj "type" "")))
@@ -617,17 +626,8 @@
       ((string=? t "response.function_call_arguments.delta")
        (let ((idx (json-alist-ref obj "output_index" 0)))
          (ps-append-tool-args! ps idx (json-alist-ref obj "delta" ""))))
-      ((string=? t "response.completed")
-       (let* ((resp (json-alist-ref obj "response" '()))
-              (u (if (json-object? resp) (json-alist-ref resp "usage" '()) '())))
-         (when (json-object? u)
-           (let* ((it (json-alist-ref u "input_tokens" 0))
-                  (ot (json-alist-ref u "output_tokens" 0))
-                  (idets (json-alist-ref u "input_tokens_details" '()))
-                  (cached (if (json-object? idets) (json-alist-ref idets "cached_tokens" 0) 0)))
-             (when (number? it) (ps-in-tok-set! ps it))
-             (when (number? cached) (ps-cached-tok-set! ps cached))
-             (when (number? ot) (ps-out-tok-set! ps ot)))))))))
+      ((member t '("response.completed" "response.incomplete" "response.failed"))
+       (ps-finish-responses! ps (json-alist-ref obj "response" #f) t)))))
 
 (define (ps-handle-claude-code-line! ps line)
   (let ((obj (json-parse-safe line)))
@@ -666,8 +666,7 @@
           ((str-prefix? "__COLLAR_HTTP_STATUS__:" line)
            (let ((code (string->number (substring line (string-length "__COLLAR_HTTP_STATUS__:")))))
              (when code (ps-http-status-set! ps code))))
-          ((str-prefix? "event:" line)
-           (ps-cur-event-set! ps (str-trim (substring line 6))))
+          ((str-prefix? "event:" line) #f)
           ((str-prefix? "data:" line)
            (let ((payload (str-trim (substring line 5))))
              (unless (or (string=? payload "") (string=? payload "[DONE]"))
@@ -676,7 +675,10 @@
                    (case (ps-proto ps)
                      ((anthropic)              (ps-handle-anthropic-json! ps obj))
                      ((openai-responses codex) (ps-handle-openai-responses-json! ps obj))
-                     (else                     (ps-handle-openai-chat-json! ps obj))))))))
+                     (else                     (ps-handle-openai-chat-json! ps obj)))
+                   (when (or (equal? (json-alist-ref obj "type" #f) "error")
+                             (pair? (json-alist-ref obj "error" #f)))
+                     (ps-stop-reason-set! ps "error")))))))
           (else
            ;; Retain raw non-SSE lines for non-streaming JSON or HTTP error diagnosis
            (when (> (string-length line) 0)
@@ -693,6 +695,7 @@
       (when (and obj (json-object? obj))
         (case (ps-proto ps)
           ((anthropic)
+           (ps-stop-reason-set! ps (json-alist-ref obj "stop_reason" #f))
            (let ((content (json-alist-ref obj "content" #()))
                  (u (json-alist-ref obj "usage" '())))
              (when (vector? content)
@@ -709,9 +712,9 @@
                (ps-in-tok-set! ps (json-alist-ref u "input_tokens" 0))
                (ps-cached-tok-set! ps (json-alist-ref u "cache_read_input_tokens" 0))
                (ps-out-tok-set! ps (json-alist-ref u "output_tokens" 0)))))
-          ((openai-responses)
-           (let ((output (json-alist-ref obj "output" #()))
-                 (u (json-alist-ref obj "usage" '())))
+          ((openai-responses codex)
+           (ps-finish-responses! ps obj (json-alist-ref obj "status" #f))
+           (let ((output (json-alist-ref obj "output" #())))
              (when (vector? output)
                (do ((i 0 (+ i 1))) ((= i (vector-length output)))
                  (let* ((it (vector-ref output i))
@@ -726,10 +729,7 @@
                                 (ps-emit-text! ps (json-alist-ref c "text" ""))))))))
                      ((string=? tp "function_call")
                       (ps-ensure-tool-block! ps i (json-alist-ref it "call_id" "") (json-alist-ref it "name" ""))
-                      (ps-append-tool-args! ps i (json-alist-ref it "arguments" "{}")))))))
-             (when (json-object? u)
-               (ps-in-tok-set! ps (json-alist-ref u "input_tokens" 0))
-               (ps-out-tok-set! ps (json-alist-ref u "output_tokens" 0)))))
+                      (ps-append-tool-args! ps i (json-alist-ref it "arguments" "{}")))))))))
           (else
            (ps-handle-openai-chat-json! ps obj)))))))
 
@@ -777,13 +777,23 @@
 ;;   usage: (vector in-tok cached-tok out-tok)
 (define (prov-stream-result ps)
   (let* ((status (ps-http-status ps))
-         (ok? (and (>= status 200) (< status 300)))
-         (err (if ok?
-                  #f
-                  (let ((raw (str-join (reverse (ps-raw-acc ps)) "\n")))
-                    (if (> (string-length raw) 0)
-                        (string-append "HTTP " (number->string status) ": " raw)
-                        (string-append "HTTP " (number->string status) " (request failed)")))))
+         (reason (ps-stop-reason ps))
+         (text (apply string-append (reverse (ps-text-acc ps))))
+         (err (cond
+                ((not (<= 200 status 299))
+                 (let ((raw (str-join (reverse (ps-raw-acc ps)) "\n")))
+                   (if (> (string-length raw) 0)
+                       (string-append "HTTP " (number->string status) ": " raw)
+                       (string-append "HTTP " (number->string status) " (request failed)"))))
+                ((member reason '("length" "max_tokens" "max_output_tokens"))
+                 (string-append "Model reached its output limit"
+                                (if (> (ps-out-tok ps) 0) (string-append " (" (number->string (ps-out-tok ps)) " tokens)") "")
+                                ". Try a smaller task or lower the thinking level."))
+                ((member reason '("content_filter" "error" "response.incomplete" "response.failed"))
+                 (string-append "Provider stopped the response: " reason "."))
+                ((and (null? (ps-tool-blocks ps)) (string=? (str-trim text) ""))
+                 "Model returned no answer or command.")
+                (else #f)))
          (tcs (map (lambda (entry)
                      (let* ((v (cdr entry))
                             (id (let ((s (vector-ref v 0)))
@@ -796,15 +806,15 @@
                                       (if (and p (json-object? p)) p '()))))
                        (vector id name parsed raw)))
                    (ps-tool-blocks ps))))
-    `((ok?        . ,ok?)
+    `((ok?        . ,(not err))
       (status     . ,status)
       (error      . ,err)
-      (text       . ,(apply string-append (reverse (ps-text-acc ps))))
+      (text       . ,text)
       (thinking   . ,(apply string-append (reverse (ps-thinking-acc ps))))
       (tool-calls . ,tcs)
       (usage      . ,(vector (ps-in-tok ps) (ps-cached-tok ps) (ps-out-tok ps))))))
 
-;; Blocking single request helper (used by `collar rlm infer`).
+;; Wait for one complete response in headless mode.
 (define (prov-run-sync! proto base-url api-key req-obj work-dir #!key (extra-headers '()))
   (let ((ps (prov-start-stream! proto base-url api-key req-obj work-dir extra-headers: extra-headers))
         (fds (make-s32vector 1 0))

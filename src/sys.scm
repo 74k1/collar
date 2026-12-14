@@ -3,7 +3,7 @@
 ;;;; OpenBSD/IBM conventions:
 ;;;; - Every syscall return value is checked explicitly.
 ;;;; - Terminal raw mode and alternate screen are always restored via atexit
-;;;;   and signal handlers (SIGTERM/SIGHUP/SIGPIPE ignored).
+;;;;   and handlers for terminal signals.
 ;;;; - Subprocesses run in their own session/process group (setsid) so timeout
 ;;;;   and Ctrl+C cleanly reap the entire process tree.
 ;;;; - Zero external CHICKEN eggs; links only libc + libm + libchicken.
@@ -55,6 +55,7 @@
 static struct termios collar_saved_termios;
 static volatile sig_atomic_t collar_raw_active = 0;
 static volatile sig_atomic_t collar_alt_active = 0;
+static volatile sig_atomic_t collar_exit_signal = 0;
 static int collar_winch_pipe[2] = { -1, -1 };
 static int collar_atexit_installed = 0;
 static int collar_locale_initialized = 0;
@@ -83,7 +84,7 @@ static void collar_restore_tty_async_safe(void) {
     if (collar_alt_active) {
         static const char restore[] =
             \"\\x1b[?2026l\\x1b[?1006l\\x1b[?1004l\\x1b[?1003l\\x1b[?1002l\\x1b[?1000l\"
-            \"\\x1b[?2004l\\x1b[?7h\\x1b[0m\\x1b[?1049l\\x1b[?25h\";
+            \"\\x1b[?2004l\\x1b[?7h\\x1b[0m\\x1b[?1049l\\x1b[23;2t\\x1b[?25h\";
         collar_write_raw_fd(STDOUT_FILENO, restore, sizeof(restore) - 1);
         collar_alt_active = 0;
     }
@@ -99,14 +100,16 @@ static void collar_atexit_handler(void) {
     collar_restore_tty_async_safe();
 }
 
-static void collar_term_signal_handler(int sig) {
-    collar_restore_tty_async_safe();
-    _exit(128 + sig);
-}
-
-static void collar_winch_handler(int sig) {
+/* Wake the event loop to close the session. A second signal forces teardown. */
+static void collar_tty_signal_handler(int sig) {
     int saved = errno;
-    (void)sig;
+    if (sig != SIGWINCH) {
+        if (collar_exit_signal || collar_winch_pipe[1] < 0) {
+            collar_restore_tty_async_safe();
+            _exit(128 + sig);
+        }
+        collar_exit_signal = sig;
+    }
     if (collar_winch_pipe[1] >= 0) {
         char b = 'W';
         ssize_t r = write(collar_winch_pipe[1], &b, 1);
@@ -147,8 +150,9 @@ static int collar_tty_enter_raw(void) {
     signal(SIGPIPE, SIG_IGN);
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
-    sa.sa_handler = collar_term_signal_handler;
+    sa.sa_handler = collar_tty_signal_handler;
     sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGHUP, &sa, NULL);
     return 0;
@@ -170,7 +174,7 @@ static int collar_sigwinch_init(void) {
     }
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
-    sa.sa_handler = collar_winch_handler;
+    sa.sa_handler = collar_tty_signal_handler;
     sigemptyset(&sa.sa_mask);
     sa.sa_flags = SA_RESTART;
     if (sigaction(SIGWINCH, &sa, NULL) < 0) return -1;
@@ -931,6 +935,9 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
 
 (define (sigwinch-drain!)
   (not (= 0 ((foreign-lambda int "collar_sigwinch_drain")))))
+
+(define tty-exit-signal
+  (foreign-lambda* int () "C_return(collar_exit_signal);"))
 
 ;;; Multiplexed poll(2)
 (define (sys-poll fds events revents nfds timeout-ms)

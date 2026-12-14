@@ -1,5 +1,5 @@
 ;;;; agent.scm — Freehand core: singular shell tool, mutable native transcript.json,
-;;;; resource meter + RLM meter.json rollup, and observe-reason-act state machine.
+;;;; resource meter and agent loop.
 
 (import (chicken base)
         (chicken file)
@@ -31,8 +31,7 @@
 
 (define-record-type shell-job
   (make-shell-job call-id command timeout-s pid fd start-ms deadline-ms
-                  chunks total-bytes truncated-mem? exit-code timed-out?
-                  killed-sigterm? done?)
+                  chunks total-bytes exit-code timed-out? done?)
   shell-job?
   (call-id        sj-call-id)
   (command        sj-command)
@@ -43,10 +42,8 @@
   (deadline-ms    sj-deadline-ms)
   (chunks         sj-chunks         sj-chunks-set!)
   (total-bytes    sj-total-bytes    sj-total-bytes-set!)
-  (truncated-mem? sj-truncated-mem? sj-truncated-mem?-set!)
   (exit-code      sj-exit-code      sj-exit-code-set!)
   (timed-out?     sj-timed-out?     sj-timed-out?-set!)
-  (killed-sigterm? sj-killed-sigterm? sj-killed-sigterm?-set!)
   (done?          sj-done?          sj-done?-set!))
 
 (define (shell-job-start! call-id shell-name command timeout-s env-alist)
@@ -57,11 +54,11 @@
     (if (not proc)
         (make-shell-job call-id command clamped-s -1 -1 now now
                         (list (string-append "collar: failed to exec " shell-name))
-                        0 #f 127 #f #f #t)
+                        0 127 #f #t)
         (make-shell-job call-id command clamped-s
                         (vector-ref proc 0) (vector-ref proc 1)
                         now (+ now (* clamped-s 1000))
-                        '() 0 #f #f #f #f #f))))
+                        '() 0 #f #f #f))))
 
 (define (shell-job-output-string sj)
   (apply string-append (reverse (sj-chunks sj))))
@@ -75,8 +72,7 @@
         (when (and (>= (now-ms) (sj-deadline-ms sj)) (not (sj-timed-out? sj)))
           (sj-timed-out?-set! sj #t)
           (when (> (sj-pid sj) 0)
-            (proc-kill-group! (sj-pid sj) SIGTERM)
-            (sj-killed-sigterm?-set! sj #t)))
+            (proc-kill-group! (sj-pid sj) SIGTERM)))
         (when (and (sj-timed-out? sj)
                    (>= (now-ms) (+ (sj-deadline-ms sj) 1500))
                    (> (sj-pid sj) 0))
@@ -93,12 +89,9 @@
                 (else
                  (let ((new-total (+ (sj-total-bytes sj) (string-length chunk))))
                    (sj-total-bytes-set! sj new-total)
-                   (if (<= new-total *shell-max-mem-bytes*)
-                       (sj-chunks-set! sj (cons chunk (sj-chunks sj)))
-                       (begin
-                         ;; Keep only tail chunks bounded in memory
-                         (sj-truncated-mem?-set! sj #t)
-                         (sj-chunks-set! sj (cons chunk (take (sj-chunks sj) (min 8 (length (sj-chunks sj)))))))))
+                   (sj-chunks-set! sj (cons chunk (if (<= new-total *shell-max-mem-bytes*)
+                                                      (sj-chunks sj)
+                                                      (take (sj-chunks sj) 8)))))
                  (loop))))))
         ;; Reap child if exited
         (let ((code (if (> (sj-pid sj) 0) (proc-wait-nb (sj-pid sj)) 127)))
@@ -124,8 +117,7 @@
     (sj-exit-code-set! sj 130)
     (sj-done?-set! sj #t)))
 
-;; Format completed shell output for the model, tail-truncating cleanly if >50KB
-;; and persisting full output to $COLLAR_SESSION/logs/ when truncated.
+;; Save the retained output in $COLLAR_SESSION/logs/ if it exceeds the inline limit.
 ;; What the model gets never holds a secret of the session: see secret.scm.
 (define (shell-job-format-result sj session-dir cmd-seq)
   (let* ((raw (secrets-redact (shell-job-output-string sj) (secrets-read session-dir)))
@@ -141,7 +133,7 @@
                 (write-file-atomic! log-path raw #o600)
                 (string-append "[output truncated to last 50KB of "
                                (number->string (sj-total-bytes sj))
-                               " bytes; full log: " log-path "]\n" tail))))
+                               " bytes; log: " log-path "]\n" tail))))
          (status-line
           (if (sj-timed-out? sj)
               (string-append "\n[timed out after " (number->string (sj-timeout-s sj)) "s; exit " (number->string code) "]")
@@ -153,17 +145,14 @@
 ;;; ---------------------------------------------------------------------------
 
 (define-record-type session-state
-  (make-session-state dir transcript-path meter-path proto model provider base-url api-key
+  (make-session-state dir transcript-path proto model provider base-url api-key
                       extra-headers thinking
-                      shell-name start-ms turn-count items-vec last-hash last-mtime
-                      prev-items-vec
+                      shell-name start-ms turn-count items-vec last-hash prev-items-vec
                       context-tokens total-in total-cached total-out total-cost
-                      rlm-seen-in rlm-seen-out rlm-seen-cost
-                      cmd-seq interactive? name created)
+                      cmd-seq interactive? name named? created)
   session-state?
   (dir             ss-dir)
   (transcript-path ss-transcript-path)
-  (meter-path      ss-meter-path)
   (proto           ss-proto           ss-proto-set!)
   (model           ss-model           ss-model-set!)
   (provider        ss-provider        ss-provider-set!)
@@ -171,24 +160,21 @@
   (api-key         ss-api-key         ss-api-key-set!)
   (extra-headers   ss-extra-headers   ss-extra-headers-set!)
   (thinking        ss-thinking        ss-thinking-set!)
-  (shell-name      ss-shell-name      ss-shell-name-set!)
+  (shell-name      ss-shell-name)
   (start-ms        ss-start-ms)
   (turn-count      ss-turn-count      ss-turn-count-set!)
   (items-vec       ss-items-vec       ss-items-vec-set!)
   (last-hash       ss-last-hash       ss-last-hash-set!)
-  (last-mtime      ss-last-mtime      ss-last-mtime-set!)
   (prev-items-vec  ss-prev-items-vec  ss-prev-items-vec-set!)
   (context-tokens  ss-context-tokens  ss-context-tokens-set!)
   (total-in        ss-total-in        ss-total-in-set!)
   (total-cached    ss-total-cached    ss-total-cached-set!)
   (total-out       ss-total-out       ss-total-out-set!)
   (total-cost      ss-total-cost      ss-total-cost-set!)
-  (rlm-seen-in     ss-rlm-seen-in     ss-rlm-seen-in-set!)
-  (rlm-seen-out    ss-rlm-seen-out    ss-rlm-seen-out-set!)
-  (rlm-seen-cost   ss-rlm-seen-cost   ss-rlm-seen-cost-set!)
   (cmd-seq         ss-cmd-seq         ss-cmd-seq-set!)
   (interactive?    ss-interactive?)
   (name            ss-name            ss-name-set!)
+  (named?          ss-named?          ss-named?-set!)
   (created         ss-created))
 
 ;; Estimate USD cost from model family (list prices per 1M tokens).
@@ -208,9 +194,6 @@
        (* (/ cached-tok 1000000.0) (cadr rates))
        (* (/ out-tok 1000000.0) (caddr rates)))))
 
-(define (estimate-context-window model)
-  (model-default-ctx-window model))
-
 (define (proto-schema-family proto)
   (case proto
     ((anthropic claude-code)  'anthropic)
@@ -218,7 +201,7 @@
     (else                     'chat)))
 
 ;; Extract plain (cons role text) summaries when switching wire protocol mid-session.
-(define (extract-portable-messages old-proto items-vec)
+(define (extract-portable-messages items-vec)
   (let ((n (vector-length items-vec)))
     (let loop ((i 0) (acc '()))
       (if (= i n)
@@ -259,22 +242,24 @@
                `(("role" . ,role) ("content" . ,txt))))))
         pairs)))
 
-;; Create session lazily (called only when user actually submits first prompt).
+;; A prompt or /name can start several sessions in the same second after /clear.
 (define (session-create! cfg interactive?)
   (receive (proto base-url model api-key provider extra-hdrs) (cfg-resolve-endpoint cfg)
     (let* ((sdir (or (cfg-session-dir cfg)
-                     (make-pathname
-                      (list (collar-state-dir) "sessions")
-                      (string-append "s-" (number->string (now-epoch)) "-" (number->string (sys-getpid))))))
-           (tpath (make-pathname sdir "transcript.json"))
-           (mpath (make-pathname sdir "meter.json")))
-      (mkdir-p-mode! sdir #o700)
-      (make-session-state sdir tpath mpath proto model provider base-url api-key
+                     (let ((base (make-pathname (sessions-root)
+                                  (string-append "s-" (number->string (now-epoch)) "-" (number->string (sys-getpid))))))
+                       (mkdir-p-mode! (sessions-root) #o700)
+                       (let claim ((dir base) (n 1))
+                         (cond ((mkdir-new! dir) dir)
+                               ((file-exists? dir) (claim (string-append base "-" (number->string n)) (+ n 1)))
+                               (else (error "Cannot create the session directory" dir)))))))
+           (tpath (make-pathname sdir "transcript.json")))
+      (when (cfg-session-dir cfg) (mkdir-p-mode! sdir #o700))
+      (make-session-state sdir tpath proto model provider base-url api-key
                           extra-hdrs (or (cfg-thinking cfg) "off")
-                          (cfg-shell cfg) (now-ms) 0 (vector) #f #f (vector)
+                          (cfg-shell cfg) (now-ms) 0 (vector) #f (vector)
                           0 0 0 0 0.0
-                          0 0 0.0
-                          0 interactive? "" (now-epoch)))))
+                          0 interactive? "" #f (now-epoch)))))
 
 ;; Refresh session endpoint/auth/thinking from cfg (e.g. after /models, /thinking, or Codex refresh).
 (define (session-refresh-endpoint! ss cfg)
@@ -289,7 +274,7 @@
       (ss-thinking-set! ss (or (cfg-thinking cfg) "off"))
       (when (and (not (eq? (proto-schema-family old-proto) (proto-schema-family proto)))
                  (> (vector-length (ss-items-vec ss)) 0))
-        (let ((portable (extract-portable-messages old-proto (ss-items-vec ss))))
+        (let ((portable (extract-portable-messages (ss-items-vec ss))))
           (ss-prev-items-vec-set! ss (vector))      ; a copy in the old form is nothing to go back to
           (ss-items-vec-set! ss (build-portable-items proto portable))
           (session-write-transcript! ss))))))
@@ -315,13 +300,12 @@
                          (string? (json-alist-ref it "role" #f))))
                       (loop (+ i 1)))))))))
 
-;; Write transcript.json atomically and record its hash + mtime.
+;; Write transcript.json atomically and record its hash.
 (define (session-write-transcript! ss)
   (let* ((doc `(("items" . ,(ss-items-vec ss))))
          (json-str (string-append (json->pretty-string doc) "\n")))
     (write-file-atomic! (ss-transcript-path ss) json-str #o600)
     (ss-last-hash-set! ss (fnv1a-hash json-str))
-    (ss-last-mtime-set! ss (file-mtime-ms (ss-transcript-path ss)))
     (session-write-meta! ss)))
 
 ;;; ---------------------------------------------------------------------------
@@ -344,7 +328,8 @@
      (make-pathname (ss-dir ss) "meta.json")
      (string-append
       (json->string
-       `(("id" . ,(session-id ss)) ("name" . ,(ss-name ss)) ("cwd" . ,(current-directory))
+       `(("id" . ,(session-id ss)) ("name" . ,(ss-name ss)) ("named" . ,(ss-named? ss))
+         ("cwd" . ,(current-directory))
          ("provider" . ,(or (ss-provider ss) "")) ("model" . ,(or (ss-model ss) ""))
          ("proto" . ,(symbol->string (ss-proto ss)))
          ("created" . ,(ss-created ss)) ("updated" . ,(now-epoch)) ("turns" . ,(ss-turn-count ss))
@@ -370,10 +355,11 @@
               (lambda (a b) (> (meta-int (cdr a) "updated" 0) (meta-int (cdr b) "updated" 0)))))))
 
 ;; which: #t is the latest session of this directory (else the latest anywhere);
-;; a string is an id, the tail of an id, or a name.
+;; a string is an id, the tail of an id, a name, or an absolute --session directory.
 (define (session-find which)
   (let ((all (sessions-list)) (cwd (current-directory)))
     (cond
+      ((and (string? which) (absolute-pathname? which) (file-exists? (make-pathname which "meta.json"))) which)
       ((null? all) #f)
       ((string? which)
        (let ((hit (find (lambda (e)
@@ -399,13 +385,12 @@
          (receive (proto base-url model api-key provider extra-hdrs) (cfg-resolve-endpoint cfg)
            (let* ((stored (meta-str meta "proto"))
                   (old-proto (if (string=? stored "") proto (string->symbol stored)))
-                  (ss (make-session-state dir tpath (make-pathname dir "meter.json") old-proto model provider base-url api-key
+                  (ss (make-session-state dir tpath old-proto model provider base-url api-key
                                           extra-hdrs (or (cfg-thinking cfg) "off")
-                                          (cfg-shell cfg) (now-ms) (meta-int meta "turns" 0) items #f #f (vector)
+                                          (cfg-shell cfg) (now-ms) (meta-int meta "turns" 0) items #f (vector)
                                           0 0 0 0 0.0
-                                          0 0 0.0
-                                          0 interactive? (meta-str meta "name") (meta-int meta "created" (now-epoch)))))
-             (session-sync-rlm-meter! ss)                       ; mark earlier child usage as seen
+                                          0 interactive? (meta-str meta "name") (eq? (json-alist-ref meta "named" #f) #t)
+                                          (meta-int meta "created" (now-epoch)))))
              (ss-context-tokens-set! ss (meta-int meta "context" 0))
              (ss-total-in-set! ss (meta-int meta "in" 0))
              (ss-total-cached-set! ss (meta-int meta "cached" 0))
@@ -449,32 +434,22 @@
 ;; at every other time. A request that is rejected with HTTP 400 goes back to it, once;
 ;; a rejection with no edit pending is the provider's answer and is reported as that.
 (define (session-check-transcript-edit! ss)
-  (let* ((path (ss-transcript-path ss))
-         (mtime (file-mtime-ms path)))
-    (if (not mtime)
+  (let* ((raw (read-file-string (ss-transcript-path ss)))
+         (hash (and raw (fnv1a-hash raw))))
+    (if (or (not raw) (equal? hash (ss-last-hash ss)))
         #f
-        (let ((raw (read-file-string path)))
-          (if (or (not raw) (equal? (fnv1a-hash raw) (ss-last-hash ss)))
-              #f
-              (let ((parsed (json-parse-safe raw)))
-                (let ((candidate
-                       (cond
-                         ((vector? parsed) parsed)
-                         ((and (json-object? parsed) (vector? (json-alist-ref parsed "items" #f)))
-                          (json-alist-ref parsed "items" #f))
-                         (else #f))))
-                  (if (and candidate (transcript-items-valid? (ss-proto ss) candidate))
-                      (begin
-                        (when (= (vector-length (ss-prev-items-vec ss)) 0)
-                          (ss-prev-items-vec-set! ss (ss-items-vec ss)))
-                        (ss-items-vec-set! ss candidate)
-                        (ss-last-hash-set! ss (fnv1a-hash raw))
-                        (ss-last-mtime-set! ss mtime)
-                        'adopted)
-                      (begin
-                        ;; Malformed edit: revert file immediately and report error
-                        (session-write-transcript! ss)
-                        "transcript.json edit rejected (malformed JSON or invalid native message schema); reverted to previous valid transcript.")))))))))
+        (let* ((parsed (json-parse-safe raw))
+               (candidate (if (json-object? parsed) (json-alist-ref parsed "items" #f) parsed)))
+          (if (transcript-items-valid? (ss-proto ss) candidate)
+              (begin
+                (when (= (vector-length (ss-prev-items-vec ss)) 0)
+                  (ss-prev-items-vec-set! ss (ss-items-vec ss)))
+                (ss-items-vec-set! ss candidate)
+                (ss-last-hash-set! ss hash)
+                'adopted)
+              (begin
+                (session-write-transcript! ss)
+                "transcript.json edit rejected (malformed JSON or invalid native message schema); reverted to previous valid transcript."))))))
 
 ;;; When a provider refuses the conversation because it no longer fits the model's
 ;;; window, collar neither summarises it nor cuts it. The transcript is kept as it is, in
@@ -523,26 +498,6 @@
            (session-append-user! ss (start-over-text record (vector-length items)) #f)
            record))))
 
-;; Fold external RLM token/cost usage from $COLLAR_SESSION/meter.json into session totals.
-(define (session-sync-rlm-meter! ss)
-  (let ((raw (read-file-string (ss-meter-path ss))))
-    (when raw
-      (let ((obj (json-parse-safe raw)))
-        (when (and obj (json-object? obj))
-          (let* ((ri (json-alist-ref obj "in" 0))
-                 (ro (json-alist-ref obj "out" 0))
-                 (rc (json-alist-ref obj "cost" 0.0))
-                 (di (max 0 (- (if (number? ri) ri 0) (ss-rlm-seen-in ss))))
-                 (do (max 0 (- (if (number? ro) ro 0) (ss-rlm-seen-out ss))))
-                 (dc (max 0.0 (- (if (number? rc) rc 0.0) (ss-rlm-seen-cost ss)))))
-            (when (or (> di 0) (> do 0) (> dc 0.0))
-              (ss-total-in-set! ss (+ (ss-total-in ss) di))
-              (ss-total-out-set! ss (+ (ss-total-out ss) do))
-              (ss-total-cost-set! ss (+ (ss-total-cost ss) dc))
-              (ss-rlm-seen-in-set! ss (+ (ss-rlm-seen-in ss) di))
-              (ss-rlm-seen-out-set! ss (+ (ss-rlm-seen-out ss) do))
-              (ss-rlm-seen-cost-set! ss (+ (ss-rlm-seen-cost ss) dc)))))))))
-
 (define (fmt-fixed n decimals)
   (let* ((scale (expt 10 decimals))
          (rounded (inexact->exact (round (* n scale))))
@@ -555,7 +510,6 @@
 ;; Freehand Appendix B status footer:
 ;; [harness] turn <t> | context <c> tokens | total in <i> (cached <k>) out <o> | $<d> | <m> min elapsed
 (define (session-meter-line ss)
-  (session-sync-rlm-meter! ss)
   (let ((elapsed-min (/ (max 0 (- (now-ms) (ss-start-ms ss))) 60000.0)))
     (string-append
      "[harness] turn " (number->string (ss-turn-count ss))
@@ -708,20 +662,25 @@
     (ss-items-vec-set! ss (vec-append-list (ss-items-vec ss) new-items))
     (session-write-transcript! ss)))
 
-(define (session-record-usage! ss usage-vec)
-  (let* ((in-t (vector-ref usage-vec 0))
+(define (session-record-usage! ss res)
+  (let* ((usage-vec (cdr (assoc 'usage res)))
+         (ok? (cdr (assoc 'ok? res)))
+         (in-t (vector-ref usage-vec 0))
          (ca-t (vector-ref usage-vec 1))
          (out-t (vector-ref usage-vec 2))
          (cost (estimate-cost-usd (ss-model ss) in-t ca-t out-t)))
-    (ss-turn-count-set! ss (+ (ss-turn-count ss) 1))
-    (when (> in-t 0) (ss-context-tokens-set! ss (+ in-t out-t)))
-    (ss-total-in-set! ss (+ (ss-total-in ss) in-t))
-    (ss-total-cached-set! ss (+ (ss-total-cached ss) ca-t))
-    (ss-total-out-set! ss (+ (ss-total-out ss) out-t))
-    (ss-total-cost-set! ss (+ (ss-total-cost ss) cost))))
+    (when (or ok? (> (+ in-t out-t) 0))
+      (ss-turn-count-set! ss (+ (ss-turn-count ss) 1))
+      (when (> in-t 0) (ss-context-tokens-set! ss (+ in-t out-t)))
+      (ss-total-in-set! ss (+ (ss-total-in ss) in-t))
+      (ss-total-cached-set! ss (+ (ss-total-cached ss) ca-t))
+      (ss-total-out-set! ss (+ (ss-total-out ss) out-t))
+      (ss-total-cost-set! ss (+ (ss-total-cost ss) cost))
+      ;; A failed completion can cost tokens without adding a transcript item.
+      (unless ok? (session-write-meta! ss)))))
 
 ;; What every command of a session sees. The directory of this binary leads PATH, so
-;; `collar kb`, `collar bg` and the rest are this collar and not another one.
+;; `collar bg` and the other commands use this binary.
 ;; It also holds the session's secrets, each under its own name.
 (define (session-child-env ss)
   (let ((self (self-exe-path)))
@@ -730,7 +689,6 @@
      `(("COLLAR_SESSION"    . ,(ss-dir ss))
        ("COLLAR_UI"         . ,(if (ss-interactive? ss) "1" "0"))
       ("COLLAR_TRANSCRIPT" . ,(ss-transcript-path ss))
-      ("COLLAR_METER"      . ,(ss-meter-path ss))
       ("COLLAR_SHELL"      . ,(ss-shell-name ss))
       ("COLLAR_PROVIDER"   . ,(ss-provider ss))
       ("COLLAR_MODEL"      . ,(ss-model ss))
@@ -759,18 +717,15 @@
     (model-used! (ss-provider ss) (ss-model ss))
     (session-append-user! ss prompt)
     (let turn-loop ((reverted-once? #f))
-      (let* ((sys-prompt (build-system-prompt (ss-shell-name ss)
-                                              (ss-transcript-path ss)
-                                              (ss-proto ss)
-                                              #f))
+      (let* ((sys-prompt (build-system-prompt (ss-shell-name ss) (ss-transcript-path ss) (ss-proto ss)))
              (req (prov-build-request (ss-proto ss) (ss-model ss) sys-prompt
                                       (ss-items-vec ss) (ss-shell-name ss)
-                                      stream?: #t include-tool?: #t
                                       provider: (ss-provider ss)
                                       thinking: (ss-thinking ss)))
              (res (prov-run-sync! (ss-proto ss) (ss-base-url ss)
                                   (ss-api-key ss) req (ss-dir ss)
                                   extra-headers: (ss-extra-headers ss))))
+        (session-record-usage! ss res)
         (cond
           ;; HTTP 400 after transcript edit: revert automatically & retry once (Appendix B)
           ((and (not (cdr (assoc 'ok? res)))
@@ -796,9 +751,7 @@
           (else
            (let ((text (cdr (assoc 'text res)))
                  (thinking (cdr (assoc 'thinking res)))
-                 (tcs (cdr (assoc 'tool-calls res)))
-                 (usage (cdr (assoc 'usage res))))
-             (session-record-usage! ss usage)
+                 (tcs (cdr (assoc 'tool-calls res))))
              (session-append-assistant! ss text thinking tcs)
              (when (cfg-json? cfg)
                (when (and (string? thinking) (> (string-length thinking) 0))

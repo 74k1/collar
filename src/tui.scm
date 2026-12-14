@@ -17,7 +17,7 @@
 ;;; Terminal control sequences (matching pi-tui tui-alt-screen.js)
 ;;; ---------------------------------------------------------------------------
 
-(define TERM-ENTER-ALT    "\x1b[?1049h")
+(define TERM-ENTER-ALT    "\x1b[22;2t\x1b[?1049h")
 (define TERM-EXIT-ALT     "\x1b[?1049l")
 (define TERM-NO-AUTOWRAP  "\x1b[?7l")
 (define TERM-AUTOWRAP     "\x1b[?7h")
@@ -166,10 +166,17 @@
        (string-append "~" (substring dir (string-length home))))
       (else dir))))
 
-;; The last line. `left` is (#(rank text paint) ...) in the order shown. Too narrow, the
-;; part with the highest rank goes first, a name (rank 4) cut short before it goes; what
-;; has rank 0 stays, and the first part is then cut from its left end, where a path says
-;; least.
+;; Paths and session names are data, not terminal escapes or OSC terminators.
+(define (terminal-label s)
+  (let ((s (strip-terminal-sequences s)))
+    (let loop ((i 0) (out '()))
+      (if (>= i (string-length s))
+          (apply string-append (reverse out))
+          (receive (cp next) (utf8-decode-at s i)
+            (loop next (cons (if (or (< cp 32) (<= 127 cp 159)) " " (utf8-encode-cp cp)) out)))))))
+
+;; The last line. `left` is (#(rank text paint) ...) in the order shown. Drop the
+;; highest rank first. Rank zero stays, with the path cut from the left if necessary.
 (define (format-footer-line left right-str sep width)
   (let* ((rw (visible-width right-str))
          (sw (visible-width sep))
@@ -182,16 +189,7 @@
                        (over (- (wide segs) width)))
                    (if (or (<= over 0) (= worst 0))
                        segs
-                       ;; the last part of that rank: cut short if that is enough, else gone
-                       (let drop ((xs (reverse segs)) (after '()))
-                         (let* ((s (car xs)) (room (- (visible-width (vector-ref s 1)) over)))
-                           (cond
-                             ((not (= (vector-ref s 0) worst)) (drop (cdr xs) (cons s after)))
-                             ((and (>= worst 4) (>= room 8))
-                              (append (reverse (cdr xs))
-                                      (list (vector 0 (truncate-to-width (vector-ref s 1) room "…") (vector-ref s 2)))
-                                      after))
-                             (else (loop (append (reverse (cdr xs)) after))))))))))
+                       (loop (filter (lambda (s) (< (vector-ref s 0) worst)) segs))))))
          (over (- (wide kept) width))
          (kept (if (and (> over 0) (pair? kept))
                    (let* ((s (car kept)) (t (vector-ref s 1)) (w (visible-width t)) (room (- w over)))
@@ -223,8 +221,7 @@
         ((err)      (string-append " " (theme-bg 'error (theme-fg 'bg "ERR")) " "))
         ((run)      (string-append " " (theme-fg 'accent "RUN") " "))
         ((shared)   (string-append " " (theme-fg 'success "  !") " "))
-        ((private)  (string-append " " (theme-fg 'comment " !!") " "))    ; yellow is MOD here, and too near OK's green
-        ((changed)  (string-append " " (theme-fg 'change "MOD") " "))
+        ((private)  (string-append " " (theme-fg 'comment " !!") " "))
         ((note)     (string-append " " (theme-fg 'dim "SYS") " "))
         ((note-err) (string-append " " (theme-fg 'error "SYS") " "))
         ((body)     (string-append " " (theme-fg 'dim "│") "   "))
@@ -239,7 +236,6 @@
         ((run)      (string-append " " (theme-fg 'dim "·") " "))
         ((shared)   (string-append " " (theme-fg 'success "!") " "))
         ((private)  (string-append (theme-fg 'change "!!") " "))
-        ((changed)  "   ")
         ((note)     (string-append " " (theme-fg 'dim "┃") " "))
         ((note-err) (string-append " " (theme-fg 'error "┃") " "))
         ((body)     (string-append " " (theme-fg 'dim "│") " "))
@@ -251,17 +247,15 @@
 ;;   (vector 'user text generated?)
 ;;   (vector 'assistant text thinking thinking-label)
 ;;   (vector 'tool call-id who command timeout-s status output is-error?
-;;           start-ms run-ms end changed diff)
+;;           start-ms run-ms end)
 ;;     who:     the shell's name, or "!" / "!!" for a command you ran yourself
 ;;     status:  'pending | 'success | 'error
 ;;     end:     exit status, or 'timeout | 'cancelled
-;;     changed: ((mark . file) ...) it changed in the working copy, mark "+" new, "-" gone,
-;;              "±" changed; diff: that change, ready to draw
+;;   (vector 'changes base-id latest-id files)   ; one per run, after its last command
 ;;   (vector 'notice text is-error?)
-;;   (vector 'metrics seconds up down tok-per-second interrupted?)
 
 (define (make-tool-item call-id who command timeout-s status output err? #!optional (start-ms (now-ms)))
-  (vector 'tool call-id who command timeout-s status output err? start-ms #f #f '() #f))
+  (vector 'tool call-id who command timeout-s status output err? start-ms #f #f))
 
 (define (one-line-summary s max-w)
   (let* ((collapsed (str-trim (str-replace-all (str-replace-all (str-replace-all s "\r\n" " ") "\n" " ") "\t" " ")))
@@ -361,7 +355,7 @@
 ;; A line on a quiet ground: what it does not colour itself is drawn as command output
 ;; is, so that in a diff the changed lines stand out and the code around them steps back.
 (define (on-quiet-ground line)
-  (let ((ground (rgb-fg-code (palette-rgb 'tool-out)))
+  (let ((ground (theme-code 'tool-out #f))
         (len (string-length line)))
     (let loop ((i 0) (start 0) (acc '()))
       (cond
@@ -377,40 +371,27 @@
 
 ;; A diff of one file often opens with a line that names the file ("Added regular file
 ;; x:"). The row above the diff has said that already.
-(define (diff-without-its-title diff changed)
+(define (diff-without-its-title diff path)
   (let ((nl (str-index-of diff "\n")))
-    (if (and nl (pair? changed) (null? (cdr changed))
-             (str-suffix? (string-append (cdar changed) ":")
-                          (str-trim (strip-terminal-sequences (substring diff 0 nl)))))
+    (if (and nl (str-suffix? (string-append path ":")
+                             (str-trim (strip-terminal-sequences (substring diff 0 nl)))))
         (substring diff (+ nl 1))
         diff)))
 
-;; What a command changed in the working copy: the files, each after its mark (+ new,
-;; - gone, ± changed), and the whole diff as rows. A diff longer than two hundred rows
-;; is cut there and counted.
-(define (tool-files-line item)
-  (let ((changed (vector-ref item 11)))
-    (and (pair? changed)
-         (str-join (map (lambda (c)
-                          (string-append (cond ((string=? (car c) "+") (theme-fg 'success "+ "))
-                                               ((string=? (car c) "-") (theme-fg 'error "- "))
-                                               ((string=? (car c) "") "")
-                                               (else (theme-fg 'change "± ")))
-                                         (theme-fg 'muted (cdr c))))
-                        changed)
-                   "  "))))
-
-(define (tool-diff-rows item inner)
-  (let* ((diff (vector-ref item 12))
-         (rows (if (and (string? diff) (> (string-length (str-trim diff)) 0))
-                   (drop-blank-tail
-                    (append-map (lambda (l) (wrap-text-with-ansi (on-quiet-ground l) inner))
-                                (str-split-lines (drop-trailing-blank diff))))
-                   '())))
-    (if (> (length rows) 200)
-        (append (take rows 200)
-                (list (theme-fg 'dim (string-append "… +" (number->string (- (length rows) 200)) " lines"))))
-        rows)))
+(define (file-rows file open? width)
+  (let* ((mark (change-mark file))
+         (color (cond ((string=? mark "+") 'success) ((string=? mark "-") 'error) (else 'change)))
+         (label (str-join (map terminal-label (change-paths file)) " → "))
+         (head (string-append (gutter (if open? 'open 'shut)) (theme-fg color mark) " " (theme-fg 'muted label)))
+         (patch (change-patch file))
+         (inner (max 1 (- width (gutter-width)))))
+    (cons (truncate-to-width head width "…")
+          (if (not open?) '()
+              (map (lambda (line) (string-append (gutter-pad) line))
+                   (cond ((not patch) (list (theme-fg 'dim "…")))
+                         ((string=? patch "") (list (theme-fg 'dim (truncate-to-width "No text changes" inner "…"))))
+                         (else (append-map (lambda (line) (wrap-text-with-ansi (on-quiet-ground line) inner))
+                                           (str-split-lines patch)))))))))
 
 ;; The lines a command printed, without the blank ones it leaves at the end.
 (define (tool-output-lines item)
@@ -446,18 +427,8 @@
                         width "…")
                        acc)))))))
 
-;; What a command changed, as rows of their own: the names, then the diff.
-(define (tool-edit-rows item width)
-  (let ((files (tool-files-line item))
-        (pad (gutter-pad)))
-    (if files
-        (cons (truncate-to-width (string-append (gutter 'changed) files) width "…")
-              (map (lambda (r) (truncate-to-width (string-append pad r) width ""))
-                   (tool-diff-rows item (max 8 (- width (gutter-width) 1)))))
-        '())))
-
 ;; Under a command, on one dim rail: the command in full when its row had to cut it,
-;; then max-out lines of what it printed, then what it changed. A failure is at the end
+;; then max-out lines of what it printed. A failure is at the end
 ;; of the output and so is anything still running, so those show the tail.
 ;; -> (values rows more), more: which of the rows counts the lines not shown, or #f
 (define (render-tool-body item width cut? max-out)
@@ -497,17 +468,12 @@
                          ((not count-row) wrapped)
                          (tail? (cons count-row wrapped))
                          (else (append wrapped (list count-row)))))
-         (files (tool-files-line item))
-         (diff-rows (append (if files (list files) '())
-                            (tool-diff-rows item inner)))
          (before (+ (length cmd-rows) (if (and (pair? cmd-rows) (pair? out-rows)) 1 0))))
     (values
      (map (lambda (r) (truncate-to-width (string-append rail r) width ""))
           (append cmd-rows
                   (if (and (pair? cmd-rows) (pair? out-rows)) (list "") '())
-                  out-rows
-                  (if (and (pair? diff-rows) (or (pair? cmd-rows) (pair? out-rows))) (list "") '())
-                  diff-rows))
+                  out-rows))
      (and count-row (if tail? before (+ before (length wrapped)))))))
 
 ;; A command is a row: what it is in the gutter, the command, and at the right end how
@@ -525,21 +491,19 @@
                              (else 'ok))))
          (note (tool-row-note item err? now))
          (note-w (visible-width note))
-         (room (max 8 (- width (gutter-width) 1 (if (> note-w 0) (+ note-w 2) 0))))
+         (room (- width (gutter-width) 1 (if (> note-w 0) (+ note-w 2) 0)))
          (flat (one-line-summary cmd room))
          (cut? (or (str-contains? (str-trim cmd) "\n") (not (string=? flat (one-line-summary cmd 100000)))))
          (left (string-append mark (theme-fg 'tool-title flat)))
-         (head (if (> note-w 0)
-                   (string-append left
-                                  (make-string (max 2 (- width 1 note-w (visible-width left))) #\space)
-                                  note)
-                   left)))
+         (head (cond ((zero? note-w) left)
+                     ((< room 1) (string-append mark note))
+                     (else (string-append left (make-string (max 2 (- width 1 note-w (visible-width left))) #\space) note)))))
     (values (truncate-to-width head width "…") cut?)))
 
 ;; The rows of a command, and which of them are its handles: a click on a handle shows
 ;; all the command printed, a second click what was shown before. Its own row is a
 ;; handle, and so is the row that counts the lines not shown.
-;;   'preview  the last three lines, the files it changed and their diff
+;;   'preview  the last three lines
 ;;   'open     the command in full and forty lines, on a rail
 ;;   'all      the same, with every line
 ;; A command you ran yourself has no preview: twelve lines on the rail, or all.
@@ -548,27 +512,12 @@
   (receive (head cut?) (tool-head-row item width now)
     (let ((mine (tool-mine item)))
       (if (and (eq? mode 'preview) (not mine))
-          (values (cons head (append (tool-preview-rows item width 3) (tool-edit-rows item width)))
+          (values (cons head (tool-preview-rows item width 3))
                   (if (> (length (tool-output-lines item)) 3) '(0 1) '(0)))
           (receive (body more)
               (render-tool-body item width cut? (cond ((eq? mode 'all) 1000000) (mine 12) (else 40)))
             (values (cons head body)
                     (if more (list 0 (+ 1 more)) '(0))))))))
-
-;; The line that closes a run: 6s · ↑29.1K ↓623 · 48 tok/s
-(define (run-metrics-text secs up down tps)
-  (str-join (filter identity
-                    (list (fmt-duration secs)
-                          (and (> (+ up down) 0) (string-append "↑" (fmt-tokens up) " ↓" (fmt-tokens down)))
-                          (and tps (string-append (number->string (inexact->exact (round tps))) " tok/s"))))
-            " · "))
-
-(define (render-metrics-item it width)
-  (list "" (truncate-to-width
-            (string-append (gutter-pad) (theme-fg 'dim (string-append (run-metrics-text (vector-ref it 1) (vector-ref it 2)
-                                                                               (vector-ref it 3) (vector-ref it 4))
-                                                             (if (vector-ref it 5) " · interrupted" ""))))
-            width "…")))
 
 (define (render-user-item text generated? width)
   (let* ((prefix (gutter 'you (if generated? 'dim 'accent)))
@@ -582,8 +531,7 @@
          (body (render-markdown text inner 0)))
     (cons "" (map (lambda (l) (string-append prefix l)) body))))
 
-;; A thought: in full, dim and slanted, under ▾; or one row that counts its lines, after
-;; ▸. Its first row is its handle. -> rows, none when nothing was thought
+;; Ctrl+T makes thoughts visible. A click can then fold one of them.
 (define (thought-rows thinking full? width)
   (let ((t (if (string? thinking) (str-trim thinking) "")))
     (if (string=? t "")
@@ -599,36 +547,25 @@
                                           raw)))
                 (cons (string-append (gutter 'open) (paint (car wrapped)))
                       (map (lambda (l) (string-append (gutter-pad) (paint l))) (cdr wrapped))))
-              (let ((n (length raw)))
-                (list (string-append (gutter 'shut)
-                                     (theme-fg 'dim (string-append "thought, " (number->string n)
-                                                                   (if (= n 1) " line" " lines")))))))))))
+              (list (string-append (gutter 'shut) (theme-fg 'dim "thought"))))))))
 
-;; A run of commands and thoughts as one row: how many of each, and how many of the
-;; commands failed. parts: ((tool . item) | (thought . item) ...). The row is the run's handle.
-(define (block-row parts open? width)
-  (let* ((tools (filter (lambda (p) (eq? (car p) 'tool)) parts))
-         (nt (length tools))
-         (nf (length (filter (lambda (p) (or (vector-ref (cdr p) 7) (eq? (vector-ref (cdr p) 5) 'error))) tools)))
-         (nth (- (length parts) nt))
-         (count (lambda (n one many) (string-append (number->string n) " " (if (= n 1) one many))))
-         (muted (lambda (s) (theme-fg 'muted s))))
+(define (block-row tools files open? width)
+  (let* ((failed (length (filter (lambda (it) (eq? (vector-ref it 5) 'error)) tools)))
+         (ms (apply + (map (lambda (it) (or (vector-ref it 9) 0)) tools)))
+         (count (lambda (n unit) (theme-fg 'muted (string-append (number->string n) " " unit (if (= n 1) "" "s"))))))
     (truncate-to-width
      (string-append
       (gutter (if open? 'open 'shut))
-      (str-join
-       (filter identity
-               (list (and (> nt 0)
-                          (string-append (muted (count nt "command" "commands"))
-                                         (if (> nf 0)
-                                             (string-append (muted ", ") (theme-fg 'error (string-append (number->string nf) " failed")))
-                                             "")))
-                     (and (> nth 0) (muted (count nth "thought" "thoughts")))))
-       (theme-fg 'dim " · ")))
+      (str-join (filter identity
+                        (list (count (length tools) "command")
+                              (and (> failed 0) (theme-fg 'error (string-append (number->string failed) " failed")))
+                              (and (>= ms 1000) (theme-fg 'dim (fmt-run-ms ms)))
+                              (and (pair? files) (count (length files) "file"))))
+                (theme-fg 'dim " · ")))
      width "…")))
 
 ;;; ---------------------------------------------------------------------------
-;;; Fuzzy matcher & ChoicePanel picker (/spinner, /label)
+;;; Filterable choice lists
 ;;; ---------------------------------------------------------------------------
 
 (define (fuzzy-score query text)
@@ -660,7 +597,7 @@
 
 ;; Picker record: choices = list of (vector value label description-or-#f spinner-idx-or-#f)
 (define-record-type picker-state
-  (make-picker-state title all-choices shown current index query on-done)
+  (make-picker-state title all-choices shown current index query on-done other-tab)
   picker-state?
   (title       pk-title)
   (all-choices pk-all)
@@ -668,14 +605,15 @@
   (current     pk-current)
   (index       pk-index   pk-index-set!)
   (query       pk-query   pk-query-set!)
-  (on-done     pk-on-done))
+  (on-done     pk-on-done)
+  (other-tab   pk-other-tab pk-other-tab-set!))
 
 (define (picker-open title choices current on-done)
   (let ((idx (let loop ((cs choices) (i 0))
                (cond ((null? cs) 0)
                      ((equal? (vector-ref (car cs) 0) current) i)
                      (else (loop (cdr cs) (+ i 1)))))))
-    (make-picker-state title choices choices current idx "" on-done)))
+    (make-picker-state title choices choices current idx "" on-done #f)))
 
 (define (picker-update-filter! pk new-q)
   (pk-query-set! pk new-q)
@@ -731,7 +669,7 @@
                                    width "…")
                                   out))))))))
     (append
-     (list "" (string-append " " (dim (pk-title pk))) "" qline "")
+     (list "" (truncate-to-width (string-append " " (dim (pk-title pk))) width "…") "" qline "")
      (if (> start 0) (list (string-append "     " (dim (string-append "↑ " (number->string start) " more")))) '())
      rows
      (if (< end cnt) (list (string-append "     " (dim (string-append "↓ " (number->string (- cnt end)) " more")))) '())
@@ -770,8 +708,7 @@
        (string=? (me-provider m) prov)
        (string=? (me-id m) id)))
 
-;; Your favourites: the models you starred, in an order of your own. The place of one in
-;; that order is its number, and Alt+1 to Alt+9 take the first nine from anywhere.
+;; Your favourites: the models you starred, in an order of your own.
 (define (favourite-slot key)                ; counted from 0, or #f
   (let loop ((fs *favourites*) (i 0))
     (cond ((null? fs) #f)
@@ -927,11 +864,7 @@
                            (sel? (= i idx))
                            (cur? (mp-same-model? m (mp-cur-prov mp) (mp-cur-model mp)))
                            (def? (mp-same-model? m (mp-saved-prov mp) (mp-saved-model mp)))
-                           (slot (favourite-slot (key m)))
-                           ;; a star, and the place among the favourites that Alt+number takes
-                           (star (cond ((not slot) "     ")
-                                       ((< slot 9) (string-append (theme-fg 'change "★") " " (dim (number->string (+ slot 1))) "  "))
-                                       (else (string-append (theme-fg 'change "★") "    "))))
+                           (star (if (favourite-slot (key m)) (theme-fg 'change "★ ") "  "))
                            (id (truncate-to-width (me-id m) id-w "…"))
                            (pad (make-string (max 0 (- id-w (visible-width id))) #\space))
                            (prov (me-provider m))
@@ -964,7 +897,7 @@
                                    (string-append " " (theme-fg (mp-status-color mp) (mp-status-text mp)))
                                    width "…"))
                          '()))
-         (help (list "enter use · ctrl+f favourite · alt+↑↓ its place · alt+1–9 a favourite, from anywhere · ←→ thinking · tab sort"
+         (help (list "enter use · ctrl+f favourite · alt+↑↓ reorder · ←→ thinking · tab sort"
                      "ctrl+s save as default · alt+r refresh · esc back")))
     (append
      (list "" head "" qline "")
@@ -1285,23 +1218,22 @@
                   flash-msg flash-until-ms
                   ctrl-c-ms
                   ;; Agent runtime state
-                  session phase stream pending-tcs tool-job tool-results tool-edit-note
-                  reverted-once?
+                  session last-dir phase stream pending-tcs tool-job tool-results reverted-once?
                   ;; Spinner state
-                  sp-name sp-interval sp-frames sp-frame-idx sp-next-ms sp-label turn-start-ms
+                  sp-interval sp-frames sp-frame-idx sp-next-ms sp-label turn-start-ms
                   ;; Input decoder state
                   in-buf paste-mode? paste-buf esc-pending-ms
                   ;; Render cache
-                  prev-screen prev-cols prev-rows dirty? quit?
+                  prev-screen prev-cols prev-rows prev-title dirty? quit?
                   ;; The prompt as a shell, command completion, the run in progress, jobs, change tracking
-                  shell-mode comp run jobs vcs snap
+                  shell-mode comp run jobs vcs snap patch-job
                   ;; The jobs panel, and long pastes standing folded in the prompt
                   jobs-panel pastes images secret settings away)
   tui-state?
   (cfg                ts-cfg)
   (cols               ts-cols               ts-cols-set!)
   (rows               ts-rows               ts-rows-set!)
-  (branch             ts-branch             ts-branch-set!)
+  (branch             ts-branch)
   (items              ts-items              ts-items-set!)
   (flips              ts-flips              ts-flips-set!)        ;; ((kind . item) ...): what a click has turned the other way
   (scroll-top         ts-scroll-top         ts-scroll-top-set!)
@@ -1334,14 +1266,13 @@
   (flash-until-ms     ts-flash-until-ms     ts-flash-until-ms-set!)
   (ctrl-c-ms          ts-ctrl-c-ms          ts-ctrl-c-ms-set!)
   (session            ts-session            ts-session-set!)
+  (last-dir           ts-last-dir           ts-last-dir-set!)
   (phase              ts-phase              ts-phase-set!) ;; 'idle | 'streaming | 'tool | 'shell
   (stream             ts-stream             ts-stream-set!)
   (pending-tcs        ts-pending-tcs        ts-pending-tcs-set!)
   (tool-job           ts-tool-job           ts-tool-job-set!)
   (tool-results       ts-tool-results       ts-tool-results-set!)
-  (tool-edit-note     ts-tool-edit-note     ts-tool-edit-note-set!)
   (reverted-once?     ts-reverted-once?     ts-reverted-once?-set!)
-  (sp-name            ts-sp-name            ts-sp-name-set!)
   (sp-interval        ts-sp-interval        ts-sp-interval-set!)
   (sp-frames          ts-sp-frames          ts-sp-frames-set!)
   (sp-frame-idx       ts-sp-frame-idx       ts-sp-frame-idx-set!)
@@ -1355,14 +1286,16 @@
   (prev-screen        ts-prev-screen        ts-prev-screen-set!)
   (prev-cols          ts-prev-cols          ts-prev-cols-set!)
   (prev-rows          ts-prev-rows          ts-prev-rows-set!)
+  (prev-title         ts-prev-title         ts-prev-title-set!)
   (dirty?             ts-dirty?             ts-dirty?-set!)
   (quit?              ts-quit?              ts-quit?-set!)
   (shell-mode         ts-shell-mode         ts-shell-mode-set!)   ;; #f | 'shared (!) | 'private (!!)
   (comp               ts-comp               ts-comp-set!)         ;; #f | (text . index); index -1: dismissed
-  (run                ts-run                ts-run-set!)          ;; #f | #(start-ms up down stream-ms stream-chars stream-start)
+  (run                ts-run                ts-run-set!)          ;; #f | #(start-ms up down stream-ms stream-chars stream-start changes)
   (jobs               ts-jobs               ts-jobs-set!)         ;; (checked-ms . running)
   (vcs                ts-vcs                ts-vcs-set!)          ;; 'unknown | #f | 'jj | 'git
-  (snap               ts-snap               ts-snap-set!)         ;; #(base job kind item ids) while changes are tracked
+  (snap               ts-snap               ts-snap-set!)         ;; #f | #(job kind changes)
+  (patch-job          ts-patch-job          ts-patch-job-set!)    ;; #f | (job . file)
   (jobs-panel         ts-jobs-panel         ts-jobs-panel-set!)   ;; #f | #(index tall?)
   (pastes             ts-pastes             ts-pastes-set!)       ;; ((note . text) ...), newest first
   (images             ts-images             ts-images-set!)       ;; (count . (#(marker path label media) ...)) not yet sent
@@ -1381,11 +1314,11 @@
                   '() '()
                   #f 0
                   #f
-                  #f 'idle #f '() #f '() #f #f
-                  "dots2" 80 #("⣾" "⣽" "⣻" "⢿" "⡿" "⣟" "⣯" "⣷") 0 0 "Thinking..." (now-ms)
+                  #f #f 'idle #f '() #f '() #f
+                  80 #("⣾" "⣽" "⣻" "⢿" "⡿" "⣟" "⣯" "⣷") 0 0 "Thinking..." (now-ms)
                   "" #f "" #f
-                  #f 0 0 #t #f
-                  #f #f #f (cons 0 0) 'unknown #f
+                  #f 0 0 #f #t #f
+                  #f #f #f (cons 0 0) 'unknown #f #f
                   #f '() (cons 0 '()) #f #f #f))
 
 ;; Notes: a few words at the bottom right of the transcript, on no ground of their own,
@@ -1428,8 +1361,7 @@
   (ts-dirty?-set! ts #t))
 
 (define (tui-rotate-spinner! ts)
-  (receive (name iv frames lbl) (spinner-rotate (ts-cfg ts))
-    (ts-sp-name-set! ts name)
+  (receive (iv frames lbl) (spinner-rotate (ts-cfg ts))
     (ts-sp-interval-set! ts iv)
     (ts-sp-frames-set! ts frames)
     (ts-sp-frame-idx-set! ts 0)
@@ -1496,13 +1428,14 @@
   (let* ((mi (str-index-of body "\n[harness] turn "))
          (b (if mi (substring body 0 mi) body))
          (ti (str-last-index-of b "\n[timed out"))
+         (cancelled? (string=? b "[cancelled before execution]"))
          (ei (or ti (str-last-index-of b "\n[exit ")))
          (code (and ei (not ti)
                     (let* ((rest (substring b (+ ei 7))) (cb (str-index-of rest "]")))
                       (and cb (string->number (substring rest 0 cb)))))))
     (values (if ei (substring b 0 ei) b)
-            (or (and ti #t) (and code (not (= code 0))))
-            (if ti 'timeout code))))
+            (or cancelled? (and ti #t) (and code (not (= code 0))))
+            (cond (ti 'timeout) (cancelled? 'cancelled) (else code)))))
 
 (define (transcript->display-items items shell-name)
   (let ((out '()) (tools (make-hash-table equal?)))
@@ -1565,10 +1498,11 @@
     (if (not ss)
         (tui-append-item! ts (vector 'notice "Could not open that session." #t))
         (begin
-          (tui-cancel-active! ts)
+          (tui-cancel-active! ts #t)
           (ts-steer-queue-set! ts '())
           (ts-followup-queue-set! ts '())
           (ts-session-set! ts ss)
+          (ts-flips-set! ts '())
           (ts-items-set! ts (transcript->display-items (ss-items-vec ss) (ss-shell-name ss)))
           (tui-clear-selection! ts)
           (ts-follow-end?-set! ts #t)
@@ -1576,23 +1510,29 @@
 
 (define (tui-open-resume-picker! ts)
   (tui-close-panels! ts)
-  (let* ((now (now-epoch))
-         (choices (map (lambda (e)
-                         (let* ((m (cdr e)) (nm (meta-str m "name")))
-                           (vector (car e)
-                                   (if (> (string-length nm) 0) nm (meta-str m "id"))
-                                   (string-append (age-string (- now (meta-int m "updated" now))) " · "
-                                                  (number->string (meta-int m "turns" 0)) " turns · "
-                                                  (shorten-home (meta-str m "cwd")))
-                                   #f)))
-                       (sessions-list))))
-    (if (null? choices)
+  (let ((now (now-epoch)) (entries (sessions-list)))
+    (define (choice e)
+      (let* ((m (cdr e)) (nm (meta-str m "name")))
+        (vector (car e) (terminal-label (if (string=? nm "") (meta-str m "id") nm))
+                (string-append (age-string (- now (meta-int m "updated" now))) " · "
+                               (number->string (meta-int m "turns" 0)) " turns · "
+                               (terminal-label (shorten-home (meta-str m "cwd")))) #f)))
+    (define (tab title named?)
+      (picker-open title
+                   (filter-map (lambda (e)
+                                 (and (eq? named? (eq? (json-alist-ref (cdr e) "named" #f) #t)) (choice e)))
+                               entries)
+                   #f (lambda (dir)
+                        (ts-picker-set! ts #f)
+                        (when dir (tui-resume! ts dir))
+                        (ts-dirty?-set! ts #t))))
+    (if (null? entries)
         (tui-append-item! ts (vector 'notice "No sessions yet." #f))
-        (ts-picker-set! ts (picker-open "sessions" choices #f
-                                        (lambda (val)
-                                          (ts-picker-set! ts #f)
-                                          (when val (tui-resume! ts val))
-                                          (ts-dirty?-set! ts #t)))))))
+        (let ((named (tab "[Named]  Automatic   Tab switch" #t))
+              (auto (tab "Named  [Automatic]   Tab switch" #f)))
+          (pk-other-tab-set! named auto)
+          (pk-other-tab-set! auto named)
+          (ts-picker-set! ts (if (null? (pk-all named)) auto named))))))
 
 (define (tui-ensure-session! ts)
   (or (ts-session ts)
@@ -1640,7 +1580,7 @@
 ;; streaming; while a call still streams it is estimated at four characters a token.
 (define (tui-run-begin! ts)
   (unless (ts-run ts)
-    (ts-run-set! ts (vector (now-ms) 0 0 0 0 #f))))
+    (ts-run-set! ts (vector (now-ms) 0 0 0 0 #f (vector 'changes #f #f '())))))
 
 (define (tui-run-delta! ts text)
   (let ((r (ts-run ts)))
@@ -1671,21 +1611,18 @@
                (ms (+ (vector-ref r 3) (if live? (- now (vector-ref r 5)) 0)))
                (tps (tok-per-second (+ (vector-ref r 2) (/ (vector-ref r 4) 4.0)) ms)))
           (string-append
-           (run-metrics-text (quotient (max 0 (- now (vector-ref r 0))) 1000) (vector-ref r 1) (vector-ref r 2) #f)
+           (fmt-duration (quotient (max 0 (- now (vector-ref r 0))) 1000))
+           (if (> (+ (vector-ref r 1) (vector-ref r 2)) 0)
+               (string-append " · ↑" (fmt-tokens (vector-ref r 1)) " ↓" (fmt-tokens (vector-ref r 2))) "")
            (if tps
                (string-append " · " (if live? "~" "") (number->string (inexact->exact (round tps))) " tok/s")
                ""))))))
 
 (define (tui-run-end! ts interrupted?)
-  (let ((r (ts-run ts)))
-    (when r
-      (tui-run-call-end! ts #f)
-      (ts-run-set! ts #f)
-      (tui-append-item! ts (vector 'metrics
-                                   (quotient (+ 500 (max 0 (- (now-ms) (vector-ref r 0)))) 1000)
-                                   (vector-ref r 1) (vector-ref r 2)
-                                   (tok-per-second (vector-ref r 2) (vector-ref r 3))
-                                   interrupted?)))))
+  (when (ts-run ts)
+    (ts-run-set! ts #f)
+    (ts-dirty?-set! ts #t)
+    (when interrupted? (tui-append-item! ts (vector 'notice "Interrupted" #f)))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Shell mode: the prompt as your own shell
@@ -1742,9 +1679,6 @@
     ("/jobs"       ""           "what runs in the background")
     ("/settings"   ""           "what config.sexp holds")
     ("/transcript" ""           "where the model's memory is, and the meter")
-    ("/spinner"    "[name]"     "the working spinner")
-    ("/label"      "[text]"     "and its label")
-    ("/kb"         "[...]"      "facts and rules")
     ("/help"       ""           "keys and commands")
     ("/quit"       ""           "leave")))
 
@@ -1942,6 +1876,14 @@
                (set-style! (if (eq? *style* 'tags) 'rail 'tags))
                (ts-prev-screen-set! ts #f)
                (handle-exceptions _ #f (save-user-setting! "style" (symbol->string *style*)))))
+     (vector "palette"
+             (lambda (cfg) *palette-name*)
+             (lambda (ts dir)
+               (let* ((names (map car (if (< dir 0) (reverse *palettes*) *palettes*)))
+                      (next (cdr (member *palette-name* names))))
+                 (set-palette! (car (if (pair? next) next names))))
+               (ts-prev-screen-set! ts #f)
+               (handle-exceptions _ #f (save-user-setting! "palette" *palette-name*))))
      (vector "model"
              (lambda (cfg) (let ((mp (cfg-display-model-provider cfg))) (string-append (car mp) " · " (cdr mp))))
              (lambda (ts dir) (tui-open-models-panel! ts "")))
@@ -1974,7 +1916,7 @@
                (tui-set-detail! ts (+ *detail* (if (< dir 0) -1 1)))
                (handle-exceptions _ #f (save-user-setting! "detail" (list-ref *detail-names* *detail*)))))
      (vector "thoughts are"
-             (lambda (cfg) (if *show-thoughts?* "shown" "folded"))
+             (lambda (cfg) (if *show-thoughts?* "shown" "hidden"))
              (lambda (ts dir)
                (tui-set-show-thoughts! ts (not *show-thoughts?*))
                (handle-exceptions _ #f (save-user-setting! "showThoughts" *show-thoughts?*))))
@@ -2331,12 +2273,10 @@
       (else (loop (cdr hs))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; What a command changed (changes.scm builds the commands; this runs them)
+;;; A snapshot owns its run's display item until it finishes, even if the model
+;;; has already answered or the next run has started.
 ;;; ---------------------------------------------------------------------------
 
-;; ts-snap: #(base job kind item ids). `base` is the id of the working copy before the
-;; next command. `job` is the question being asked now: 'base and 'after take a
-;; snapshot, 'names and 'diff ask what lies between two of them, for `item`.
 (define *difft-path* 'unknown)
 
 (define (difft-available?)
@@ -2344,79 +2284,72 @@
     (set! *difft-path* (find-in-path "difft")))
   (and *difft-path* #t))
 
-(define (tui-changes-on? ts)
-  (when (eq? (ts-vcs ts) 'unknown)
-    (ts-vcs-set! ts (handle-exceptions _ #f (vcs-detect (current-directory))))
-    (ts-snap-set! ts (vector #f #f #f #f #f)))
-  (and (ts-vcs ts) #t))
+(define (tui-snap-start! ts kind changes)
+  (let ((command (if (eq? kind 'names)
+                     (vcs-names-command (ts-vcs ts) (vector-ref changes 1) (vector-ref changes 2))
+                     (vcs-snapshot-command (ts-vcs ts)))))
+    (ts-snap-set! ts (vector (shell-job-start! "changes" "sh" command 10 '()) kind changes))))
 
-(define (tui-snap-busy? ts)
-  (and (ts-snap ts) (vector-ref (ts-snap ts) 1) #t))
-
-(define (tui-snap-start! ts kind item command)
-  (let ((sn (ts-snap ts)))
-    (vector-set! sn 1 (shell-job-start! "changes" "sh" command 10 '()))
-    (vector-set! sn 2 kind)
-    (vector-set! sn 3 item)))
-
-;; Forget the base, so the next command begins by taking one: you may have edited since.
-(define (tui-changes-forget! ts abort?)
-  (let ((sn (ts-snap ts)))
-    (when sn
-      (when (and abort? (vector-ref sn 1))
-        (shell-job-abort! (vector-ref sn 1))
-        (vector-set! sn 1 #f))
-      (unless (vector-ref sn 1)
-        (vector-set! sn 0 #f)))))
-
-(define (tui-changes-off! ts why)
-  (tui-changes-forget! ts #t)
-  (ts-vcs-set! ts #f)
-  (tui-append-item! ts (vector 'notice (string-append "Not showing what commands change: " why ".") #f)))
+;; Keep expanded paths open, but never keep a patch from the previous comparison.
+(define (tui-replace-files! ts changes files)
+  (let ((old (vector-ref changes 3)))
+    (ts-flips-set! ts
+      (filter-map (lambda (f)
+                    (if (and (eq? (car f) 'file) (memq (cdr f) old))
+                        (let ((next (find (lambda (file) (equal? (change-paths file) (change-paths (cdr f)))) files)))
+                          (and next (cons 'file next)))
+                        f))
+                  (ts-flips ts)))
+    (vector-set! changes 3 files)))
 
 (define (tui-changes-tick! ts)
   (let ((sn (ts-snap ts)))
-    (when (and sn (vector-ref sn 1) (shell-job-pump! (vector-ref sn 1)))
-      (let* ((sj (vector-ref sn 1))
-             (kind (vector-ref sn 2))
-             (item (vector-ref sn 3))
+    (when (and sn (shell-job-pump! (vector-ref sn 0)))
+      (let* ((sj (vector-ref sn 0)) (kind (vector-ref sn 1)) (changes (vector-ref sn 2))
              (out (shell-job-output-string sj))
-             (ok? (and (eqv? (sj-exit-code sj) 0) (not (sj-timed-out? sj))))
-             (id (str-trim out))
-             (vcs (ts-vcs ts)))
-        (vector-set! sn 1 #f)
+             (base (vector-ref changes 1)) (latest (vector-ref changes 2))
+             (result (and (eqv? (sj-exit-code sj) 0) (not (sj-timed-out? sj))
+                          (<= (sj-total-bytes sj) *shell-max-mem-bytes*)
+                          (if (eq? kind 'names) (vcs-files out base latest)
+                              (let ((id (str-trim out))) (and (vcs-id? id) id))))))
+        (ts-snap-set! ts #f)
         (cond
-          ((and (memq kind '(base after)) (not (and ok? (vcs-id? id))))
-           (tui-changes-off! ts (if (sj-timed-out? sj) "the snapshot took too long" "the snapshot failed")))
-          ((eq? kind 'base)
-           (vector-set! sn 0 id))
-          ((eq? kind 'after)
-           (let ((from (vector-ref sn 0)))
-             (vector-set! sn 0 id)
-             (when (and from (not (string=? from id)))
-               (vector-set! sn 4 (cons from id))
-               (tui-snap-start! ts 'names item (vcs-names-command vcs from id)))))
-          ((not ok?) #f)                           ; a diff that failed is a diff not shown
-          ((eq? kind 'names)
-           (let ((names (map vcs-name-line
-                             (filter (lambda (l) (> (string-length l) 0)) (map str-trim (str-split-lines out))))))
-             (when (pair? names)
-               (vector-set! item 11 (if (> (length names) 12)
-                                        (append (take names 12)
-                                                (list (cons "" (string-append "and " (number->string (- (length names) 12)) " more"))))
-                                        names))
-               (tui-snap-start! ts 'diff item
-                                (vcs-diff-command vcs (car (vector-ref sn 4)) (cdr (vector-ref sn 4))
-                                                  (and *diff-by-difft?* (difft-available?)))))))
-          ((eq? kind 'diff)
-           (vector-set! item 12 (diff-without-its-title (display-safe-text out) (vector-ref item 11)))))
+          ((not result)
+           (vector-set! changes 1 'failed)
+           (tui-replace-files! ts changes '())
+           (tui-append-item! ts (vector 'notice "Could not read working-copy changes for this run." #t)))
+          ((eq? kind 'base) (vector-set! changes 1 result))
+          ((eq? kind 'names) (tui-replace-files! ts changes result))
+          ((not (equal? latest result))
+           (vector-set! changes 2 result)
+           (if (string=? base result)
+               (tui-replace-files! ts changes '())
+               (tui-snap-start! ts 'names changes))))
         (ts-dirty?-set! ts #t)
-        ;; a command that waited for the snapshot starts now
-        (when (and (not (tui-snap-busy? ts)) (eq? (ts-phase ts) 'tool) (not (ts-tool-job ts)))
-          (tui-start-next-tool! ts))))))
+        (when (and (not (ts-snap ts)) (eq? (ts-phase ts) 'tool) (not (ts-tool-job ts)))
+          (tui-start-next-tool! ts)))))
+  ;; Patch reads never delay commands. Only expanded files need a reader.
+  (let ((job (ts-patch-job ts)))
+    (when job
+      (let ((sj (car job)) (file (cdr job)))
+        (cond
+          ((not (flipped? (ts-flips ts) 'file file))
+           (shell-job-abort! sj)
+           (ts-patch-job-set! ts #f))
+          ((shell-job-pump! sj)
+           (change-patch-set! file
+             (cond ((or (sj-timed-out? sj) (not (eqv? (sj-exit-code sj) 0))) "Could not read this patch.")
+                   ((> (sj-total-bytes sj) *shell-max-mem-bytes*) "Patch exceeds the 2 MiB display limit.")
+                   (else (drop-trailing-blank (diff-without-its-title (tui-shown-output ts sj) (last (change-paths file)))))))
+           (ts-patch-job-set! ts #f)
+           (ts-dirty?-set! ts #t))))))
+  (unless (ts-patch-job ts)
+    (let ((next (find (lambda (f) (and (eq? (car f) 'file) (not (change-patch (cdr f))))) (ts-flips ts))))
+      (when next
+        (let ((cmd (vcs-diff-command (ts-vcs ts) (cdr next) (and *diff-by-difft?* (difft-available?)))))
+          (ts-patch-job-set! ts (cons (shell-job-start! "patch" "sh" cmd 10 '()) (cdr next))))))))
 
 (define (tui-start-llm-turn! ts)
-  (unless (ts-run ts) (tui-changes-forget! ts #f))
   (tui-run-begin! ts)
   (let ((ss (tui-ensure-session! ts)))
     ;; Refresh Codex OAuth token lazily if expired before sending
@@ -2427,10 +2360,9 @@
     (model-used! (ss-provider ss) (ss-model ss))
     ;; Add streaming assistant placeholder item
     (let* ((asst (vector 'assistant "" "" (ts-sp-label ts)))
-           (sys-p (build-system-prompt (ss-shell-name ss) (ss-transcript-path ss) (ss-proto ss) #t))
+           (sys-p (build-system-prompt (ss-shell-name ss) (ss-transcript-path ss) (ss-proto ss)))
            (req (prov-build-request (ss-proto ss) (ss-model ss) sys-p
                                     (ss-items-vec ss) (ss-shell-name ss)
-                                    stream?: #t include-tool?: #t
                                     provider: (ss-provider ss)
                                     thinking: (ss-thinking ss))))
       (tui-append-item! ts asst)
@@ -2465,7 +2397,10 @@
 
 (define (tui-start-next-tool! ts)
   (let ((tcs (ts-pending-tcs ts))
+        (changes (vector-ref (ts-run ts) 6))
         (ss (ts-session ts)))
+    (when (and (pair? tcs) (eq? (ts-vcs ts) 'unknown))
+      (ts-vcs-set! ts (handle-exceptions _ #f (vcs-detect (current-directory)))))
     (cond
       ;; Steering arrived while running tools: skip remaining unexecuted tool calls cleanly
       ((pair? (ts-steer-queue ts))
@@ -2504,10 +2439,9 @@
          (ts-tool-results-set! ts '())
          (ts-reverted-once?-set! ts #f)
          (tui-start-llm-turn! ts)))
-      ((and (tui-changes-on? ts) (tui-snap-busy? ts))
-       (ts-phase-set! ts 'tool))
-      ((and (tui-changes-on? ts) (not (vector-ref (ts-snap ts) 0)))
-       (tui-snap-start! ts 'base #f (vcs-snapshot-command (ts-vcs ts)))
+      ((ts-snap ts) (ts-phase-set! ts 'tool))
+      ((and (ts-vcs ts) (not (vector-ref changes 1)))
+       (tui-snap-start! ts 'base changes)
        (ts-phase-set! ts 'tool))
       (else
        (let* ((tc (car tcs))
@@ -2519,12 +2453,17 @@
               (t-item (make-tool-item cid sh cmd to 'pending "" #f)))
          (ts-pending-tcs-set! ts (cdr tcs))
          (ss-cmd-seq-set! ss (+ (ss-cmd-seq ss) 1))
-         (tui-append-item! ts t-item)
+         (if (string? (vector-ref changes 1))
+             (begin
+               (ts-items-set! ts (append (filter (lambda (it) (not (eq? it changes))) (ts-items ts))
+                                         (list t-item changes)))
+               (ts-dirty?-set! ts #t))
+             (tui-append-item! ts t-item))
          (let ((sj (shell-job-start! cid sh cmd to (session-child-env ss))))
            (ts-tool-job-set! ts (cons sj t-item))
            (ts-phase-set! ts 'tool)))))))
 
-(define (tui-cancel-active! ts)
+(define (tui-cancel-active! ts #!optional (discard? #f))
   (when (ts-stream ts)
     (prov-abort! (ts-stream ts))
     (ts-stream-set! ts #f))
@@ -2537,11 +2476,31 @@
       (vector-set! it 7 #t)
       (vector-set! it 9 (- (now-ms) (sj-start-ms sj)))
       (vector-set! it 10 'cancelled))
-    (ts-tool-job-set! ts #f))
+    (let ((changes (and (ts-run ts) (vector-ref (ts-run ts) 6))))
+      (when (and (not discard?) changes (string? (vector-ref changes 1)))
+        (tui-snap-start! ts 'after changes))))
+  ;; Providers require one result per call, even if we quit during a batch.
+  (when (eq? (ts-phase ts) 'tool)
+    (let* ((ss (ts-session ts))
+           (sj (and (ts-tool-job ts) (car (ts-tool-job ts))))
+           (results (append (reverse (ts-tool-results ts))
+                            (if sj
+                                (list (cons (sj-call-id sj) (shell-job-format-result sj (ss-dir ss) (ss-cmd-seq ss))))
+                                '())
+                            (map (lambda (tc) (cons (vector-ref tc 0) "[cancelled before execution]"))
+                                 (ts-pending-tcs ts))))
+           (edit (session-check-transcript-edit! ss)))
+      (session-append-tool-results! ss results (and (string? edit) edit))))
+  (ts-tool-job-set! ts #f)
   (when (ts-login-session ts)
     (login-abort! (ts-login-session ts))
     (ts-login-session-set! ts #f))
-  (tui-changes-forget! ts #t)
+  (when (and (ts-snap ts) (or discard? (eq? (vector-ref (ts-snap ts) 1) 'base)))
+    (shell-job-abort! (vector-ref (ts-snap ts) 0))
+    (ts-snap-set! ts #f))
+  (when (and discard? (ts-patch-job ts))
+    (shell-job-abort! (car (ts-patch-job ts)))
+    (ts-patch-job-set! ts #f))
   (ts-pending-tcs-set! ts '())
   (ts-tool-results-set! ts '())
   (ts-phase-set! ts 'idle)
@@ -2550,7 +2509,7 @@
     (tui-dequeue-to-editor! ts)))
 
 ;;; ---------------------------------------------------------------------------
-;;; Slash commands (/models, /thinking, /login, /logout, /spinner, /label, ...)
+;;; Slash commands
 ;;; ---------------------------------------------------------------------------
 
 (define (tui-apply-model! ts prov id thinking save?)
@@ -2573,32 +2532,6 @@
                       (string-append "default · " prov "/" id lvl-str)
                       (string-append "model · " id lvl-str))
                   2000))))
-
-;; alt-1 ... alt-9 -> 1 ... 9
-(define (alt-digit key)
-  (and (symbol? key)
-       (let ((s (symbol->string key)))
-         (and (= (string-length s) 5)
-              (str-prefix? "alt-" s)
-              (char-numeric? (string-ref s 4))
-              (not (char=? (string-ref s 4) #\0))
-              (- (char->integer (string-ref s 4)) 48)))))
-
-;; Alt+1 to Alt+9: the favourite in that place, from anywhere.
-(define (tui-use-favourite! ts n)
-  (let* ((key (and (<= n (length *favourites*)) (list-ref *favourites* (- n 1))))
-         (at (and key (str-index-of key "/"))))
-    (if (not at)
-        (tui-flash! ts (string-append "favourites · none in place " (number->string n)) 1600)
-        (let ((prov (substring key 0 at))
-              (id (substring key (+ at 1))))
-          (when (ts-model-panel ts)
-            (mp-dispose! (ts-model-panel ts))
-            (ts-model-panel-set! ts #f))
-          (tui-apply-model! ts prov id
-                            (clamp-thinking-level (model-default-thinking-levels prov id)
-                                                  (or (cfg-thinking (ts-cfg ts)) "off"))
-                            #f)))))
 
 (define (tui-apply-thinking! ts level save?)
   (let ((cfg (ts-cfg ts)))
@@ -2847,7 +2780,7 @@
                  "`alt+enter` queue for when it is done · `up` take queued messages back\n"
                  "`esc` cancel · `ctrl+c` twice to leave\n"
                  "`ctrl+o` more of the work: each command, then its output · `ctrl+t` thoughts\n"
-                 "a click on a row that starts with ▸ or with a command unfolds it, and folds it again\n"
+                 "click a count for commands, a command for output, or a file for its patch\n"
                  "`ctrl+l` model · `alt+t` effort · `tab` complete a command\n"
                  "`ctrl+g` write the prompt in your editor · `down` in an empty prompt: jobs\n"
                  "`alt+o` all the last command printed, in your pager\n"
@@ -2881,27 +2814,6 @@
            (begin
              (auth-delete! arg)
              (tui-flash! ts (string-append "logged out · " arg)))))
-      ((string=? cmd "/spinner")
-       (if (> (string-length arg) 0)
-           (if (or (string=? arg "random") (spinner-find-index arg))
-               (begin
-                 (cfg-spinner-set! (ts-cfg ts) arg)
-                 (handle-exceptions _ #f (save-user-setting! "spinner" arg))
-                 (tui-rotate-spinner! ts)
-                 (tui-flash! ts (string-append "spinner · " arg)))
-               (tui-append-item! ts (vector 'notice (string-append "Unknown spinner: `" arg "`") #t)))
-           (tui-open-spinner-picker! ts)))
-      ((string=? cmd "/label")
-       (if (> (string-length arg) 0)
-           (begin
-             (cfg-spinner-label-set! (ts-cfg ts) arg)
-             (handle-exceptions _ #f (save-user-setting! "spinnerLabel" arg))
-             (tui-rotate-spinner! ts)
-             (tui-flash! ts (string-append "label · " arg)))
-           (tui-open-label-picker! ts)))
-      ((string=? cmd "/kb")
-       (let ((out (with-output-to-string (lambda () (kb-main (if (= (string-length arg) 0) '("dump") (string-split arg)))))))
-         (tui-append-item! ts (vector 'notice (string-append "```text\n" (str-trim-right out) "\n```") #f))))
       ((string=? cmd "/transcript")
        (let ((ss (ts-session ts)))
          (if (not ss)
@@ -2919,12 +2831,19 @@
       ((string=? cmd "/name")
        (let ((ss (tui-ensure-session! ts)))
          (if (> (string-length arg) 0)
-             (begin (ss-name-set! ss arg) (session-write-meta! ss) (ts-dirty?-set! ts #t))
+             (begin
+               (ss-name-set! ss arg)
+               (ss-named?-set! ss #t)
+               (if (file-exists? (ss-transcript-path ss))
+                   (session-write-meta! ss)
+                   (session-write-transcript! ss))
+               (ts-dirty?-set! ts #t))
              (tui-append-item! ts (vector 'notice (string-append "`" (session-id ss) "` " (ss-name ss)) #f)))))
       ((string=? cmd "/clear")
        (ts-steer-queue-set! ts '())
        (ts-followup-queue-set! ts '())
-       (tui-cancel-active! ts)
+       (tui-cancel-active! ts #t)
+       (ts-last-dir-set! ts (tui-saved-dir ts))
        (ts-session-set! ts #f)
        (ts-images-set! ts (cons 0 '()))
        (ts-items-set! ts '())
@@ -3001,12 +2920,10 @@
 ;;; ---------------------------------------------------------------------------
 
 ;; How much of the work before an answer is shown (*detail*, Ctrl+O):
-;;   0  a run of commands and thoughts is one row that counts them; under it only what
-;;      the commands changed, and a command that has been running for a second
+;;   0  count commands, show failures and anything running for at least a second
 ;;   1  each command with the end of its output, as under a run you have unfolded
 ;;   2  each command in full with forty lines of its output
-;; A thought is shown in full where it occurs when thoughts are shown (*show-thoughts?*,
-;; Ctrl+T); else it is counted with the commands at 0, and is one row at 1 and 2.
+;; Changed files and thoughts (Ctrl+T) are independent of command detail.
 ;; A click on a first row turns that one thing the other way (ts-flips).
 ;;
 ;; Rows are drawn part by part and kept until what a part is drawn from changes: the
@@ -3035,13 +2952,13 @@
         (rows '())                ; the rows so far, the last one first
         (n 0)                     ; how many
         (handles '())
-        (block '()))              ; the run of work that is open, newest first: ((kind . item) ...)
+        (block '()))              ; consecutive commands, newest first
     (define (row! r) (set! rows (cons r rows)) (set! n (+ n 1)))
     ;; The rows of one part of an item: kept ones when nothing they are drawn from has
     ;; changed, else what `draw` gives (rows, or rows and which of them are handles).
     ;; `kind` is what a click on a handle flips.
     (define (part! it part kind key draw)
-      (let* ((key (cons width (cons *style* key)))
+      (let* ((key (cons width (cons *style* (cons *palette-name* key))))
              (hit (let scan ((o old))
                     (cond ((null? o) #f)
                           ((and (eq? (vector-ref (car o) 0) it) (eq? (vector-ref (car o) 1) part))
@@ -3060,51 +2977,41 @@
       (let ((mode (cond ((flipped? flips 'tool it) 'all) ((= *detail* 2) 'open) (else 'preview))))
         (part! it 'tool 'tool
                (list mode (vector-ref it 5) (vector-ref it 6) (vector-ref it 9) (vector-ref it 10)
-                     (vector-ref it 11) (vector-ref it 12)
                      (and (eq? (vector-ref it 5) 'pending) (quotient now 1000)))
                (lambda () (tool-item-rows it mode width now)))))
-    (define (thought-part! it)
-      (let ((full? (if (flipped? flips 'thought it) (not *show-thoughts?*) *show-thoughts?*)))
-        (part! it 'thought 'thought (list full? (vector-ref it 2))
-               (lambda () (values (thought-rows (vector-ref it 2) full? width) '(0))))))
+    (define (file-part! file)
+      (let ((open? (flipped? flips 'file file)))
+        (part! file 'file 'file (list open? (change-patch file))
+               (lambda () (values (file-rows file open? width) '(0))))))
     ;; A part that stands by itself, after a blank row.
     (define (alone! it part key draw)
       (row! "")
       (part! it part #f key draw))
-    (define (close-block!)
+    (define (close-block! #!optional (files '()))
       (when (pair? block)
-        (let* ((parts (reverse block))
-               (head (cdar parts))
-               (counted? (= *detail* 0))
-               (open? (or (not counted?) (flipped? flips 'block head))))
+        (let* ((tools (reverse block))
+               (head (car tools))
+               (open? (or (> *detail* 0) (flipped? flips 'block head))))
           (set! block '())
           (row! "")
-          (when counted?
+          (when (= *detail* 0)
             (set! handles (cons (cons n (cons 'block head)) handles))
-            (row! (block-row parts open? width)))
-          (if open?
-              ;; one part under the other; one that shows more than its row is set apart from the next
-              (let loop ((ps parts) (apart? #f))
-                (when (pair? ps)
-                  (when apart? (row! ""))
-                  (let ((rs (if (eq? (caar ps) 'tool) (tool-part! (cdar ps)) (thought-part! (cdar ps)))))
-                    (loop (cdr ps) (and (pair? rs) (pair? (cdr rs)))))))
-              ;; counted: only what the commands changed, and the command that runs now
-              (for-each
-               (lambda (p)
-                 (when (eq? (car p) 'tool)
-                   (let ((it (cdr p)))
-                     (when (pair? (vector-ref it 11))
-                       (part! it 'edits #f (list (vector-ref it 11) (vector-ref it 12))
-                              (lambda () (tool-edit-rows it width))))
-                     ;; a command gets a row of its own once it has run for a second: one
-                     ;; that is over sooner would only flash
-                     (when (and (eq? (vector-ref it 5) 'pending)
-                                (vector-ref it 8)
-                                (>= (- now (vector-ref it 8)) 1000))
-                       (part! it 'now #f (list (quotient now 1000))
-                              (lambda () (receive (head cut?) (tool-head-row it width now) (list head))))))))
-               parts)))))
+            (row! (block-row tools files open? width)))
+          (let loop ((rest tools) (apart? #f))
+            (when (pair? rest)
+              (let* ((it (car rest)) (status (vector-ref it 5))
+                     (running? (and (eq? status 'pending) (vector-ref it 8) (>= (- now (vector-ref it 8)) 1000))))
+                (cond
+                  ((or open? (eq? status 'error))
+                   (when apart? (row! ""))
+                   (let ((rs (tool-part! it))) (loop (cdr rest) (pair? (cdr rs)))))
+                  (running?
+                   (if (flipped? flips 'tool it) (tool-part! it)
+                       (part! it 'now 'tool (list (quotient now 1000))
+                              (lambda () (receive (head cut?) (tool-head-row it width now) (values (list head) '(0))))))
+                   (loop (cdr rest) #f))
+                  (else (loop (cdr rest) apart?))))))))
+      (for-each file-part! files))
     (if (null? (ts-items ts))
         (for-each row! (render-startup-header (cfg-name (ts-cfg ts)) width))
         (for-each
@@ -3113,14 +3020,17 @@
              ((tool)
               (if (tool-mine it)
                   (begin (close-block!) (row! "") (tool-part! it))
-                  (set! block (cons (cons 'tool it) block))))
+                  (set! block (cons it block))))
+             ((changes) (close-block! (vector-ref it 3)))
              ((assistant)
               (let ((text (vector-ref it 1))
                     (th (vector-ref it 2)))
-                (when (and (string? th) (not (string=? (str-trim th) "")))
-                  (if *show-thoughts?*
-                      (begin (close-block!) (row! "") (thought-part! it))
-                      (set! block (cons (cons 'thought it) block))))
+                (when (and *show-thoughts?* (string? th) (not (string=? (str-trim th) "")))
+                  (close-block!)
+                  (row! "")
+                  (let ((full? (not (flipped? flips 'thought it))))
+                    (part! it 'thought 'thought (list full? th)
+                           (lambda () (values (thought-rows th full? width) '(0))))))
                 (when (> (string-length text) 0)
                   (close-block!)
                   ;; in the column where commands start, so the gutter alone says what a row is
@@ -3130,10 +3040,7 @@
               (alone! it 'user '() (lambda () (cdr (render-user-item (vector-ref it 1) (vector-ref it 2) width)))))
              ((notice)
               (close-block!)
-              (alone! it 'notice '() (lambda () (cdr (render-notice-item (vector-ref it 1) (vector-ref it 2) width)))))
-             ((metrics)
-              (close-block!)
-              (alone! it 'metrics '() (lambda () (cdr (render-metrics-item it width)))))))
+              (alone! it 'notice '() (lambda () (cdr (render-notice-item (vector-ref it 1) (vector-ref it 2) width)))))))
          (ts-items ts)))
     (close-block!)
     (when (memq (ts-phase ts) '(streaming tool shell))
@@ -3153,7 +3060,7 @@
     (set! *row-handles* handles)
     (list->vector (reverse rows))))
 
-;; A click on the first row of a run, a command or a thought turns it the other way. The
+;; A click on a run, file, command or thought turns it the other way. The
 ;; row stays where it is on the screen and what follows it moves, so the view stops
 ;; following the end until you are back there.
 (define (tui-click-row! ts row)
@@ -3161,6 +3068,7 @@
     (and h
          (let* ((f (cdr h))
                 (same? (lambda (x) (and (eq? (car x) (car f)) (eq? (cdr x) (cdr f))))))
+           (when (eq? (car f) 'file) (change-patch-set! (cdr f) #f))
            (ts-flips-set! ts (if (flipped? (ts-flips ts) (car f) (cdr f))
                                  (filter (lambda (x) (not (same? x))) (ts-flips ts))
                                  (cons f (ts-flips ts))))
@@ -3168,10 +3076,10 @@
            (ts-dirty?-set! ts #t)
            #t))))
 
-;; Ctrl+O and Ctrl+T set how everything is shown, so what a click had turned is forgotten.
+;; Ctrl+O and Ctrl+T reset only their own overrides. Open files stay open.
 (define (tui-set-detail! ts level)
   (set! *detail* (modulo level 3))
-  (ts-flips-set! ts (filter (lambda (f) (eq? (car f) 'thought)) (ts-flips ts)))
+  (ts-flips-set! ts (filter (lambda (f) (memq (car f) '(file thought))) (ts-flips ts)))
   (ts-dirty?-set! ts #t))
 
 (define (tui-set-show-thoughts! ts on?)
@@ -3179,12 +3087,16 @@
   (ts-flips-set! ts (filter (lambda (f) (not (eq? (car f) 'thought))) (ts-flips ts)))
   (ts-dirty?-set! ts #t))
 
-;; One dim line, and only what you act on. Left: where you are, the session, how full the
-;; context is, what it has cost, what still runs. Right: who is answering, and how hard.
-;; When it is too narrow for all of that, the session's name goes first and the jobs last.
+(define (tui-title ts)
+  (let* ((ss (ts-session ts))
+         (name (if (and ss (not (string=? (ss-name ss) ""))) (ss-name ss) (cfg-name (ts-cfg ts)))))
+    (string-append (terminal-label (shorten-home (current-directory))) ": "
+                   (truncate-to-width (terminal-label name) 80 "…"))))
+
+;; Left: path, context, cost and jobs. Right: shell, model and thinking level.
 (define (tui-render-footer ts width)
   (let* ((dim (lambda (s) (theme-fg 'dim s)))
-         (dir (shorten-home (current-directory)))
+         (dir (terminal-label (shorten-home (current-directory))))
          (loc (if (ts-branch ts) (string-append dir " (" (ts-branch ts) ")") dir))
          (ss (ts-session ts))
          (mp (if ss (cons (ss-model ss) (ss-provider ss)) (cfg-display-model-provider (ts-cfg ts))))
@@ -3192,7 +3104,7 @@
          (meter
           (if (not ss)
               '()
-              (let* ((win (estimate-context-window model-id))
+              (let* ((win (model-default-ctx-window model-id))
                      (ctx-tok (ss-context-tokens ss))
                      (pct (if (> win 0) (* (/ ctx-tok win) 100.0) 0.0))
                      (ctx-col (cond ((> pct 90.0) 'error) ((> pct 70.0) 'warning) (else 'dim)))
@@ -3202,11 +3114,9 @@
                      (list (vector 1 (string-append "ctx " (fmt-tokens ctx-tok)) (lambda (s) (theme-fg ctx-col s))))
                      '())
                  (if (> cost 0.0) (list (vector 2 (string-append "$" (fmt-fixed cost 2)) dim)) '())))))
-         (nm (and ss (> (string-length (ss-name ss)) 0) (truncate-to-width (ss-name ss) 32 "…")))
          (nj (cdr (ts-jobs ts)))
          ;; what still runs is never the part that gives way, and says which key shows it
          (left (append (list (vector 0 loc dim))
-                       (if nm (list (vector 4 nm (lambda (s) (theme-fg 'muted s)))) '())
                        meter
                        (if (> nj 0)
                            (list (vector 0 (string-append (number->string nj) (if (= nj 1) " job ↓" " jobs ↓"))
@@ -3360,11 +3270,19 @@
       (vector-set! screen (- rows 1) footer-line)
       ;; Diff against previous screen and emit inside one synchronized write(2)
       (let* ((prev (ts-prev-screen ts))
+             (title (tui-title ts))
+             (preset? (not (member *palette-name* '("default" "terminal"))))
+             (fg (and preset? (theme-code 'text #f)))
+             (bg (and preset? (theme-code 'bg #t)))
+             (base (if preset? (string-append fg bg) ""))
              (full? (or (not prev) (not (= (ts-prev-cols ts) cols)) (not (= (ts-prev-rows ts) rows))))
              (buf
               (call-with-output-string
                 (lambda (out)
                   (display TERM-SYNC-BEGIN out)
+                  (unless (and prev (equal? title (ts-prev-title ts)))
+                    (display (string-append "\x1b]2;" title "\x1b\\") out)
+                    (ts-prev-title-set! ts title))
                   (when full? (display "\x1b[2J" out))
                   (do ((r 0 (+ r 1)))
                       ((= r rows))
@@ -3372,8 +3290,15 @@
                       (when (or full? (not (string=? line (vector-ref prev r))))
                         (display "\x1b[" out)
                         (display (+ r 1) out)
-                        (display ";1H\x1b[2K" out)
-                        (display line out)
+                        (display ";1H" out)
+                        (display base out)
+                        (display "\x1b[2K" out)
+                        ;; Named palettes own the whole row, even after nested SGR resets.
+                        (display (if preset?
+                                     (str-replace-all
+                                      (str-replace-all (str-replace-all line "\x1b[39m" fg) "\x1b[49m" bg)
+                                      "\x1b[0m" (string-append "\x1b[0m" base))
+                                     line) out)
                         (display "\x1b[0m" out))))
                   (if (and ed-cur-r (cfg-show-hardware-cursor (ts-cfg ts)))
                       (begin
@@ -3576,6 +3501,11 @@
     (cond
       ((or (eq? key 'esc) (eq? key 'ctrl-c))
        ((pk-on-done pk) #f))
+      ((and (eq? key 'tab) (pk-other-tab pk))
+       (let ((next (pk-other-tab pk)))
+         (unless (string=? (pk-query pk) (pk-query next))
+           (picker-update-filter! next (pk-query pk)))
+         (ts-picker-set! ts next)))
       ((eq? key 'enter)
        (if (> cnt 0)
            ((pk-on-done pk) (vector-ref (list-ref (pk-shown pk) (pk-index pk)) 0))
@@ -3605,7 +3535,6 @@
        (ts-model-panel-set! ts #f))
       ((eq? key 'alt-r)
        (tui-refresh-catalogs! ts #t))
-      ((alt-digit key) => (lambda (n) (tui-use-favourite! ts n)))
       ((eq? key 'tab)
        ;; the next way to sort; the list stays on the model it is on
        (mp-sort-by-set! mp (case (mp-sort-by mp) ((custom) 'recent) ((recent) 'name) (else 'custom)))
@@ -3804,7 +3733,6 @@
              (ts-dirty?-set! ts #t)))
           ((eq? key 'alt-up)
            (tui-dequeue-to-editor! ts))
-          ((alt-digit key) => (lambda (n) (tui-use-favourite! ts n)))
           ((and (memq key '(up down)) (pair? (tui-completions ts)))
            (tui-completion-move! ts (tui-completions ts) (if (eq? key 'up) -1 1)))
           ((eq? key 'up)
@@ -3959,8 +3887,6 @@
                         ((or (char=? c1 #\f) (char=? c1 #\F)) (tui-handle-key! ts 'word-right))
                         ((or (char=? c1 #\d) (char=? c1 #\D)) (tui-handle-key! ts 'alt-d))
                         ((or (char=? c1 #\t) (char=? c1 #\T)) (tui-handle-key! ts 'alt-t))
-                        ((and (char>=? c1 #\1) (char<=? c1 #\9))
-                         (tui-handle-key! ts (string->symbol (string-append "alt-" (string c1)))))
                         ((or (char=? c1 #\o) (char=? c1 #\O)) (tui-handle-key! ts 'alt-o))
                         ((or (char=? c1 #\r) (char=? c1 #\R)) (tui-handle-key! ts 'alt-r))
                         ((or (char=? c1 #\h) (char=? c1 #\H)) (tui-handle-key! ts 'alt-h))
@@ -4022,7 +3948,7 @@
     (when (> (cdr (ts-jobs ts)) 0) (add-deadline! (+ now 1000)))
     (when (ts-jobs-panel ts) (add-deadline! (+ now 500)))
     (when (ts-away ts) (add-deadline! (+ now 100)))
-    (when (tui-snap-busy? ts) (add-deadline! (+ now 50)))
+    (when (or (ts-snap ts) (ts-patch-job ts)) (add-deadline! (+ now 50)))
     (when (or (mp-slider-moving? (ts-model-panel ts))
               (tp-slider-moving? (ts-thinking-panel ts)))
       (add-deadline! (+ now 40)))
@@ -4100,6 +4026,7 @@
           (let* ((res (prov-stream-result ps))
                  (ss (ts-session ts)))
             (ts-stream-set! ts #f)
+            (session-record-usage! ss res)
             (cond
               ;; HTTP 400 rollback on edited transcript
               ((and (not (cdr (assoc 'ok? res)))
@@ -4124,7 +4051,6 @@
                      (thinking (cdr (assoc 'thinking res)))
                      (tcs (cdr (assoc 'tool-calls res)))
                      (usage (cdr (assoc 'usage res))))
-                 (session-record-usage! ss usage)
                  (tui-run-call-end! ts usage)
                  (session-append-assistant! ss text thinking tcs)
                  (ts-dirty?-set! ts #t)
@@ -4140,6 +4066,7 @@
                        ((pair? (ts-followup-queue ts))
                         (let ((next-msg (car (ts-followup-queue ts))))
                           (ts-followup-queue-set! ts (cdr (ts-followup-queue ts)))
+                          (tui-run-end! ts #f)
                           (tui-send-user! ts ss next-msg)
                           (tui-start-llm-turn! ts)))
                        (else
@@ -4163,8 +4090,8 @@
             (ts-tool-results-set! ts (cons (cons (sj-call-id sj) formatted) (ts-tool-results ts)))
             (ts-tool-job-set! ts #f)
             (tui-jobs-look-now! ts)
-            (when (and (tui-changes-on? ts) (not (tui-snap-busy? ts)))
-              (tui-snap-start! ts 'after it (vcs-snapshot-command (ts-vcs ts))))
+            (let ((changes (vector-ref (ts-run ts) 6)))
+              (when (string? (vector-ref changes 1)) (tui-snap-start! ts 'after changes)))
             (tui-start-next-tool! ts)))))
     ;; A command you ran yourself (! or !!)
     (when (and (eq? (ts-phase ts) 'shell) (ts-tool-job ts))
@@ -4182,7 +4109,6 @@
             (vector-set! it 10 (if (sj-timed-out? sj) 'timeout code))
             (ts-tool-job-set! ts #f)
             (tui-jobs-look-now! ts)
-            (tui-changes-forget! ts #f)
             (ts-phase-set! ts 'idle)
             (unless (string=? (vector-ref it 2) "!!")
               (handle-exceptions exn
@@ -4199,10 +4125,22 @@
     (tui-changes-tick! ts)
     (tui-asks-tick! ts now)
     (when (ts-jobs-panel ts) (ts-dirty?-set! ts #t))
-    ;; The model stopped: close the run with its line
     (when (and (ts-run ts) (eq? (ts-phase ts) 'idle))
       (tui-run-end! ts #f))
     (tui-jobs-tick! ts now)))
+
+(define (tui-saved-dir ts)
+  (let ((ss (ts-session ts)))
+    (if (and ss (ss-last-hash ss)) (ss-dir ss) (ts-last-dir ts))))
+
+(define (tui-exit-note ts)
+  (let ((dir (tui-saved-dir ts)))
+    (and dir
+         (let* ((path (if (absolute-pathname? dir) dir (make-pathname (current-directory) dir)))
+                (id (if (equal? (pathname-directory dir) (sessions-root)) (pathname-strip-directory dir) path)))
+           (string-append "Transcript: " (terminal-label (make-pathname path "transcript.json")) "\n"
+                          "Continue: " (shell-word (terminal-label (cfg-name (ts-cfg ts))))
+                          " -c " (shell-word (terminal-label id)) "\n")))))
 
 (define (tui-main cfg)
   (unless (tty-isatty?)
@@ -4218,12 +4156,17 @@
          (fds (make-s32vector max-fds -1))
          (evs (make-s32vector max-fds POLLIN))
          (revs (make-s32vector max-fds 0)))
+    (define (leave!)
+      (tty-leave-raw!)
+      (handle-exceptions exn
+        (fprintf (current-error-port) "collar: session cleanup failed: ~A\n" exn)
+        (begin (tui-close-panels! ts) (tui-cancel-active! ts #t)))
+      (let ((note (tui-exit-note ts)))
+        (when note (display note (current-error-port)))))
     ;; Enter alt screen & paint frame 0 immediately in one synchronized burst
     (handle-exceptions exn
       (begin
-        (tui-close-panels! ts)
-        (tui-cancel-active! ts)
-        (tty-leave-raw!)
+        (leave!)
         (fprintf (current-error-port) "collar: fatal UI error: ~A\n" exn)
         1)
       (begin
@@ -4240,7 +4183,7 @@
         (tui-render-frame! ts)
         ;; Event loop
         (let loop ()
-          (unless (ts-quit? ts)
+          (unless (or (ts-quit? ts) (positive? (tty-exit-signal)))
             (let ((nfds 0))
               (define (add-poll-fd! fd)
                 (when (and (>= fd 0) (< nfds max-fds))
@@ -4257,9 +4200,8 @@
               ;; Active shell child fd
               (when (ts-tool-job ts)
                 (add-poll-fd! (sj-fd (car (ts-tool-job ts)))))
-              ;; A question to the version control about what a command changed
-              (when (tui-snap-busy? ts)
-                (add-poll-fd! (sj-fd (vector-ref (ts-snap ts) 1))))
+              (when (ts-snap ts) (add-poll-fd! (sj-fd (vector-ref (ts-snap ts) 0))))
+              (when (ts-patch-job ts) (add-poll-fd! (sj-fd (car (ts-patch-job ts)))))
               ;; Active OAuth callback listener fd
               (when (ts-login-session ts)
                 (add-poll-fd! (ls-listen-fd (ts-login-session ts))))
@@ -4280,27 +4222,23 @@
                        (ts-in-buf-set! ts (string-append (ts-in-buf ts) chunk))
                        (read-in))))))
               (tui-drain-input! ts)
-              ;; Handle resize
-              (when (sigwinch-drain!)
+              ;; The self-pipe wakes poll for both resize and termination.
+              (when (and (sigwinch-drain!) (zero? (tty-exit-signal)))
                 (let ((nsz (tty-size)))
                   (ts-cols-set! ts (car nsz))
                   (ts-rows-set! ts (cdr nsz))
                   (ts-dirty?-set! ts #t)))
               ;; Tick async streams, shell tool, spinner, catalog refreshes, OAuth & timers
-              (tui-tick-async! ts)
-              (tui-away-tick! ts)
-              ;; Paint if dirty, and if the screen is ours
-              (when (and (ts-dirty? ts) (not (ts-quit? ts)) (not (ts-away ts)))
-                (tui-render-frame! ts))
+              (unless (or (ts-quit? ts) (positive? (tty-exit-signal)))
+                (tui-tick-async! ts)
+                (tui-away-tick! ts)
+                (when (and (ts-dirty? ts) (not (ts-away ts))) (tui-render-frame! ts)))
               (loop))))
-        ;; Clean shutdown
-        (tui-close-panels! ts)
-        (tui-cancel-active! ts)
-        (tty-leave-raw!)
+        (leave!)
         ;; A job outlives the session that started it. Say so, once, where it will be read.
         (let* ((session (tui-jobs-session ts))
                (n (if session (handle-exceptions _ 0 (car (jobs-status session 'leave))) 0)))
           (when (> n 0)
             (fprintf (current-error-port) "collar: ~A still running (collar jobs -a)\n"
                      (if (= n 1) "1 job" (string-append (number->string n) " jobs")))))
-        0))))
+        (if (positive? (tty-exit-signal)) (+ 128 (tty-exit-signal)) 0)))))

@@ -77,14 +77,45 @@
     (thinking-xhigh   . #(255 122 0))
     (thinking-max     . #(255 42  109))))
 
-;; A style is a palette and what stands in the gutter (tui.scm): 'rail or 'tags.
+;; Named palettes share a role map, independent of the gutter layout.
+(define *palette-roles*
+  '((bg) (bg-alt user-bg) (bg-dim sel-bg thinking-off) (dim thinking thinking-minimal)
+    (muted tool-out) (text) (strong tool-title) (bright)
+    (error thinking-max) (warning) (change) (success literal)
+    (teal thinking-medium) (accent thinking-low) (purple thinking-xhigh) (comment thinking-high)))
+
+(define *palettes*
+  '(("default") ("terminal")
+    ("Nord"             #x2e3440 #x3b4252 #x434c5e #x78869e #xa3b1c6 #xd8dee9 #xe5e9f0 #xeceff4
+                        #xbf616a #xd08770 #xebcb8b #xa3be8c #x8fbcbb #x88c0d0 #xb48ead #x81a1c1)
+    ("Gruvbox Dark"     #x282828 #x3c3836 #x504945 #x928374 #xbdae93 #xebdbb2 #xfbf1c7 #xfdf4c1
+                        #xfb4934 #xfe8019 #xfabd2f #xb8bb26 #x8ec07c #x83a598 #xd3869b #xd5c4a1)
+    ("Catppuccin Mocha" #x1e1e2e #x313244 #x45475a #x7f849c #xa6adc8 #xcdd6f4 #xf5e0dc #xeff1f5
+                        #xf38ba8 #xfab387 #xf9e2af #xa6e3a1 #x94e2d5 #x89b4fa #xcba6f7 #xf5c2e7)
+    ("Solarized Light"  #xfdf6e3 #xeee8d5 #xd5ceb9 #x839496 #x657b83 #x586e75 #x073642 #x002b36
+                        #xdc322f #xcb4b16 #xb58900 #x859900 #x2aa198 #x268bd2 #x6c71c4 #xd33682)))
+
 (define *style* 'rail)
 (define *palette* *snqn-palette*)
+(define *palette-name* "default")
+
+(define (set-palette! name)
+  (let ((entry (assoc name *palettes*)))
+    (when entry
+      (set! *palette-name* (car entry))
+      (set! *palette*
+        (if (null? (cdr entry))
+            (if (eq? *style* 'rail) *snqn-palette* *tags-palette*)
+            (apply append
+                   (map (lambda (roles hex)
+                          (let ((rgb (vector (quotient hex 65536) (modulo (quotient hex 256) 256) (modulo hex 256))))
+                            (map (lambda (role) (cons role rgb)) roles)))
+                        *palette-roles* (cdr entry)))))
+      (set! *startup-header-cache* #f))))
 
 (define (set-style! name)
   (set! *style* (if (eq? name 'tags) 'tags 'rail))
-  (set! *palette* (if (eq? *style* 'rail) *snqn-palette* *tags-palette*))
-  (set! *startup-header-cache* #f))
+  (set-palette! *palette-name*))
 
 (define (palette-rgb slot)
   (let ((p (assq slot *palette*)))
@@ -102,32 +133,36 @@
                  (number->string (vector-ref rgb 1)) ";"
                  (number->string (vector-ref rgb 2)) "m"))
 
+(define (theme-code slot background?)
+  (if (string=? *palette-name* "terminal")
+      (let ((fg (case slot
+                  ((bg bg-alt user-bg) 30)
+                  ((dim bg-dim sel-bg thinking thinking-off) 90)
+                  ((error thinking-max) 91)
+                  ((success literal) 92)
+                  ((warning change thinking-high) 93)
+                  ((accent thinking-low) 94)
+                  ((purple comment thinking-xhigh) 95)
+                  ((teal thinking-medium) 96)
+                  ((bright strong) 97)
+                  ((muted tool-out thinking-minimal) 37)
+                  (else 39))))
+        (string-append "\x1b[" (number->string (if background? (+ fg 10) fg)) "m"))
+      ((if background? rgb-bg-code rgb-fg-code) (palette-rgb slot))))
+
 ;; Reset foreground only (\x1b[39m) so outer bold / background stays intact.
 (define (theme-fg slot text)
   (if (string=? text "")
       ""
-      (string-append (rgb-fg-code (palette-rgb slot)) text "\x1b[39m")))
+      (string-append (theme-code slot #f) text "\x1b[39m")))
 
 (define (theme-bg slot text)
-  (string-append (rgb-bg-code (palette-rgb slot)) text "\x1b[49m"))
+  (string-append (theme-code slot #t) text "\x1b[49m"))
 
 (define (theme-bold text)      (string-append "\x1b[1m" text "\x1b[22m"))
 (define (theme-italic text)    (string-append "\x1b[3m" text "\x1b[23m"))
 (define (theme-underline text) (string-append "\x1b[4m" text "\x1b[24m"))
 (define (theme-strike text)    (string-append "\x1b[9m" text "\x1b[29m"))
-
-;; Re-inject background color after any SGR full reset inside a shaded card row.
-(define (padded-bg-row slot content width)
-  (if (< width 2)
-      (make-string (max 0 width) #\space)
-      (let* ((inner (- width 2))
-             (clipped (truncate-to-width content inner ""))
-             (pad (make-string (max 0 (- inner (visible-width clipped))) #\space))
-             (row (string-append " " clipped pad " "))
-             (bg-code (rgb-bg-code (palette-rgb slot)))
-             (stable (str-replace-all (str-replace-all row "\x1b[0m" (string-append "\x1b[0m" bg-code))
-                                      "\x1b[m" (string-append "\x1b[m" bg-code))))
-        (string-append bg-code stable "\x1b[49m"))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; RGB gradient & ANSI Shadow startup logo (from ../pi-agent/extensions/startup-header)
@@ -163,9 +198,6 @@
       (vector (clamp-byte (* (+ r m) 255.0))
               (clamp-byte (* (+ g m) 255.0))
               (clamp-byte (* (+ b m) 255.0))))))
-
-(define (truecolor-text rgb text)
-  (string-append (rgb-fg-code rgb) text "\x1b[39m"))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Thinking slider (ported from ../pi-agent/extensions/lib/ui/thinking-slider.ts)
@@ -261,6 +293,10 @@
          (name-center (if (and effect (string=? effect "xhigh") active-level)
                           (slider-sweep now-ms-val 1800 600 450 (string-length active-level) 2.0)
                           #f))
+         (paint (lambda (rgb col text)
+                  (if (string=? *palette-name* "terminal")
+                      (theme-fg (if (> (track-light col) 0) 'bright (thinking-level-slot active-level)) text)
+                      (string-append (rgb-fg-code rgb) text "\x1b[39m"))))
          ;; Row 1: Faster ... note ... Smarter
          (nstr (or note ""))
          (room (- track 6 7)) ;; "Faster"=6, "Smarter"=7
@@ -278,7 +314,7 @@
                           (if (= i (string-length s))
                               (apply string-append (reverse acc))
                               (loop (+ i 1)
-                                    (cons (truecolor-text (rainbow (+ (- track 7) i)) (string (string-ref s i))) acc)))))
+                                    (cons (paint (rainbow (+ (- track 7) i)) (+ (- track 7) i) (string (string-ref s i))) acc)))))
                       (theme-fg 'dim "Smarter")))
          (header (string-append (theme-fg 'dim (string-append "Faster" middle)) smarter))
          ;; Row 2: Track rail
@@ -297,7 +333,7 @@
                                      (rainbow col)
                                      (and own (lighten-rgb own pulse))))
                             (glyph (cond ((= col 0) "┠") (is-last? "┫") (else "╉")))
-                            (piece (if rgb (truecolor-text rgb glyph) (theme-fg (thinking-level-slot active-level) glyph))))
+                            (piece (if rgb (paint rgb col glyph) (theme-fg (thinking-level-slot active-level) glyph))))
                        (loop (+ col 1) (cons piece acc) rest)))
                     ((and (> marker 0) (< col marker))
                      (let* ((glyph (cond ((= col 0) "┍") (is-stop? "┯") (else "━")))
@@ -305,7 +341,7 @@
                                      (rainbow col)
                                      (gradient col)))
                             (piece (if rgb
-                                       (truecolor-text (lighten-rgb rgb (track-light col)) glyph)
+                                       (paint (lighten-rgb rgb (track-light col)) col glyph)
                                        (theme-fg (thinking-level-slot active-level) glyph))))
                        (loop (+ col 1) (cons piece acc) rest)))
                     (else
@@ -327,7 +363,7 @@
                                  (rgb (if (string=? effect "max")
                                           (rainbow (+ start i) 0.72)
                                           (lighten-rgb own (min 0.8 (+ pulse (slider-glow i name-center 2.0 0.7)))))))
-                            (loop (+ i 1) (cons (truecolor-text rgb ch) acc)))))
+                            (loop (+ i 1) (cons (paint rgb (+ start i) ch) acc)))))
                     (theme-fg (thinking-level-slot active-level) active-level))))
           (list header rail (string-append (make-string start #\space) (theme-bold styled-name)))))))
 
@@ -1404,19 +1440,6 @@
             (cons (string-append (make-string indent #\space) (substring rem 0 (+ i 2)))
                   (substring rem (+ i 2))))
            (else #f)))))))
-
-(define (md-block-start? lines i)
-  (let ((line (vector-ref lines i))
-        (n (vector-length lines)))
-    (or (string=? (str-trim line) "")
-        (str-prefix? "```" (str-trim-left line))
-        (md-heading-parse line)
-        (md-hr-line? line)
-        (str-prefix? ">" (str-trim-left line))
-        (md-list-prefix line)
-        (and (str-contains? line "|")
-             (< (+ i 1) n)
-             (md-table-sep-aligns (vector-ref lines (+ i 1)))))))
 
 ;; Render Markdown text at `width` with horizontal `padding-x` margin (default 1).
 ;; Returns list of styled lines with clean-copy markers attached.

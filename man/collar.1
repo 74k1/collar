@@ -47,15 +47,17 @@
 .Ar check
 .Op Ar options
 .Fl p Ar prompt
-.Nm
-.Cm kb | rlm
-.Ar ...
 .Sh DESCRIPTION
 .Nm
 is a harness for a language model.
 It gives the model exactly one tool, a shell; it keeps the conversation in a
 file the model may edit; and after every turn it reports what the run has cost.
-It decides nothing else.
+The same system prompt describes this runtime in both interfaces.
+It includes personal and project instructions from
+.Pa AGENTS.md
+unless
+.Ev COLLAR_NO_AGENTS_MD
+is set to 1 or true.
 .Pp
 With a prompt,
 .Nm
@@ -85,7 +87,8 @@ Without
 the latest session started in the current directory, or failing that the latest
 anywhere.
 .Ar id
-is a session id, the tail of one, or a session name.
+is a session id, the tail of one, a session name, or the absolute path to a
+session directory.
 .It Fl -resume Op Ar id
 As
 .Fl c ,
@@ -188,15 +191,6 @@ is
 .Cm INT ,
 .Cm HUP
 or a number.
-.It Cm kb Ar subcommand
-Symbolic memory: facts, Horn rules, and the proofs that connect them.
-.Cm assert
-prints the id of the new fact and nothing else.
-Facts live in
-.Pa .collar/kb.sexp .
-.It Cm rlm Ar subcommand
-Recursive calls over data that stays on disk:
-.Cm slice , search , infer , map , trace .
 .It Cm secret Oo Fl f Oc Oo Fl t Ar seconds Oc Ar NAME Op Ar why
 Ask you for a value the model will not see.
 The command is meant for the model: it leaves a request, and the fullscreen
@@ -245,7 +239,7 @@ The screen is one column, as wide as the terminal unless
 names a narrower measure.
 The first cells of a row say what the row is: a bar for what you said and
 where you type; a tick, a cross or a dot for a command that worked, failed or
-still runs; a plus, a minus or a plus-minus sign for a file that a command
+still runs; a plus, a minus or a plus-minus sign for a file that the run
 added, deleted or changed; a dim bar for a note
 from
 .Nm ;
@@ -253,44 +247,45 @@ a small triangle for what a click unfolds; and nothing for what the model
 wrote.
 The tags style, chosen in
 .Li /settings ,
-has a word of three letters in place of each glyph and other colours.
+marks prompts, commands and notices with short labels instead of glyphs.
 An empty session shows the mark of
 .Nm
 and nothing else.
 .Pp
-What the model does before it answers is counted, not shown.
-A run of commands and thoughts is one row,
+By default, successful commands fold into a single row:
 .Pp
-.Dl > 7 commands, 1 failed . 2 thoughts
+.Dl > 7 commands . 1 failed . 12s . 2 files
 .Pp
-and under it stand only what those commands changed in the working copy, the
-files and their diff (see
-.Sx Changes ) ,
-and a command that has been running for a second or more.
-A click on the row unfolds the run.
-Each command is then a row of its own: a mark, the command, and at the right
-end how long it took, if that was more than a second, or how it failed, with
-the last three lines it printed under it, the first of them a count when there
-were more.
-Each thought is a row that counts its lines.
-A click on a command's row, or on the row that counts its hidden lines, shows
-all the command printed; a click on a thought's row shows the thought; a
-second click folds either again.
-Ctrl+O and Ctrl+T do the same for everything at once.
+The time is the sum of the command durations, shown from one second up.
+Failed commands stay visible with their exit status and the end of their output.
+After one second a running command shows its elapsed time and timeout.
+Each changed file has its own row (see
+.Sx Changes ) .
+.Pp
+Click the count to see each command with up to three lines of output.
+Click a command or the count of hidden lines to see all its retained output.
+Click again to fold it.
+Ctrl+T shows reasoning, which is hidden by default.
 A command you ran yourself is always shown with its output.
 .Pp
 While the model works, one row shows how long the run has lasted, the tokens
 sent and received, and the speed of the answer in tokens per second.
-When the run ends that row stays as its last line.
+When the run ends, this row disappears.
 .Pp
 A few words at the bottom right of the transcript confirm what a key or the
 mouse just did, and go away by themselves.
 .Pp
-The last line of the screen shows the directory, the session, the context
-size, the cost, the number of background jobs that run, and the model that is
-answering.
-When it is too narrow for all of that, the name of the session gives way
-first and the number of jobs last.
+The last line shows the directory, context size, cost, running jobs, model and
+thinking level.
+The terminal title shows the directory and session name.
+The first prompt supplies the name unless you set it with
+.Li /name .
+After leaving fullscreen,
+.Nm
+prints the path to the last saved
+.Pa transcript.json
+and the command to continue that session on standard error.
+It does not print the conversation.
 .Ss Keys
 .Bl -tag -width "Alt+Enter" -compact
 .It Enter
@@ -333,25 +328,21 @@ More of the work before an answer: each command with the end of its output;
 pressed again, each command in full with forty lines of its output; pressed
 again, the count.
 .It Ctrl+T
-Show thoughts in full where they occur, or fold them again.
+Show or hide reasoning where it occurs.
 .It A click
-On the row of a count, of a command or of a thought: unfold it; a second click
-folds it again.
-A command unfolded this way shows all it printed.
+Expand or fold a run, a command, a changed file or a visible thought.
 Dragging selects text and copies it, as before.
 .It Ctrl+L
 Choose a model.
 The list shows, for each model, its provider, when you last used it, and
 whether it is in use or the default.
-Ctrl+F stars the model the list is on.
-Starred models are your favourites: they come first, in an order that Alt+Up
-and Alt+Down change, and each of the first nine shows the number of its place.
+Ctrl+F adds or removes a star on the selected model.
+Starred models are your favourites and come first.
+Alt+Up and Alt+Down change their order.
 Tab sorts the list by that order of yours, by when each model was last used,
 or by name.
 Left and Right set the thinking level, Ctrl+S saves the default, and Alt+R
 fetches the list again.
-.It Alt+1 ... Alt+9
-Use the favourite in that place, from anywhere.
 .It Alt+T
 Cycle the thinking level.
 .It Ctrl+C
@@ -381,6 +372,11 @@ Sign in.
 Sign out.
 .It /resume Op Ar id
 Open another session.
+Without an id, press Tab to switch between Named and Automatic.
+The filter stays in effect.
+Named lists sessions you named with
+.Li /name .
+Automatic includes older sessions with no record of how they got their name.
 .It /name Op Ar text
 Name this session, or print its id and name.
 .It /clear
@@ -390,18 +386,15 @@ The session's background jobs, and the end of the picked one's log.
 .It /settings
 What the configuration file holds, one row each: Enter or Left and Right
 change a row, and the change is written to the file.
-Among them: whether commands are counted, shown, or shown with their output
-when
-.Nm
-starts; whether thoughts are shown; how wide text may be; and the style.
+Choose the spinner and its label, command detail, reasoning visibility,
+text width, layout and palette.
+Both layouts support the layout default, Nord, Gruvbox Dark,
+Catppuccin Mocha and Solarized Light.
+Select
+.Li terminal
+to use the terminal's 16 ANSI colors.
 .It /transcript
 Print the path of the transcript and the meter.
-.It /spinner , /label
-Choose the working spinner and its label.
-.It /kb
-Run
-.Cm kb
-and show its output.
 .It /help
 Keys and commands.
 .It /quit
@@ -456,25 +449,25 @@ or
 .Xr git 1
 working copy,
 .Nm
-takes a snapshot before and after each command the model runs.
-When the two differ, the files that changed and their diff are shown under
-the command: each file after a plus sign if it is new, a minus sign if it is
-gone and a plus-minus sign if it changed, and the diff as the version control
-itself draws it.
-.Li /settings
-has it drawn by
+takes a snapshot before the first model command and another after each command.
+It compares the latest snapshot with the first one.
+Each file appears once, even if several commands changed it.
+Reverted edits disappear.
+For Git, a temporary index keeps the real index intact.
+If a snapshot fails or takes more than ten seconds, tracking stops for that run.
+.Pp
+Click a file to load its patch between those two snapshots.
+The display limit is 2 MiB per patch.
+The default renderer is jj or Git.
+If
 .Xr difft 1
-instead, if that is on
-.Ev PATH ;
-the package that nix builds from this repository puts it there.
-The choice holds from the next command on.
-What a diff does not colour is drawn as command output is, so the changed
-lines are what stands out.
-For git the snapshot is a tree written from a scratch index, so the real index
-is not touched.
-This is for you: nothing of it is sent to the model.
-If a snapshot fails or takes more than ten seconds, it is not tried again in
-that session.
+is on
+.Ev PATH ,
+select Difftastic in
+.Li /settings
+before opening a file.
+The Nix package includes it.
+The patches stay out of the model's transcript.
 .Sh JSON EVENTS
 With
 .Fl -json ,
@@ -513,7 +506,6 @@ Every command the model runs sees the environment
 was started in, and in addition
 .Ev COLLAR_SESSION ,
 .Ev COLLAR_TRANSCRIPT ,
-.Ev COLLAR_METER ,
 .Ev COLLAR_SHELL ,
 .Ev COLLAR_PROVIDER ,
 .Ev COLLAR_MODEL ,
@@ -532,10 +524,18 @@ so that
 .Li collar bg
 and the other commands are the same
 .Nm .
+A nested
+.Nm Fl p
+starts a separate session by default.
+Its token counts and cost do not enter the parent session's totals.
 .Sh FILES
 .Bl -tag -width Ds
 .It Pa ~/.config/collar/config.sexp
 Configuration.
+.It Pa ~/.config/collar/AGENTS.md
+Personal instructions, followed by project instructions from
+.Pa AGENTS.md
+files from the repository root to the current directory.
 .It Pa ~/.local/state/collar/auth.sexp
 Credentials, mode 0600.
 .It Pa ~/.local/state/collar/models-used.sexp
@@ -548,9 +548,7 @@ list is open; a provider that has no list yet is asked when the list opens.
 The conversation.
 The model may edit it, and so may you.
 .It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /meta.json
-The session's name, directory, model and totals.
-.It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /meter.json
-Tokens and cost of recursive calls.
+The session's name, whether you set it, the directory, model and totals.
 .It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /secrets/ Ns Ar NAME
 A secret of the session, mode 0600.
 .It Pa ~/.local/state/collar/jobs/ Ns Ar n Ns Pa /
@@ -566,16 +564,14 @@ what it printed;
 .Pa rc ,
 its exit status, written when it ends.
 A job that ended more than a week ago is removed when the next one starts.
-.It Pa .collar/kb.sexp
-The knowledge base of the current directory.
-.It Pa .git/collar-index
-The scratch index of
-.Sx Changes ,
-in a git working copy.
 .El
 .Sh EXIT STATUS
 .Nm
 exits 0 when the model answered and 1 when the run failed.
+If the provider reports an output limit or sends neither an answer nor a command,
+.Nm
+reports an error and counts the tokens the provider reported.
+It does not run commands from an incomplete response.
 .Cm sessions
 and
 .Cm jobs

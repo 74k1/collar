@@ -93,7 +93,7 @@
           (cons paced-int (list->vector (reverse acc)))
           (loop (+ i step) (cons (spinner-frame-at idx i) acc))))))
 
-;; Preview first `max-n` frames joined by two spaces (for /spinner picker).
+;; Preview first `max-n` frames joined by two spaces (for the spinner picker).
 (define (spinner-preview idx #!optional (max-n 6))
   (let ((fc (min max-n (spinner-frame-count-at idx))))
     (let loop ((i 0) (acc '()))
@@ -124,7 +124,7 @@
       (if (< i 0) acc (loop (- i 1) (cons (thinking-label-at i nsfw?) acc))))))
 
 ;; Rotate active spinner & label according to config ("random" shuffles).
-;; Returns (values spinner-name interval-ms frames-vec label-string).
+;; Returns (values interval-ms frames-vec label-string).
 (define (spinner-rotate cfg)
   (let* ((sp-cfg (cfg-spinner cfg))
          (idx (if (or (not sp-cfg) (string=? sp-cfg "random") (string=? sp-cfg "__random__"))
@@ -132,11 +132,10 @@
                   (or (spinner-find-index sp-cfg)
                       (spinner-find-index "dots2")
                       0)))
-         (sp-name (spinner-name-at idx))
          (paced (spinner-load-paced idx))
          (lbl-cfg (cfg-spinner-label cfg))
          (nsfw? (cfg-nsfw cfg))
          (lbl (if (or (not lbl-cfg) (string=? lbl-cfg "random") (string=? lbl-cfg "__random__"))
                   (thinking-label-at (spinner-rand-int (thinking-label-total nsfw?)) nsfw?)
                   lbl-cfg)))
-    (values sp-name (car paced) (cdr paced) lbl)))
+    (values (car paced) (cdr paced) lbl)))
