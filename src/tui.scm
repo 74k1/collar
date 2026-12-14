@@ -495,7 +495,10 @@
     (for-each catalog-job-abort! (mp-catalog-jobs mp))
     (mp-catalog-jobs-set! mp '())))
 
-(define (mp-slider-moving? mp) #f)
+(define (mp-slider-moving? mp)
+  (and mp
+       (let ((m (mp-selected-model mp)))
+         (and m (thinking-slider-moving? (mp-level-for mp m))))))
 
 (define (mp-render mp width max-height now-ms-val)
   (let* ((dim (lambda (s) (theme-fg 'dim s)))
@@ -578,7 +581,8 @@
   (let ((ls (tp-levels tp)))
     (if (null? ls) "off" (list-ref ls (max 0 (min (tp-index tp) (- (length ls) 1)))))))
 
-(define (tp-slider-moving? tp) #f)
+(define (tp-slider-moving? tp)
+  (and tp (thinking-slider-moving? (tp-selected-level tp))))
 
 (define (tp-render tp width now-ms-val)
   (let* ((dim (lambda (s) (theme-fg 'dim s)))

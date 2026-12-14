@@ -166,7 +166,6 @@
 ;;   ┍━━━━━━━━┯━━━━━━━━━╉─────────┬────────┐
 ;;                    medium
 (define (render-thinking-slider width levels level note now-ms-val)
-  (set! now-ms-val 0)                    ; a slider is a position, not a performance
   (let* ((track (max 24 (min 48 width)))
          (lvec (list->vector levels))
          (cnt (vector-length lvec))
