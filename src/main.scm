@@ -11,11 +11,11 @@
 (include "render.scm")
 (include "providers.scm")
 (include "kb.scm")
-(include "plan.scm")
 (include "rlm.scm")
 (include "jobs.scm")
 (include "changes.scm")
 (include "agent.scm")
+(include "goal.scm")
 (include "tui.scm")
 
 (define (collar-usage)
@@ -30,7 +30,9 @@
     "       collar jobs [-a] [--json]         number, state, time, command\n"
     "       collar wait [-t seconds] [n...]   return when they have ended, with their status\n"
     "       collar kill [-s signal] <n...>    signal a job and everything it started\n"
-    "       collar kb | rlm | plan | goal     programs the model reaches through its one shell\n\n"
+    "       collar goal [-n attempts] <check> [options] -p <prompt>\n"
+    "                                         run collar until the check passes\n"
+    "       collar kb | rlm                   programs the model reaches through its one shell\n\n"
     "  -p, --print <prompt>     run headless\n"
     "      --json               with a prompt: one JSON object per event (pipe it to jq)\n"
     "  -c, --continue [id]      continue the latest session of this directory, or <id>\n"
@@ -70,8 +72,6 @@
      (kill-main (cdr args)))
     ((and (pair? args) (string=? (car args) "kb"))
      (kb-main (cdr args)))
-    ((and (pair? args) (string=? (car args) "plan"))
-     (plan-main (cdr args)))
     ((and (pair? args) (string=? (car args) "goal"))
      (goal-main (cdr args)))
     ((and (pair? args) (string=? (car args) "rlm"))

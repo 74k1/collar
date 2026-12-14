@@ -20,6 +20,10 @@ A few programs ride on that shell, so the tool count stays at one:
 - `collar rlm`: recursive calls over data that stays on disk.
 - `collar bg`, `jobs`, `wait`, `kill`: commands that outlive the call that started them.
 
+And one stands around it: `collar goal <check> -p <prompt>` runs collar until the check
+passes, a stated number of times at most. The loop itself keeps one rule: a turn without
+a command ends the run.
+
 ## As a Unix program
 
 With a prompt `collar` is a filter. Without one it is a screen.
@@ -30,7 +34,7 @@ git diff | collar -p 'review this'             # stdin is appended to the prompt
 echo 'summarise README.md' | collar            # stdin is the prompt
 collar -p 'fix the tests' --json | jq -c 'select(.type == "sh") | {command, exit}'
 collar -c -p 'now run them again'              # continue this directory's last session
-until make test; do collar -c -p "still failing: $(make test 2>&1 | tail -20)"; done
+collar goal -n 6 'make test' -p 'make the tests pass'   # until the check passes, six times at most
 
 collar sessions                                # id, age, turns, name, cwd; tab-separated
 collar sessions --json | jq -r 'select(.usd > 1) | .id'
@@ -91,8 +95,7 @@ the start of the line leaves the mode.
 **Commands.** Type `/` and the commands are listed above the prompt with what each does;
 `Tab` completes, and `Enter` runs the one the list points at, so `/lo` and `Enter` is
 `/login`: `/models`, `/thinking`, `/login`, `/logout`, `/resume [id]`, `/name [text]`,
-`/clear`, `/jobs`, `/transcript`, `/spinner`, `/label`, `/kb`, `/plan`, `/goal`, `/help`,
-`/quit`.
+`/clear`, `/jobs`, `/transcript`, `/spinner`, `/label`, `/kb`, `/help`, `/quit`.
 
 **Changes.** In a jj or git working copy collar snapshots before and after each command the
 model runs. A command that changed files shows them and their diff, drawn by

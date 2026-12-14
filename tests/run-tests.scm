@@ -8,11 +8,11 @@
 (include "render.scm")
 (include "providers.scm")
 (include "kb.scm")
-(include "plan.scm")
 (include "rlm.scm")
 (include "jobs.scm")
 (include "changes.scm")
 (include "agent.scm")
+(include "goal.scm")
 (include "tui.scm")
 
 (import (chicken base)
@@ -457,11 +457,9 @@
 
 (let* ((tmp-root (or (get-environment-variable "TMPDIR") "/tmp"))
        (tmp (make-pathname tmp-root (string-append "collar-test-" (number->string (sys-getpid)))))
-       (kb-path (make-pathname tmp "kb.sexp"))
-       (plan-path (make-pathname tmp "plan.sexp")))
+       (kb-path (make-pathname tmp "kb.sexp")))
   (mkdir-p-mode! tmp #o700)
   (set-environment-variable! "COLLAR_KB" kb-path)
-  (set-environment-variable! "COLLAR_PLAN" plan-path)
   (set-environment-variable! "XDG_DATA_HOME" (make-pathname tmp "xdg-data"))
   (set-environment-variable! "XDG_CONFIG_HOME" (make-pathname tmp "xdg-config"))
   (set-environment-variable! "XDG_STATE_HOME" (make-pathname tmp "xdg-state"))
@@ -531,17 +529,16 @@
   (with-output-to-string (lambda () (kb-main '("retract" "f-neg"))))
   (check-equal "KB conflict cleared after retract" (length (kb-detect-conflicts (kb-closure (kb-load-merged)))) 0)
 
-  ;;; 7. Durable Plan with KB :requires and :verify
-  (with-output-to-string (lambda () (plan-main '("add" "Deploy service" "--id" "s1" "--requires" "(ready build)" "--verify-kb" "(deployed svc)"))))
-  (check-equal "plan start blocked when KB prerequisite missing" (plan-main '("start" "s1")) 2)
-  (with-output-to-string (lambda () (kb-main '("assert" "(ready build)" "--id" "f-rdy"))))
-  (check-equal "plan start succeeds when KB prerequisite holds"
-               (begin (with-output-to-string (lambda () (plan-main '("start" "s1")))) 0) 0)
-  (check-equal "plan done blocked when KB verify unsatisfied" (plan-main '("done" "s1")) 2)
-  (with-output-to-string (lambda () (kb-main '("assert" "(deployed svc)" "--id" "f-dep"))))
-  (let ((done-out (with-output-to-string (lambda () (plan-main '("done" "s1"))))))
-    (check-true "plan done records receipt" (str-contains? done-out "receipt:")))
-  (check-equal "plan summary pill shows 1/1" (plan-summary-pill) "plan 1/1")
+  ;;; 7. The goal wrapper's own parts
+  (check-equal "a goal's next prompt replaces the one given"
+               (goal-with-prompt '("-m" "x" "-p" "first" "--json") "again")
+               '("-m" "x" "-p" "again" "--json"))
+  (check-equal "or is added when the first prompt came on stdin"
+               (goal-with-prompt '("-m" "x") "again")
+               '("-m" "x" "-p" "again"))
+  (check-true "the model is told what the check printed"
+              (str-contains? (goal-failure-text "make test" (cons 2 "boom\n")) "failed (exit 2):\nboom"))
+  (check-equal "a goal needs a check and a prompt" (goal-main '("-p" "x")) 2)
 
   ;;; 8. End-to-End Mock API Integration Tests (Freehand edit, HTTP 400 rollback, RLM, Goal)
   (let ((collar-bin (if (file-exists? "./collar") "./collar" "collar"))
@@ -656,28 +653,22 @@
              (check-true "rlm rolled up token spend to meter.json"
                          (and meter (> (json-alist-ref meter "in" 0) 0)))))))
 
-      ;; 8d. Autonomous goal verification fail -> continue -> pass
+      ;; 8d. A goal: the check fails, collar runs, it fails again, collar continues, it passes
       (run-with-mock
        18924 "goal-loop" 6
        (lambda (cap)
-         (let* ((sdir (make-pathname tmp "sess-goal"))
-                (flag (make-pathname (current-directory) "goal-passed.flag")))
+         (let ((flag (make-pathname (current-directory) "goal-passed.flag")))
            (when (file-exists? flag) (delete-file flag))
-           (capture-cmd (list collar-bin "goal" "set"
-                              "--objective" "create goal-passed.flag"
-                              "--verify" "test -f goal-passed.flag"
-                              "--max-turns" "4")
-                        `(("COLLAR_SESSION" . ,sdir)))
-           (let* ((res (capture-cmd
-                        (list collar-bin "-p" "finish the goal"
-                              "--provider" "anthropic"
-                              "--base-url" "http://127.0.0.1:18924"
-                              "--session" sdir)
-                        '(("ANTHROPIC_API_KEY" . "test-key"))))
-                  (gst (capture-cmd (list collar-bin "goal" "status") `(("COLLAR_SESSION" . ,sdir)))))
-             (check-equal "e2e goal-loop exit 0" (car res) 0)
-             (check-true "e2e goal-loop finished after creating flag" (str-contains? (cdr res) "GOAL_DONE"))
-             (check-true "e2e goal marked verified" (str-contains? (cdr gst) "status: verified"))
+           (let ((res (capture-cmd
+                       (list collar-bin "goal" "-n" "4" "test -f goal-passed.flag"
+                             "-p" "finish the goal"
+                             "--provider" "anthropic"
+                             "--base-url" "http://127.0.0.1:18924")
+                       '(("ANTHROPIC_API_KEY" . "test-key")))))
+             (check-equal "e2e goal exit 0" (car res) 0)
+             (check-true "e2e goal ran collar until the check passed" (str-contains? (cdr res) "GOAL_DONE"))
+             (check-true "e2e goal says which attempt it is on" (str-contains? (cdr res) "attempt 2 of 4"))
+             (check-true "e2e goal left what the check asked for" (file-exists? flag))
              (when (file-exists? flag) (delete-file flag))))))
 
       ;; 8e. Claude Code _inert-tool JSON-RPC responder, OAuth callback parser & loopback bind
@@ -806,7 +797,13 @@
     (ed-cursor-set! ed 0)
     (for-each (lambda (k) (tui-handle-key! ts k)) '("/" "l" "o"))
     (check-equal "/lo could become two commands" (map car (tui-completions ts)) '("/login" "/logout"))
-    (check-equal "an empty session shows the mark" (> (vector-length (tui-build-transcript-lines ts 80)) 5) #t)
+    (check-equal "an empty session shows the mark, the leash and the name" (vector-length (tui-build-transcript-lines ts 80)) 12)
+    (check-equal "a narrow terminal gets the collar alone" (length (render-startup-header "collar" 40)) 10)
+    (check-equal "and a terminal narrower than the collar gets nothing" (render-startup-header "collar" 12) '())
+    (check-true "the name is in the wide mark"
+                (str-contains? (strip-terminal-sequences (list-ref (render-startup-header "collar" 80) 4)) "▄▀▀ ▄▀▄ █ █ ▄▀█ █▀"))
+    (check-true "its line is one run of one colour"
+                (str-contains? (list-ref (render-startup-header "collar" 80) 8) "put your agent on a leash."))
     (tui-append-item! ts (vector 'notice "x" #f))
     (check-equal "and gives the rows back with the first thing said" (vector-length (tui-build-transcript-lines ts 80)) 2)
     (check-true "the answer starts where commands do"

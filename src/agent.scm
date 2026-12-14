@@ -766,21 +766,8 @@
                    (session-append-tool-results! ss results (and (string? edit-status) edit-status)
                                                  (eq? edit-status 'adopted))
                    (turn-loop #f))
-                 ;; No tool call: check autonomous goal verification before stopping
-                 (let ((gcheck (goal-verify-and-advance! (ss-dir ss))))
-                   (cond
-                     ((and (pair? gcheck) (eq? (car gcheck) 'continue))
-                      (let ((prompt-msg (cadr gcheck))
-                            (delay-s (caddr gcheck)))
-                        (when (> delay-s 0)
-                          ;; Sleep using poll(0) in 100ms increments
-                          (let ((fds (make-s32vector 1 0))
-                                (evs (make-s32vector 1 0))
-                                (revs (make-s32vector 1 0)))
-                            (sys-poll fds evs revs 0 (* delay-s 1000))))
-                        (session-append-user! ss prompt-msg)
-                        (turn-loop #f)))
-                     (else
+                 ;; No tool call: the run is over.
+                 (begin
                       (if (cfg-json? cfg)
                           (emit-json! `(("type" . "done") ("text" . ,text) ("turns" . ,(ss-turn-count ss))
                                         ("context" . ,(ss-context-tokens ss)) ("in" . ,(ss-total-in ss))
@@ -789,4 +776,4 @@
                           (when (> (string-length text) 0)
                             (display text)
                             (unless (str-suffix? "\n" text) (newline))))
-                      0)))))))))))
+                      0)))))))))

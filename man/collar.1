@@ -35,7 +35,14 @@
 .Op Fl s Ar signal
 .Ar n ...
 .Nm
-.Cm kb | rlm | plan | goal
+.Cm goal
+.Op Fl n Ar attempts
+.Op Fl t Ar seconds
+.Ar check
+.Op Ar options
+.Fl p Ar prompt
+.Nm
+.Cm kb | rlm
 .Ar ...
 .Sh DESCRIPTION
 .Nm
@@ -177,8 +184,27 @@ Facts live in
 .It Cm rlm Ar subcommand
 Recursive calls over data that stays on disk:
 .Cm slice , search , infer , map , trace .
-.It Cm plan Ar subcommand , Cm goal Ar subcommand
-Durable plans and verification-gated goals.
+.It Cm goal Oo Fl n Ar attempts Oc Oo Fl t Ar seconds Oc Ar check Oo Ar options Oc Fl p Ar prompt
+Run
+.Nm
+until
+.Ar check ,
+a shell command, exits 0.
+If it already does, nothing is run.
+Otherwise
+.Nm
+is run with
+.Ar prompt ,
+and then, while the check still fails, with what the check printed, always in
+the same session and at most
+.Ar attempts
+times (10 by default).
+The check may take
+.Ar seconds
+(600 by default).
+This is a loop around
+.Nm ,
+not a mode inside it: a run still ends when the model stops.
 .El
 .Sh INTERACTIVE USE
 The screen is one column, at most 100 characters wide.
@@ -262,8 +288,10 @@ List the session's background jobs.
 Print the path of the transcript and the meter.
 .It /spinner , /label
 Choose the working spinner and its label.
-.It /kb , /plan , /goal
-Run the command of that name and show its output.
+.It /kb
+Run
+.Cm kb
+and show its output.
 .It /help
 Keys and commands.
 .It /quit
@@ -413,6 +441,9 @@ exits 0 if every job ended with 0, else with the status of the first that did
 not, and 124 when the time ran out first.
 .Cm kill
 exits 1 if a job was not running.
+.Cm goal
+exits 0 when the check passes and 1 when it still fails after the last
+attempt.
 A command that was misused exits 2.
 .Sh EXAMPLES
 Ask once:
@@ -429,8 +460,11 @@ $ collar -p 'fix the tests' --json |
     jq -c 'select(.type == "sh") | {command, exit}'
 .Ed
 .Pp
-Keep going until a condition holds.
-The loop belongs to the shell, not to the harness:
+Keep going until a condition holds, six times at most:
+.Pp
+.Dl $ collar goal -n 6 'make test' -p 'make the tests pass'
+.Pp
+The same as a loop of your own:
 .Bd -literal -offset indent
 $ collar -p 'make the tests pass'
 $ until make test; do

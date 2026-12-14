@@ -28,11 +28,11 @@ SRCS := \
 	src/render.scm \
 	src/providers.scm \
 	src/kb.scm \
-	src/plan.scm \
 	src/rlm.scm \
 	src/jobs.scm \
 	src/changes.scm \
 	src/agent.scm \
+	src/goal.scm \
 	src/tui.scm \
 	src/main.scm
 

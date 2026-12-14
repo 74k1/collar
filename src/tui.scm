@@ -1075,7 +1075,7 @@
                   ctrl-c-ms
                   ;; Agent runtime state
                   session phase stream pending-tcs tool-job tool-results tool-edit-note
-                  reverted-once? sched-until-ms sched-prompt
+                  reverted-once?
                   ;; Spinner state
                   sp-name sp-interval sp-frames sp-frame-idx sp-next-ms sp-label turn-start-ms
                   ;; Input decoder state
@@ -1122,15 +1122,13 @@
   (flash-until-ms     ts-flash-until-ms     ts-flash-until-ms-set!)
   (ctrl-c-ms          ts-ctrl-c-ms          ts-ctrl-c-ms-set!)
   (session            ts-session            ts-session-set!)
-  (phase              ts-phase              ts-phase-set!) ;; 'idle | 'streaming | 'tool | 'scheduled
+  (phase              ts-phase              ts-phase-set!) ;; 'idle | 'streaming | 'tool | 'shell
   (stream             ts-stream             ts-stream-set!)
   (pending-tcs        ts-pending-tcs        ts-pending-tcs-set!)
   (tool-job           ts-tool-job           ts-tool-job-set!)
   (tool-results       ts-tool-results       ts-tool-results-set!)
   (tool-edit-note     ts-tool-edit-note     ts-tool-edit-note-set!)
   (reverted-once?     ts-reverted-once?     ts-reverted-once?-set!)
-  (sched-until-ms     ts-sched-until-ms     ts-sched-until-ms-set!)
-  (sched-prompt       ts-sched-prompt       ts-sched-prompt-set!)
   (sp-name            ts-sp-name            ts-sp-name-set!)
   (sp-interval        ts-sp-interval        ts-sp-interval-set!)
   (sp-frames          ts-sp-frames          ts-sp-frames-set!)
@@ -1165,7 +1163,7 @@
                   '() '()
                   #f 0
                   #f
-                  #f 'idle #f '() #f '() #f #f #f #f
+                  #f 'idle #f '() #f '() #f #f
                   "dots2" 80 #("⣾" "⣽" "⣻" "⢿" "⡿" "⣟" "⣯" "⣷") 0 0 "Thinking..." (now-ms)
                   "" #f "" #f
                   #f 0 0 #t #f
@@ -1504,8 +1502,6 @@
     ("/spinner"    "[name]"     "the working spinner")
     ("/label"      "[text]"     "and its label")
     ("/kb"         "[...]"      "facts and rules")
-    ("/plan"       "[...]"      "the workspace plan")
-    ("/goal"       "[...]"      "a goal and its check")
     ("/help"       ""           "keys and commands")
     ("/quit"       ""           "leave")))
 
@@ -1788,8 +1784,6 @@
   (tui-changes-forget! ts #t)
   (ts-pending-tcs-set! ts '())
   (ts-tool-results-set! ts '())
-  (ts-sched-until-ms-set! ts #f)
-  (ts-sched-prompt-set! ts #f)
   (ts-phase-set! ts 'idle)
   (tui-run-end! ts #t)
   (when (tui-has-queued? ts)
@@ -2125,12 +2119,6 @@
       ((string=? cmd "/kb")
        (let ((out (with-output-to-string (lambda () (kb-main (if (= (string-length arg) 0) '("dump") (string-split arg)))))))
          (tui-append-item! ts (vector 'notice (string-append "```text\n" (str-trim-right out) "\n```") #f))))
-      ((string=? cmd "/plan")
-       (let ((out (with-output-to-string (lambda () (plan-main (if (= (string-length arg) 0) '("show") (string-split arg)))))))
-         (tui-append-item! ts (vector 'notice (string-append "```text\n" (str-trim-right out) "\n```") #f))))
-      ((string=? cmd "/goal")
-       (let ((out (with-output-to-string (lambda () (goal-main (if (= (string-length arg) 0) '("status") (string-split arg)))))))
-         (tui-append-item! ts (vector 'notice (string-append "```text\n" (str-trim-right out) "\n```") #f))))
       ((string=? cmd "/transcript")
        (let ((ss (ts-session ts)))
          (if (not ss)
@@ -2269,11 +2257,6 @@
                                      (theme-fg 'muted lbl)
                                      (theme-fg 'dim (string-append " (" (tui-run-live-text ts (now-ms)) ")")))
                       width "…"))))
-            ((eq? (ts-phase ts) 'scheduled)
-             (let ((rem (max 0 (quotient (- (or (ts-sched-until-ms ts) (now-ms)) (now-ms)) 1000))))
-               (list ""
-                     (string-append " " (theme-fg 'accent "◷") " "
-                                    (theme-fg 'muted (string-append "Next goal check in " (number->string rem) "s (Esc to cancel)"))))))
             (else '()))))
     (list->vector (append hdr body working))))
 
@@ -2297,14 +2280,10 @@
                 (append
                  (list (theme-fg ctx-col (string-append "ctx " (fmt-tokens ctx-tok))))
                  (if (> cost 0.0) (list (dim (string-append "$" (fmt-fixed cost 2)))) '())))))
-         (gp (and ss (goal-summary-pill (ss-dir ss))))
-         (pp (plan-summary-pill))
          (nm (and ss (> (string-length (ss-name ss)) 0) (truncate-to-width (ss-name ss) 32 "…")))
          (nj (cdr (ts-jobs ts)))
          (left (append (list (dim loc)) (if nm (list (theme-fg 'muted nm)) '()) meter
-                       (if (> nj 0) (list (theme-fg 'teal (if (= nj 1) "1 job" (string-append (number->string nj) " jobs")))) '())
-                       (if gp (list (theme-fg 'accent gp)) '())
-                       (if pp (list (theme-fg 'teal pp)) '())))
+                       (if (> nj 0) (list (theme-fg 'teal (if (= nj 1) "1 job" (string-append (number->string nj) " jobs")))) '())))
          (th (or (cfg-thinking (ts-cfg ts)) "off"))
          (sh (cfg-shell (ts-cfg ts)))
          (right (dim (str-join (filter identity
@@ -3047,8 +3026,6 @@
       (add-deadline! (+ now 200)))
     (when (ts-tool-job ts)
       (add-deadline! (min (+ now 100) (sj-deadline-ms (car (ts-tool-job ts))))))
-    (when (and (eq? (ts-phase ts) 'scheduled) (ts-sched-until-ms ts))
-      (add-deadline! (min (+ now 500) (ts-sched-until-ms ts))))
     (if best (max 5 best) -1)))
 
 (define (tui-tick-async! ts)
@@ -3148,7 +3125,7 @@
                        (ts-pending-tcs-set! ts tcs)
                        (ts-tool-results-set! ts '())
                        (tui-start-next-tool! ts))
-                     ;; No tool calls: deliver steering, then follow-up, then /goal
+                     ;; No tool calls: deliver steering, then a follow-up; else the run is over
                      (cond
                        ((pair? (ts-steer-queue ts))
                         (tui-deliver-steering! ts))
@@ -3159,28 +3136,7 @@
                           (session-append-user! ss next-msg)
                           (tui-start-llm-turn! ts)))
                        (else
-                        (let ((gcheck (goal-verify-and-advance! (ss-dir ss))))
-                          (cond
-                            ((and (pair? gcheck) (eq? (car gcheck) 'passed))
-                             (tui-append-item! ts (vector 'notice (string-append "✓ " (cadr gcheck)) #f))
-                             (ts-phase-set! ts 'idle))
-                            ((and (pair? gcheck) (eq? (car gcheck) 'exhausted))
-                             (tui-append-item! ts (vector 'notice (cadr gcheck) #t))
-                             (ts-phase-set! ts 'idle))
-                            ((and (pair? gcheck) (eq? (car gcheck) 'continue))
-                             (let ((pmsg (cadr gcheck))
-                                   (dsec (caddr gcheck)))
-                               (if (> dsec 0)
-                                   (begin
-                                     (ts-sched-prompt-set! ts pmsg)
-                                     (ts-sched-until-ms-set! ts (+ (now-ms) (* dsec 1000)))
-                                     (ts-phase-set! ts 'scheduled))
-                                   (begin
-                                     (tui-append-item! ts (vector 'user pmsg #t))
-                                     (session-append-user! ss pmsg)
-                                     (tui-start-llm-turn! ts)))))
-                            (else
-                             (ts-phase-set! ts 'idle))))))))))))))
+                        (ts-phase-set! ts 'idle)))))))))))
     ;; Active shell tool job
     (when (and (eq? (ts-phase ts) 'tool) (ts-tool-job ts))
       (let* ((sj (car (ts-tool-job ts)))
@@ -3230,17 +3186,6 @@
                                                        "\n```")
                                         #f))))
             (when (tui-has-queued? ts) (tui-dequeue-to-editor! ts))))))
-    ;; Scheduled goal continuation timer
-    (when (and (eq? (ts-phase ts) 'scheduled) (ts-sched-until-ms ts))
-      (if (>= now (ts-sched-until-ms ts))
-          (let ((ss (ts-session ts))
-                (pmsg (ts-sched-prompt ts)))
-            (ts-sched-until-ms-set! ts #f)
-            (ts-sched-prompt-set! ts #f)
-            (tui-append-item! ts (vector 'user pmsg #t))
-            (session-append-user! ss pmsg)
-            (tui-start-llm-turn! ts))
-          (ts-dirty?-set! ts #t)))
     (tui-changes-tick! ts)
     ;; The model stopped: close the run with its line
     (when (and (ts-run ts) (eq? (ts-phase ts) 'idle))
