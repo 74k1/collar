@@ -1085,7 +1085,7 @@
                   ;; The prompt as a shell, command completion, the run in progress, jobs, change tracking
                   shell-mode comp run jobs vcs snap
                   ;; The jobs panel, and long pastes standing folded in the prompt
-                  jobs-panel pastes)
+                  jobs-panel pastes images)
   tui-state?
   (cfg                ts-cfg)
   (cols               ts-cols               ts-cols-set!)
@@ -1154,7 +1154,8 @@
   (vcs                ts-vcs                ts-vcs-set!)          ;; 'unknown | #f | 'jj | 'git
   (snap               ts-snap               ts-snap-set!)         ;; #(base job kind item ids) while changes are tracked
   (jobs-panel         ts-jobs-panel         ts-jobs-panel-set!)   ;; #f | #(index tall?)
-  (pastes             ts-pastes             ts-pastes-set!))      ;; ((note . text) ...), newest first
+  (pastes             ts-pastes             ts-pastes-set!)       ;; ((note . text) ...), newest first
+  (images             ts-images             ts-images-set!))      ;; (count . (#(marker path label media) ...)) not yet sent
 
 (define (tui-state-new cfg cols rows branch)
   (make-tui-state cfg cols rows branch
@@ -1172,7 +1173,7 @@
                   "" #f "" #f
                   #f 0 0 #t #f
                   #f #f #f (cons 0 0) 'unknown #f
-                  #f '()))
+                  #f '() (cons 0 '())))
 
 (define (tui-flash! ts msg #!optional (dur-ms 1600))
   (ts-flash-msg-set! ts msg)
@@ -1677,10 +1678,94 @@
         t
         (loop (cdr ps) (str-replace-all t (caar ps) (cdar ps))))))
 
-;; Your message: shown as you see it, sent with its pastes in full.
+;;; ---------------------------------------------------------------------------
+;;; Images in the prompt
+;;; ---------------------------------------------------------------------------
+
+;; An image stands in the prompt as a marker, [Image #1], with a row above the prompt
+;; that says what it is. It goes with the message if its marker is still in the text
+;; when the message is sent.
+(define (tui-attach-image! ts path)
+  (let ((size (handle-exceptions _ #f (file-size path)))
+        (media (image-media-type path)))
+    (cond
+      ((not (and size media))
+       (tui-flash! ts "not an image" 1400))
+      ((> size *image-max-bytes*)
+       (tui-append-item! ts (vector 'notice
+                                    (string-append "`" (pathname-strip-directory path) "` is " (fmt-bytes size)
+                                                   "; an image may be 5 MB at most.")
+                                    #t)))
+      (else
+       (let* ((n (+ 1 (car (ts-images ts))))
+              (marker (string-append "[Image #" (number->string n) "]"))
+              (dims (image-dimensions (or (file-head path 65536) "")))
+              (label (string-append (pathname-strip-directory path) " · " (fmt-bytes size)
+                                    (if dims
+                                        (string-append " · " (number->string (car dims)) "×" (number->string (cdr dims)))
+                                        ""))))
+         (ts-images-set! ts (cons n (cons (vector marker path label media) (cdr (ts-images ts)))))
+         (editor-insert! (ts-editor ts) marker)
+         (ts-dirty?-set! ts #t))))))
+
+(define (render-image-rows ts width)
+  (let ((text (ed-text (ts-editor ts))))
+    (filter-map (lambda (im)
+                  (and (str-contains? text (vector-ref im 0))
+                       (truncate-to-width
+                        (string-append "   " (theme-fg 'accent "▣") " " (theme-fg 'muted (vector-ref im 0))
+                                       " " (theme-fg 'dim (vector-ref im 2)))
+                        width "…")))
+                (reverse (cdr (ts-images ts))))))
+
+;; Ctrl+V: the image on the clipboard, if there is one, becomes a file and is attached.
+(define (tui-paste-clipboard-image! ts)
+  (let* ((wl (get-environment-variable "WAYLAND_DISPLAY"))
+         (tool (cond ((and wl (> (string-length wl) 0) (find-in-path "wl-paste")) "wl-paste --type image/png")
+                     ((find-in-path "xclip") "xclip -selection clipboard -t image/png -o")
+                     (else #f)))
+         (dir (make-pathname (if (ts-session ts) (ss-dir (ts-session ts)) (collar-state-dir)) "images"))
+         (path (make-pathname dir (string-append "clipboard-" (number->string (now-ms)) ".png"))))
+    (cond
+      ((not tool)
+       (tui-flash! ts "no wl-paste or xclip to read the clipboard with" 2000))
+      ((not (mkdir-p-mode! dir #o700))
+       (tui-flash! ts "nowhere to keep the image" 1600))
+      (else
+       (let ((sj (shell-job-start! "clipboard" "sh" (string-append tool " > \"$COLLAR_CLIPBOARD_FILE\" 2>/dev/null") 3
+                                   `(("COLLAR_CLIPBOARD_FILE" . ,path)))))
+         (let wait () (unless (shell-job-pump! sj) (sleep-ms 15) (wait)))
+         (if (and (eqv? (sj-exit-code sj) 0)
+                  (> (or (handle-exceptions _ 0 (file-size path)) 0) 0))
+             (tui-attach-image! ts path)
+             (begin
+               (handle-exceptions _ #f (delete-file path))
+               (tui-flash! ts "no image on the clipboard" 1400))))))))
+
+;; The images whose markers are in this message, read and encoded. They stop pending.
+(define (tui-take-images! ts ss text)
+  (let* ((pending (cdr (ts-images ts)))
+         (mine (filter (lambda (im) (str-contains? text (vector-ref im 0))) pending)))
+    (ts-images-set! ts (cons (car (ts-images ts)) (filter (lambda (im) (not (memq im mine))) pending)))
+    (cond
+      ((null? mine) '())
+      ((eq? (ss-proto ss) 'claude-code)
+       (tui-append-item! ts (vector 'notice "Images do not travel through the claude-code relay; the message went without them." #t))
+       '())
+      (else
+       (filter-map (lambda (im)
+                     (let ((bytes (handle-exceptions _ #f (read-file-string (vector-ref im 1)))))
+                       (if bytes
+                           (cons (vector-ref im 3) (base64-encode bytes))
+                           (begin
+                             (tui-append-item! ts (vector 'notice (string-append "Could not read `" (vector-ref im 1) "`.") #t))
+                             #f))))
+                   (reverse mine))))))
+
+;; Your message: shown as you see it, sent with its pastes in full and its images.
 (define (tui-send-user! ts ss text)
   (tui-append-item! ts (vector 'user text #f))
-  (session-append-user! ss (tui-unfold-pastes ts text)))
+  (session-append-user! ss (tui-unfold-pastes ts text) #t (tui-take-images! ts ss text)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The prompt in your editor
@@ -2232,7 +2317,8 @@
                  "`esc` cancel · `ctrl+c` twice to leave\n"
                  "`ctrl+o` commands and their output · `ctrl+t` thinking\n"
                  "`ctrl+l` model · `alt+t` effort · `tab` complete a command\n"
-                 "`ctrl+g` write the prompt in your editor · `down` in an empty prompt: jobs\n\n"
+                 "`ctrl+g` write the prompt in your editor · `down` in an empty prompt: jobs\n"
+                 "`ctrl+v` the image on the clipboard · or paste the path of an image file\n\n"
                  "`!` your shell: the model gets the command and its output with your next message\n"
                  "`!!` your shell, and the model sees none of it\n\n"
                  "`/` lists the commands and what each does: "
@@ -2305,6 +2391,7 @@
        (ts-followup-queue-set! ts '())
        (tui-cancel-active! ts)
        (ts-session-set! ts #f)
+       (ts-images-set! ts (cons 0 '()))
        (ts-items-set! ts '())
        (tui-clear-selection! ts)
        (ts-scroll-top-set! ts 0)
@@ -2481,7 +2568,7 @@
                                             cols (max 3 (quotient rows 3))))
             (matches (tui-completions ts))
             (crows (if (null? matches)
-                       '()
+                       (render-image-rows ts cols)
                        (render-completion-rows matches (tui-completion-index ts matches) cols
                                                (max 3 (min 8 (quotient rows 3)))))))
        (receive (ed-lines cur-r cur-c)
@@ -2920,6 +3007,8 @@
            (tui-open-models-panel! ts ""))
           ((eq? key 'ctrl-g)
            (tui-edit-prompt-externally! ts))
+          ((eq? key 'ctrl-v)
+           (tui-paste-clipboard-image! ts))
           ((and (eq? key 'tab) (ts-shell-mode ts))
            (let ((c (tui-shell-history-match ts (ed-text ed))))
              (when c
@@ -3055,8 +3144,13 @@
                         ((ts-picker ts)
                          (tui-handle-picker-key! ts (str-replace-all norm "\n" " ")))
                         (else
-                         (editor-insert! (ts-editor ts) (tui-fold-paste! ts norm))
-                         (tui-absorb-shell-prefix! ts)
+                         (let ((image (and (not (ts-shell-mode ts)) (not (ts-login-session ts))
+                                           (pasted-image-path norm))))
+                           (if image
+                               (tui-attach-image! ts image)
+                               (begin
+                                 (editor-insert! (ts-editor ts) (tui-fold-paste! ts norm))
+                                 (tui-absorb-shell-prefix! ts))))
                          (ts-dirty?-set! ts #t))))
                     (loop))
                   ;; Keep trailing partial \x1b[201~ in in-buf
@@ -3158,6 +3252,7 @@
                 ((= b0 19) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-s) (loop))
                 ((= b0 20) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-t) (loop))
                 ((= b0 21) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-u) (loop))
+                ((= b0 22) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-v) (loop))
                 ((= b0 23) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-w) (loop))
                 ((or (= b0 127) (= b0 8))
                  (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'backspace) (loop))

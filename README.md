@@ -82,6 +82,7 @@ After [lazydsh](https://github.com/nuskey8/lazydsh): one column of at most 100 c
 | `Esc` | cancel the run |
 | `Tab` | complete the command being typed; in shell mode, from the commands you ran before |
 | `Ctrl+G` | write the prompt in `$VISUAL` or `$EDITOR` |
+| `Ctrl+V` | attach the image on the clipboard |
 | `Down` | in an empty prompt: the session's jobs, and the end of the picked one's log |
 | `Ctrl+O` | unfold commands: the command in full and all of its output |
 | `Ctrl+T` | fold thinking |
@@ -103,6 +104,11 @@ the start of the line leaves the mode.
 model runs. A command that changed files shows them and their diff, drawn by
 [difftastic](https://difftastic.wilfred.me.uk/) when `difft` is on `PATH`. Nothing of this
 is sent to the model.
+
+**Images.** `Ctrl+V` attaches the image on the clipboard; a pasted or dropped path of an
+image file attaches the file. Either leaves `[Image #1]` in the prompt and a row above it
+with the name, size and dimensions. It enters the transcript as a native image block, so
+the model can remove it again.
 
 **Pastes.** Ten lines or a thousand characters pasted at once stand in the prompt as one
 note, `[pasted #1 · 212 lines]`. The model gets the text.
@@ -142,4 +148,4 @@ make install PREFIX=~/.local          # binary and man page
 
 ## Not here yet
 
-Pasting images, a secret prompt, a settings panel, favourite models with a custom order.
+A secret prompt, a settings panel.

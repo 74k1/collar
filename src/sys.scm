@@ -1049,6 +1049,23 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
 (define char-wcwidth
   (foreign-lambda int "collar_wcwidth" int))
 
+;; The first max-bytes of a file as a string, or #f if it cannot be read.
+(define (file-head path max-bytes)
+  (let* ((buf (make-string max-bytes))
+         (n ((foreign-lambda* int ((nonnull-c-string p) (scheme-pointer b) (int len))
+               "int fd = open(p, O_RDONLY); int got = 0;
+                if (fd < 0) C_return(-1);
+                while (got < len) {
+                    ssize_t n = read(fd, (char *)b + got, (size_t)(len - got));
+                    if (n > 0) { got += (int)n; continue; }
+                    if (n < 0 && errno == EINTR) continue;
+                    break;
+                }
+                close(fd);
+                C_return(got);")
+             path buf max-bytes)))
+    (and (>= n 0) (substring buf 0 n))))
+
 ;; The last max-bytes of a file as a string, or #f if it cannot be read.
 (define (file-tail path max-bytes)
   (let* ((buf (make-string max-bytes))

@@ -518,7 +518,8 @@
   (list->vector (append (vector->list vec) lst)))
 
 ;; A session is named after the first thing you ask. A command you ran yourself is not that.
-(define (session-append-user! ss text #!optional (names? #t))
+;; images: ((media-type . base64) ...), carried in the provider's own form.
+(define (session-append-user! ss text #!optional (names? #t) (images '()))
   (ss-prev-items-vec-set! ss (ss-items-vec ss))
   (when (and names? (string=? (ss-name ss) ""))
     (let ((ls (str-split-lines (str-trim text))))
@@ -526,12 +527,16 @@
   (let ((item
          (case (ss-proto ss)
            ((anthropic claude-code)
-            `(("role" . "user") ("content" . ,text)))
+            `(("role" . "user")
+              ("content" . ,(if (null? images) text (user-content-with-images (ss-proto ss) text images)))))
            ((openai-responses codex)
             `(("type" . "message") ("role" . "user")
-              ("content" . ,(vector `(("type" . "input_text") ("text" . ,text))))))
+              ("content" . ,(if (null? images)
+                                (vector `(("type" . "input_text") ("text" . ,text)))
+                                (user-content-with-images (ss-proto ss) text images)))))
            (else
-            `(("role" . "user") ("content" . ,text))))))
+            `(("role" . "user")
+              ("content" . ,(if (null? images) text (user-content-with-images (ss-proto ss) text images))))))))
     (ss-items-vec-set! ss (vec-append-list (ss-items-vec ss) (list item)))
     (session-write-transcript! ss)))
 

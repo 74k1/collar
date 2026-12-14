@@ -245,6 +245,8 @@ Complete the command being typed.
 In shell mode: complete from the commands you ran with
 .Sq \&!
 before.
+.It Ctrl+V
+Attach the image that is on the clipboard.
 .It Ctrl+G
 Write the prompt in
 .Ev VISUAL
@@ -309,6 +311,21 @@ Keys and commands.
 .It /quit
 Leave.
 .El
+.Ss Images
+An image goes with a message in two ways: Ctrl+V takes the one on the clipboard
+(with
+.Xr wl-paste 1
+or
+.Xr xclip 1 ) ,
+and a pasted or dropped path of a PNG, JPEG, GIF or WebP file is taken as the
+file.
+Either leaves a marker in the prompt,
+.Li [Image #1] ,
+and a row above it with the file's name, size and dimensions.
+The image is sent if its marker is still in the text.
+It enters the transcript as a native image block, so the model can remove it
+again.
+An image may be 5 MB at most.
 .Ss Pastes
 Ten lines or a thousand characters pasted at once stand in the prompt as one
 note,

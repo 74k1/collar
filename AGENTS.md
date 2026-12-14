@@ -17,6 +17,7 @@ All modules are whole-program `include`d from [src/main.scm](src/main.scm) into 
 - `src/goal.scm` — `collar goal`: runs collar until a check command passes, as a loop around the harness and not a mode inside it.
 - `src/rlm.scm` — `collar rlm` bounded recursive `slice`/`search`/`infer`/`map`/`trace`.
 - `src/jobs.scm` — `collar bg` / `jobs` / `wait` / `kill`: detached commands as directories under `~/.local/state/collar/jobs/`, no daemon.
+- `src/images.scm` — which files are images, their dimensions, and the image block each provider wants.
 - `src/changes.scm` — the `jj` / `git` commands that snapshot the working copy and diff two snapshots (what a command changed).
 - `src/agent.scm` — Singular shell executor, mutable native `transcript.json` with atomic write & HTTP 400 rollback, `[harness]` meter, sessions (`meta.json`, `collar sessions`, `-c`), headless `-p` loop with `--json` events.
 - `src/tui.scm` — Fullscreen alt-screen `poll(2)` TUI, synchronized row-diff painter, SGR mouse auto-copy, rail editor, steering/follow-up queues, `!` / `!!` shell mode, `/` command completion, run metrics, `/models` & `/thinking` panels, `/login`, `/resume`.

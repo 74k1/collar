@@ -14,6 +14,7 @@
 (include "rlm.scm")
 (include "jobs.scm")
 (include "changes.scm")
+(include "images.scm")
 (include "agent.scm")
 (include "goal.scm")
 (include "tui.scm")
