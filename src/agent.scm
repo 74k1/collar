@@ -290,7 +290,7 @@
       (when (and (not (eq? (proto-schema-family old-proto) (proto-schema-family proto)))
                  (> (vector-length (ss-items-vec ss)) 0))
         (let ((portable (extract-portable-messages old-proto (ss-items-vec ss))))
-          (ss-prev-items-vec-set! ss (ss-items-vec ss))
+          (ss-prev-items-vec-set! ss (vector))      ; a copy in the old form is nothing to go back to
           (ss-items-vec-set! ss (build-portable-items proto portable))
           (session-write-transcript! ss))))))
 
@@ -443,6 +443,11 @@
 ;; Check if the model edited transcript.json during its bash call.
 ;; Accepts either `{"items": [...]}` or a bare JSON array `[...]`.
 ;; Returns #f (unchanged), 'adopted (valid edit adopted), or error-string (reverted).
+;;
+;; prev-items-vec is the transcript as it was before an edit of the model's that no
+;; provider has accepted yet, kept complete with what was appended since. It is empty
+;; at every other time. A request that is rejected with HTTP 400 goes back to it, once;
+;; a rejection with no edit pending is the provider's answer and is reported as that.
 (define (session-check-transcript-edit! ss)
   (let* ((path (ss-transcript-path ss))
          (mtime (file-mtime-ms path)))
@@ -460,7 +465,8 @@
                          (else #f))))
                   (if (and candidate (transcript-items-valid? (ss-proto ss) candidate))
                       (begin
-                        (ss-prev-items-vec-set! ss (ss-items-vec ss))
+                        (when (= (vector-length (ss-prev-items-vec ss)) 0)
+                          (ss-prev-items-vec-set! ss (ss-items-vec ss)))
                         (ss-items-vec-set! ss candidate)
                         (ss-last-hash-set! ss (fnv1a-hash raw))
                         (ss-last-mtime-set! ss mtime)
@@ -521,7 +527,6 @@
 ;; A session is named after the first thing you ask. A command you ran yourself is not that.
 ;; images: ((media-type . base64) ...), carried in the provider's own form.
 (define (session-append-user! ss text #!optional (names? #t) (images '()))
-  (ss-prev-items-vec-set! ss (ss-items-vec ss))
   (when (and names? (string=? (ss-name ss) ""))
     (let ((ls (str-split-lines (str-trim text))))
       (when (pair? ls) (ss-name-set! ss (truncate-to-width (car ls) 60 "")))))
@@ -538,11 +543,13 @@
            (else
             `(("role" . "user")
               ("content" . ,(if (null? images) text (user-content-with-images (ss-proto ss) text images))))))))
+    (when (> (vector-length (ss-prev-items-vec ss)) 0)
+      (ss-prev-items-vec-set! ss (vec-append-list (ss-prev-items-vec ss) (list item))))
     (ss-items-vec-set! ss (vec-append-list (ss-items-vec ss) (list item)))
     (session-write-transcript! ss)))
 
 (define (session-append-assistant! ss text thinking tool-calls)
-  (ss-prev-items-vec-set! ss (ss-items-vec ss))
+  (ss-prev-items-vec-set! ss (vector))      ; an answer came: the provider took the transcript as it is
   (let ((new-items
          (case (ss-proto ss)
            ((anthropic claude-code)
@@ -595,8 +602,7 @@
 ;; Append tool results + per-turn [harness] meter line. The line also says how many of
 ;; the session's background jobs run and which have ended since it last said so.
 ;; results: list of (cons call-id result-string)
-;; edited?: #t if session-check-transcript-edit! adopted a model edit right before this.
-(define (session-append-tool-results! ss results edit-note #!optional (edited? #f))
+(define (session-append-tool-results! ss results edit-note)
   (let* ((meter (string-append (session-meter-line ss) (jobs-meter-note (ss-dir ss))))
          (note (if (string? edit-note) (string-append "\n[harness warning] " edit-note) ""))
          (last-idx (- (length results) 1))
@@ -649,8 +655,8 @@
                                    ("tool_call_id" . ,cid)
                                    ("content" . ,full))
                                  acc)))))))))
-    ;; Preserve a valid pre-edit rollback snapshot (with tool results attached) for HTTP 400 recovery.
-    (when edited?
+    ;; While an edit is pending, the copy from before it gets the results too.
+    (when (> (vector-length (ss-prev-items-vec ss)) 0)
       (ss-prev-items-vec-set! ss (vec-append-list (ss-prev-items-vec ss) new-items)))
     (ss-items-vec-set! ss (vec-append-list (ss-items-vec ss) new-items))
     (session-write-transcript! ss)))
@@ -773,8 +779,7 @@
                                             (wait-loop)))))))
                               tcs))
                         (edit-status (session-check-transcript-edit! ss)))
-                   (session-append-tool-results! ss results (and (string? edit-status) edit-status)
-                                                 (eq? edit-status 'adopted))
+                   (session-append-tool-results! ss results (and (string? edit-status) edit-status))
                    (turn-loop #f))
                  ;; No tool call: the run is over.
                  (begin

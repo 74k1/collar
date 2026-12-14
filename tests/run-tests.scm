@@ -993,6 +993,28 @@
     (tui-handle-key! ts 'esc)
     (check-equal "esc closes the panel" (ts-settings ts) #f))
 
+  ;; A rejected request goes back to an earlier transcript only when an edit is pending
+  (let ((cfg (load-config '())))
+    (apply-config-sexp!
+     cfg
+     '(collar-config-v1
+        (default-provider . "local")
+        (default-model . "m")
+        (providers . (("local" . (("baseUrl" . "http://127.0.0.1:9/v1")
+                                  ("api" . "openai-chat")
+                                  ("apiKey" . "sk-test")
+                                  ("models" . ("m"))))))))
+    (let ((ss (session-create! cfg #f)))
+      (session-append-user! ss "hi")
+      (check-equal "with no edit pending there is nothing to go back to" (vector-length (ss-prev-items-vec ss)) 0)
+      (write-file-atomic! (ss-transcript-path ss) "[{\"role\":\"user\",\"content\":\"short\"}]" #o600)
+      (check-equal "the model's edit of its transcript is adopted" (session-check-transcript-edit! ss) 'adopted)
+      (check-equal "and the transcript from before it is kept" (vector-length (ss-prev-items-vec ss)) 1)
+      (session-append-user! ss "and this")
+      (check-equal "complete with what is said meanwhile" (vector-length (ss-prev-items-vec ss)) 2)
+      (session-append-assistant! ss "ok" "" '())
+      (check-equal "until an answer shows the provider took the edit" (vector-length (ss-prev-items-vec ss)) 0)))
+
   ;;; 17. The tags style, and rows that are drawn once
   (set-style! 'tags)
   (let* ((cfg (load-config '()))
