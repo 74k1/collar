@@ -756,6 +756,7 @@
                   (or (and dir (session-load! cfg dir #f))
                       (begin (fprintf (current-error-port) "collar: no session to continue\n") (exit 1))))
                 (session-create! cfg #f))))
+    (model-used! (ss-provider ss) (ss-model ss))
     (session-append-user! ss prompt)
     (let turn-loop ((reverted-once? #f))
       (let* ((sys-prompt (build-system-prompt (ss-shell-name ss)

@@ -745,7 +745,8 @@
   (make-model-panel all shown index query
                     cur-prov cur-model saved-prov saved-model saved-thinking
                     cur-thinking chosen-thinking
-                    catalog-jobs status-text status-color)
+                    catalog-jobs status-text status-color
+                    sort-by used)
   model-panel-state?
   (all             mp-all             mp-all-set!)
   (shown           mp-shown           mp-shown-set!)
@@ -760,26 +761,67 @@
   (chosen-thinking mp-chosen-thinking mp-chosen-thinking-set!)
   (catalog-jobs    mp-catalog-jobs    mp-catalog-jobs-set!)
   (status-text     mp-status-text     mp-status-text-set!)
-  (status-color    mp-status-color    mp-status-color-set!))
+  (status-color    mp-status-color    mp-status-color-set!)
+  (sort-by         mp-sort-by         mp-sort-by-set!)       ; 'custom | 'recent | 'name
+  (used            mp-used))                                 ; ((provider/id . epoch) ...)
 
 (define (mp-same-model? m prov id)
   (and m (string? prov) (string? id)
        (string=? (me-provider m) prov)
        (string=? (me-id m) id)))
 
-(define (mp-sort-models models cur-prov cur-model saved-prov saved-model)
-  (let ((rank (lambda (m)
-                (cond ((mp-same-model? m cur-prov cur-model) 0)
-                      ((mp-same-model? m saved-prov saved-model) 1)
-                      (else 2)))))
-    (sort models
-          (lambda (a b)
-            (let ((ra (rank a)) (rb (rank b)))
-              (if (not (= ra rb))
-                  (< ra rb)
-                  (if (not (string=? (me-provider a) (me-provider b)))
-                      (string<? (me-provider a) (me-provider b))
-                      (string<? (me-id a) (me-id b)))))))))
+;; Your favourites: the models you starred, in an order of your own. The place of one in
+;; that order is its number, and Alt+1 to Alt+9 take the first nine from anywhere.
+(define (favourite-slot key)                ; counted from 0, or #f
+  (let loop ((fs *favourites*) (i 0))
+    (cond ((null? fs) #f)
+          ((string=? (car fs) key) i)
+          (else (loop (cdr fs) (+ i 1))))))
+
+(define (favourites-set! keys)
+  (set! *favourites* keys)
+  (handle-exceptions _ #f (save-user-setting! "favourites" keys)))
+
+(define (favourite-toggle! key)
+  (favourites-set! (if (favourite-slot key)
+                       (filter (lambda (k) (not (string=? k key))) *favourites*)
+                       (append *favourites* (list key)))))
+
+(define (favourite-move! key delta)         ; one place up (-1) or down (1)
+  (let* ((i (favourite-slot key))
+         (j (and i (+ i delta))))
+    (when (and j (>= j 0) (< j (length *favourites*)))
+      (let ((v (list->vector *favourites*)))
+        (vector-set! v i (vector-ref v j))
+        (vector-set! v j key)
+        (favourites-set! (vector->list v))))))
+
+;; How long ago, in one unit: 5 m, 2 h, 3 d, 9 w.
+(define (fmt-ago secs)
+  (cond ((< secs 3600)    (string-append (number->string (max 1 (quotient secs 60))) " m"))
+        ((< secs 86400)   (string-append (number->string (quotient secs 3600)) " h"))
+        ((< secs 1209600) (string-append (number->string (quotient secs 86400)) " d"))
+        (else             (string-append (number->string (quotient secs 604800)) " w"))))
+
+;; The order of the list. custom: your favourites in their order, then the rest by when
+;; each was last used. recent: all of them by that. name: by name.
+(define (mp-order models sort-by used)
+  (let* ((key (lambda (m) (model-key (me-provider m) (me-id m))))
+         (last-used (lambda (m) (let ((p (assoc (key m) used))) (if p (cdr p) 0))))
+         (by-name (lambda (a b)
+                    (if (string=? (me-id a) (me-id b))
+                        (string<? (me-provider a) (me-provider b))
+                        (string<? (me-id a) (me-id b)))))
+         (by-recent (lambda (a b)
+                      (let ((ua (last-used a)) (ub (last-used b)))
+                        (if (= ua ub) (by-name a b) (> ua ub))))))
+    (case sort-by
+      ((name) (sort models by-name))
+      ((recent) (sort models by-recent))
+      (else
+       (let ((slot (lambda (m) (favourite-slot (key m)))))
+         (append (sort (filter slot models) (lambda (a b) (< (slot a) (slot b))))
+                 (sort (filter (lambda (m) (not (slot m))) models) by-recent)))))))
 
 (define (mp-refilter! mp #!optional (preferred #f))
   (let* ((q (str-trim (mp-query mp)))
@@ -788,7 +830,7 @@
          (sm (mp-saved-model mp))
          (filtered
           (if (= (string-length q) 0)
-              all
+              (mp-order all (mp-sort-by mp) (mp-used mp))
               (let ((scored
                      (filter-map
                       (lambda (m)
@@ -848,19 +890,32 @@
   (let* ((dim (lambda (s) (theme-fg 'dim s)))
          (acc (lambda (s) (theme-fg 'accent s)))
          (inner (max 10 (- width 2)))
-         (max-vis (max 1 (min 10 (- max-height 12))))
+         (max-vis (max 1 (min 10 (- max-height 13))))
          (shown (mp-shown mp))
          (cnt (length shown))
          (idx (if (= cnt 0) 0 (max 0 (min (mp-index mp) (- cnt 1)))))
          (start (max 0 (min (- idx (quotient max-vis 2)) (max 0 (- cnt max-vis)))))
          (end (min cnt (+ start max-vis)))
          (vis (take (drop shown start) (max 0 (- end start))))
+         (key (lambda (m) (model-key (me-provider m) (me-id m))))
          (id-w (min (max 12 (if (null? vis) 12 (apply max (map (lambda (m) (visible-width (me-id m))) vis))))
                     (max 10 (quotient inner 2))))
+         (prov-w (if (null? vis) 4 (apply max (map (lambda (m) (visible-width (me-provider m))) vis))))
+         (now-s (now-epoch))
+         (ago (lambda (m)
+                (cond ((mp-same-model? m (mp-cur-prov mp) (mp-cur-model mp)) "now")
+                      ((assoc (key m) (mp-used mp)) => (lambda (p) (fmt-ago (max 0 (- now-s (cdr p))))))
+                      (else "—"))))
+         (head (string-append
+                " " (dim "Models") "   " (dim "sort")
+                (apply string-append
+                       (map (lambda (s)
+                              (string-append "  " ((if (eq? s (mp-sort-by mp)) acc dim) (symbol->string s))))
+                            '(custom recent name)))))
          (q (mp-query mp))
          (qline (string-append " " (acc "┃ ")
                                (if (= (string-length q) 0)
-                                   (string-append "\x1b[7m \x1b[27m" (dim "Search…"))
+                                   (string-append "\x1b[7m \x1b[27m" (dim "type to search"))
                                    (string-append q "\x1b[7m \x1b[27m"))))
          (rows
           (if (= cnt 0)
@@ -872,19 +927,26 @@
                            (sel? (= i idx))
                            (cur? (mp-same-model? m (mp-cur-prov mp) (mp-cur-model mp)))
                            (def? (mp-same-model? m (mp-saved-prov mp) (mp-saved-model mp)))
-                           (ptr (if sel? (acc "› ") "  "))
-                           (mk (if cur? (acc "✓ ") "  "))
+                           (slot (favourite-slot (key m)))
+                           ;; a star, and the place among the favourites that Alt+number takes
+                           (star (cond ((not slot) "     ")
+                                       ((< slot 9) (string-append (theme-fg 'change "★") " " (dim (number->string (+ slot 1))) "  "))
+                                       (else (string-append (theme-fg 'change "★") "    "))))
                            (id (truncate-to-width (me-id m) id-w "…"))
                            (pad (make-string (max 0 (- id-w (visible-width id))) #\space))
-                           (details (str-join
-                                     (append (list (me-provider m))
-                                             (if (and (me-name m) (not (string=? (me-name m) (me-id m))))
-                                                 (list (me-name m)) '())
-                                             (if def? (list "default") '()))
-                                     " · ")))
+                           (prov (me-provider m))
+                           (ppad (make-string (max 0 (- prov-w (visible-width prov))) #\space))
+                           (a (ago m))
+                           (apad (make-string (max 0 (- 4 (visible-width a))) #\space))
+                           (notes (append (if cur? (list (theme-fg 'success "in use")) '())
+                                          (if def? (list (dim "default")) '()))))
                       (loop (cdr ms) (+ i 1)
                             (cons (truncate-to-width
-                                   (string-append " " ptr mk (if sel? (acc id) id) pad "   " (dim details))
+                                   (string-append " " (if sel? (acc "› ") "  ") star
+                                                  (if sel? (acc (theme-bold id)) id) pad
+                                                  "   " (theme-fg 'muted prov) ppad
+                                                  "   " apad (dim a)
+                                                  (if (null? notes) "" (string-append "   " (str-join notes (dim " · ")))))
                                    width "…")
                                   out)))))))
          (sel-m (mp-selected-model mp))
@@ -902,16 +964,17 @@
                                    (string-append " " (theme-fg (mp-status-color mp) (mp-status-text mp)))
                                    width "…"))
                          '()))
-         (help "↑↓ move · ←→ thinking · enter select · ctrl+s save as default · alt+r refresh · esc back"))
+         (help (list "enter use · ctrl+f favourite · alt+↑↓ its place · alt+1–9 a favourite, from anywhere · ←→ thinking · tab sort"
+                     "ctrl+s save as default · alt+r refresh · esc back")))
     (append
-     (list "" (string-append " " (dim "Models")) "" qline "")
-     (if (> start 0) (list (string-append "     " (dim (string-append "↑ " (number->string start) " more")))) '())
+     (list "" head "" qline "")
+     (if (> start 0) (list (string-append "       " (dim (string-append "↑ " (number->string start) " more")))) '())
      rows
-     (if (< end cnt) (list (string-append "     " (dim (string-append "↓ " (number->string (- cnt end)) " more")))) '())
+     (if (< end cnt) (list (string-append "       " (dim (string-append "↓ " (number->string (- cnt end)) " more")))) '())
      (list "")
      slider-rows
      status-row
-     (list "" (truncate-to-width (string-append " " (dim help)) width "…")))))
+     (cons "" (map (lambda (h) (truncate-to-width (string-append " " (dim h)) width "…")) help)))))
 
 (define-record-type thinking-panel-state
   (make-thinking-panel levels index current saved)
@@ -2361,6 +2424,7 @@
       (session-refresh-endpoint! ss (ts-cfg ts)))
     (tui-rotate-spinner! ts)
     (ts-turn-start-ms-set! ts (now-ms))
+    (model-used! (ss-provider ss) (ss-model ss))
     ;; Add streaming assistant placeholder item
     (let* ((asst (vector 'assistant "" "" (ts-sp-label ts)))
            (sys-p (build-system-prompt (ss-shell-name ss) (ss-transcript-path ss) (ss-proto ss) #t))
@@ -2510,6 +2574,32 @@
                       (string-append "model · " id lvl-str))
                   2000))))
 
+;; alt-1 ... alt-9 -> 1 ... 9
+(define (alt-digit key)
+  (and (symbol? key)
+       (let ((s (symbol->string key)))
+         (and (= (string-length s) 5)
+              (str-prefix? "alt-" s)
+              (char-numeric? (string-ref s 4))
+              (not (char=? (string-ref s 4) #\0))
+              (- (char->integer (string-ref s 4)) 48)))))
+
+;; Alt+1 to Alt+9: the favourite in that place, from anywhere.
+(define (tui-use-favourite! ts n)
+  (let* ((key (and (<= n (length *favourites*)) (list-ref *favourites* (- n 1))))
+         (at (and key (str-index-of key "/"))))
+    (if (not at)
+        (tui-flash! ts (string-append "favourites · none in place " (number->string n)) 1600)
+        (let ((prov (substring key 0 at))
+              (id (substring key (+ at 1))))
+          (when (ts-model-panel ts)
+            (mp-dispose! (ts-model-panel ts))
+            (ts-model-panel-set! ts #f))
+          (tui-apply-model! ts prov id
+                            (clamp-thinking-level (model-default-thinking-levels prov id)
+                                                  (or (cfg-thinking (ts-cfg ts)) "off"))
+                            #f)))))
+
 (define (tui-apply-thinking! ts level save?)
   (let ((cfg (ts-cfg ts)))
     (cfg-thinking-set! cfg level)
@@ -2547,19 +2637,22 @@
          (saved-model (vector-ref saved 1))
          (saved-th (vector-ref saved 2))
          (raw-models (collect-available-models cfg cur-prov cur-model))
-         (sorted (mp-sort-models raw-models cur-prov cur-model saved-prov saved-model))
+         ;; when each model was last used; the one in use counts as used now
+         (used (cons (cons (model-key cur-prov cur-model) (now-epoch))
+                     (handle-exceptions _ '() (models-used-read))))
          ;; Older than five minutes: ask every provider. Otherwise ask only those that
          ;; have no list yet, which is the provider you have just signed in to.
          (jobs (handle-exceptions _ '()
                  (if (catalog-stale?)
                      (begin (catalog-mark!) (catalog-start-refreshes! cfg))
                      (catalog-start-refreshes! cfg #t))))
-         (mp (make-model-panel sorted sorted 0 (or initial-query "")
+         (mp (make-model-panel raw-models '() 0 (or initial-query "")
                                cur-prov cur-model saved-prov saved-model saved-th
                                (or (cfg-thinking cfg) "off") #f
                                jobs
                                (if (pair? jobs) "Refreshing model catalogs…" #f)
-                               'dim)))
+                               'dim
+                               'custom used)))
     (mp-refilter! mp (make-model-entry cur-prov cur-model))
     (ts-model-panel-set! ts mp)
     (ts-dirty?-set! ts #t)))
@@ -3512,6 +3605,23 @@
        (ts-model-panel-set! ts #f))
       ((eq? key 'alt-r)
        (tui-refresh-catalogs! ts #t))
+      ((alt-digit key) => (lambda (n) (tui-use-favourite! ts n)))
+      ((eq? key 'tab)
+       ;; the next way to sort; the list stays on the model it is on
+       (mp-sort-by-set! mp (case (mp-sort-by mp) ((custom) 'recent) ((recent) 'name) (else 'custom)))
+       (mp-refilter! mp (mp-selected-model mp)))
+      ((eq? key 'ctrl-f)
+       (let ((m (mp-selected-model mp)))
+         (when m
+           (favourite-toggle! (model-key (me-provider m) (me-id m)))
+           (mp-refilter! mp m))))
+      ((memq key '(alt-up alt-down))
+       ;; a favourite moves in your order, which is then the order shown
+       (let ((m (mp-selected-model mp)))
+         (when (and m (favourite-slot (model-key (me-provider m) (me-id m))))
+           (favourite-move! (model-key (me-provider m) (me-id m)) (if (eq? key 'alt-up) -1 1))
+           (mp-sort-by-set! mp 'custom)
+           (mp-refilter! mp m))))
       ((or (eq? key 'enter) (eq? key 'ctrl-s))
        (let ((m (mp-selected-model mp)))
          (when m
@@ -3694,6 +3804,7 @@
              (ts-dirty?-set! ts #t)))
           ((eq? key 'alt-up)
            (tui-dequeue-to-editor! ts))
+          ((alt-digit key) => (lambda (n) (tui-use-favourite! ts n)))
           ((and (memq key '(up down)) (pair? (tui-completions ts)))
            (tui-completion-move! ts (tui-completions ts) (if (eq? key 'up) -1 1)))
           ((eq? key 'up)
@@ -3815,6 +3926,7 @@
                              ((or (string=? csi "1;5D") (string=? csi "1;3D")) (tui-handle-key! ts 'word-left))
                              ((or (string=? csi "1;5C") (string=? csi "1;3C")) (tui-handle-key! ts 'word-right))
                              ((string=? csi "1;3A") (tui-handle-key! ts 'alt-up))
+                             ((string=? csi "1;3B") (tui-handle-key! ts 'alt-down))
                              ((or (string=? csi "13;2u") (string=? csi "13;5u") (string=? csi "27;2;13~"))
                               (tui-handle-key! ts 'newline))
                              ((or (string=? csi "13;3u") (string=? csi "27;3;13~"))
@@ -3847,6 +3959,8 @@
                         ((or (char=? c1 #\f) (char=? c1 #\F)) (tui-handle-key! ts 'word-right))
                         ((or (char=? c1 #\d) (char=? c1 #\D)) (tui-handle-key! ts 'alt-d))
                         ((or (char=? c1 #\t) (char=? c1 #\T)) (tui-handle-key! ts 'alt-t))
+                        ((and (char>=? c1 #\1) (char<=? c1 #\9))
+                         (tui-handle-key! ts (string->symbol (string-append "alt-" (string c1)))))
                         ((or (char=? c1 #\o) (char=? c1 #\O)) (tui-handle-key! ts 'alt-o))
                         ((or (char=? c1 #\r) (char=? c1 #\R)) (tui-handle-key! ts 'alt-r))
                         ((or (char=? c1 #\h) (char=? c1 #\H)) (tui-handle-key! ts 'alt-h))
@@ -3857,6 +3971,7 @@
                 ((= b0 4)  (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-d) (loop))
                 ((= b0 1)  (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'home) (loop))
                 ((= b0 5)  (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'end) (loop))
+                ((= b0 6)  (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-f) (loop))
                 ((= b0 7)  (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-g) (loop))
                 ((= b0 9)  (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'tab) (loop))
                 ((= b0 10) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'newline) (loop))
@@ -3961,9 +4076,7 @@
          (mp-catalog-jobs mp))
         (mp-catalog-jobs-set! mp (reverse still))
         (when (pair? added)
-          (let ((merged (mp-sort-models (dedup-models (append (mp-all mp) added))
-                                        (mp-cur-prov mp) (mp-cur-model mp)
-                                        (mp-saved-prov mp) (mp-saved-model mp))))
+          (let ((merged (dedup-models (append (mp-all mp) added))))
             (mp-all-set! mp merged)
             (mp-refilter! mp sel)
             (ts-dirty?-set! ts #t)))

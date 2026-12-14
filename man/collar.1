@@ -341,7 +341,17 @@ A command unfolded this way shows all it printed.
 Dragging selects text and copies it, as before.
 .It Ctrl+L
 Choose a model.
-In the list, Ctrl+S saves the default and Alt+R fetches the list again.
+The list shows, for each model, its provider, when you last used it, and
+whether it is in use or the default.
+Ctrl+F stars the model the list is on.
+Starred models are your favourites: they come first, in an order that Alt+Up
+and Alt+Down change, and each of the first nine shows the number of its place.
+Tab sorts the list by that order of yours, by when each model was last used,
+or by name.
+Left and Right set the thinking level, Ctrl+S saves the default, and Alt+R
+fetches the list again.
+.It Alt+1 ... Alt+9
+Use the favourite in that place, from anywhere.
 .It Alt+T
 Cycle the thinking level.
 .It Ctrl+C
@@ -528,6 +538,8 @@ and the other commands are the same
 Configuration.
 .It Pa ~/.local/state/collar/auth.sexp
 Credentials, mode 0600.
+.It Pa ~/.local/state/collar/models-used.sexp
+When each model was last used.
 .It Pa ~/.local/state/collar/models-cache.sexp
 The model lists.
 A list is fetched at most once every five minutes and only while the model

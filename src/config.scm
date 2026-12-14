@@ -104,6 +104,9 @@
             (when m (set! *detail* (- (length *detail-names*) (length m)))))
           (let ((tv (assoc "showThoughts" st)))
             (when (and tv (boolean? (cdr tv))) (set! *show-thoughts?* (cdr tv))))
+          (let ((fv (sexp-ref st "favourites" #f)))
+            (when (and (list? fv) (null? (filter (lambda (x) (not (string? x))) fv)))
+              (set! *favourites* fv)))
           (let ((dv (sexp-ref st "diff" #f)))
             (when (string? dv) (set! *diff-by-difft?* (string=? dv "difftastic"))))
           (let ((wv (sexp-ref st "width" #f)))
@@ -132,6 +135,7 @@
 (define *show-thoughts?* #f)    ; thoughts in full where they occur
 (define *measure* #f)           ; the widest a line of text may be; #f: as wide as the terminal
 (define *diff-by-difft?* #f)    ; what a command changed is drawn by difftastic, if `difft` is on PATH
+(define *favourites* '())       ; the models you starred, as "provider/id", in the order you gave them
 
 (define (write-user-config-body! body)
   (let* ((path (collar-user-config-path))

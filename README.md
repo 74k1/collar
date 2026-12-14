@@ -94,7 +94,8 @@ What the model does before it answers is counted, not shown: a run of commands a
 | `Alt+O` | all that the last command printed, in `$PAGER`; the run goes on behind it |
 | `Ctrl+T` | show thoughts in full where they occur, or fold them again |
 | a click | on the row of a count, a command or a thought: unfold it, or fold it again |
-| `Ctrl+L` | model picker. `Ctrl+S` saves the default, `Alt+R` refetches the list |
+| `Ctrl+L` | model picker: `Ctrl+F` stars a favourite, `Alt+↑↓` orders them, `Tab` sorts (yours, recent, name), `Ctrl+S` saves the default, `Alt+R` refetches the list |
+| `Alt+1` … `Alt+9` | use the favourite in that place, from anywhere |
 | `Alt+T` | cycle effort |
 | `Ctrl+C` | clear the prompt; twice to leave. `Ctrl+D` leaves |
 
@@ -182,5 +183,4 @@ build it again.
 
 ## Not here yet
 
-Favourite models with an order of your own, a bell when a run ends, a cost budget. Mermaid
-diagrams drawn in the terminal.
+A bell when a run ends, a cost budget. Mermaid diagrams drawn in the terminal.

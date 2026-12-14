@@ -580,6 +580,39 @@
            (make-model-entry "openai" "o3"         "o3")))
     (else '())))
 
+;; A model is known to settings and state as "provider/id".
+(define (model-key prov id) (string-append prov "/" id))
+
+;; When each model was last used, for the picker: (collar-models-used-v1 (key . epoch) ...).
+(define (models-used-path)
+  (make-pathname (collar-state-dir) "models-used.sexp"))
+
+(define (models-used-read)
+  (let ((form (read-sexp-file (models-used-path))))
+    (if (and (pair? form) (eq? (car form) 'collar-models-used-v1) (list? (cdr form)))
+        (filter (lambda (p) (and (pair? p) (string? (car p)) (integer? (cdr p)))) (cdr form))
+        '())))
+
+;; Note that a model is in use now. Written at most once a minute for the same model.
+(define *model-used-noted* #f)
+
+(define (model-used! prov id)
+  (let ((key (model-key prov id))
+        (now (now-epoch)))
+    (unless (and *model-used-noted*
+                 (string=? (car *model-used-noted*) key)
+                 (< (- now (cdr *model-used-noted*)) 60))
+      (set! *model-used-noted* (cons key now))
+      (handle-exceptions _ #f
+        (let* ((rest (filter (lambda (p) (not (string=? (car p) key))) (models-used-read)))
+               (all (cons (cons key now) (if (> (length rest) 199) (take rest 199) rest)))
+               (dir (collar-state-dir)))
+          (mkdir-p-mode! dir #o700)
+          (write-file-atomic! (models-used-path)
+                              (call-with-output-string
+                                (lambda (p) (write (cons 'collar-models-used-v1 all) p) (newline p)))
+                              #o600))))))
+
 ;; Persistent disk cache of discovered model lists: (collar-models-cache-v1 (prov . ((id name ctx) ...)) ...)
 (define (models-cache-load)
   (let ((form (read-sexp-file (models-cache-path))))
