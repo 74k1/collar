@@ -181,23 +181,27 @@ Recursive calls over data that stays on disk:
 Durable plans and verification-gated goals.
 .El
 .Sh INTERACTIVE USE
-The screen is one column.
-A rail marks what you said and where you type.
+The screen is one column, at most 100 characters wide.
+The first character of a row says what the row is: a rail for what you said
+and where you type, a mark for a command, nothing for what the model wrote.
+An empty session shows the mark of
+.Nm
+and nothing else.
 .Pp
-A command the model ran is one row: a mark, the command, and at the right end
+A command the model ran is a row: a mark, the command, and at the right end
 how long it took, if that was more than a second, or how it failed.
-A failed command also shows the last line it printed.
-A command that changed files in the working copy names them on the row below;
-see
-.Sx Changes .
+Under it are the last three lines it printed, the first of them a count when
+there were more, and what it changed in the working copy: the files and their
+diff (see
+.Sx Changes ) .
 .Pp
 While the model works, one row shows how long the run has lasted, the tokens
 sent and received, and the speed of the answer in tokens per second.
 When the run ends that row stays as its last line.
 .Pp
 The last line of the screen shows the directory, the session, the context
-size, tokens in and out, the cost, the number of background jobs that run, and
-the model that is answering.
+size, the cost, the number of background jobs that run, and the model that is
+answering.
 .Ss Keys
 .Bl -tag -width "Alt+Enter" -compact
 .It Enter
@@ -213,8 +217,7 @@ Cancel the run.
 .It Tab
 Complete the command being typed.
 .It Ctrl+O
-Unfold commands: the command in full, what it printed, and the diff of what it
-changed.
+Unfold commands: the command in full and all it printed.
 .It Ctrl+T
 Fold thinking.
 .It Ctrl+L
@@ -259,8 +262,6 @@ List the session's background jobs.
 Print the path of the transcript and the meter.
 .It /spinner , /label
 Choose the working spinner and its label.
-.It /shell Ar name
-Change the one tool.
 .It /kb , /plan , /goal
 Run the command of that name and show its output.
 .It /help
@@ -298,8 +299,8 @@ or
 working copy,
 .Nm
 takes a snapshot before and after each command the model runs.
-When the two differ, the row of the command names the files that changed, and
-Ctrl+O shows the diff, drawn by
+When the two differ, the files that changed and their diff are shown under
+the command, the diff drawn by
 .Xr difft 1
 if it is on
 .Ev PATH

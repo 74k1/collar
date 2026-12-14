@@ -772,7 +772,16 @@
     (vector-set! failed 10 2)
     (let ((rows (map strip-terminal-sequences (render-single-tool-item failed #f 60 0))))
       (check-true "a failed command says how it ended" (str-contains? (cadr rows) "exit 2 · 14s"))
-      (check-true "a failed command shows its last line" (str-contains? (caddr rows) "boom"))))
+      (check-equal "folded, a command shows the end of what it printed" (cddr rows) '("   one" "   boom")))
+    (vector-set! failed 6 "1\n2\n3\n4\n5\n")
+    (check-equal "three rows at most, the first a count"
+                 (cddr (map strip-terminal-sequences (render-single-tool-item failed #f 60 0)))
+                 '("   … 3 lines above" "   4" "   5"))
+    (vector-set! failed 11 '("Makefile"))
+    (vector-set! failed 12 "- old\n+ new\n")
+    (check-equal "what it changed is shown without a key: the file, then the diff"
+                 (cdddr (cddr (map strip-terminal-sequences (render-single-tool-item failed #f 60 0))))
+                 '("   ± Makefile" "   - old" "   + new")))
   (let* ((mine (make-tool-item "user" "!" "ls" 120 'success "a\nb\n\n" #f #f))
          (rows (map strip-terminal-sequences (render-single-tool-item mine #f 60 0))))
     (check-equal "a command of your own shows what it printed, without the blank end" (length rows) 4)
@@ -797,6 +806,14 @@
     (ed-cursor-set! ed 0)
     (for-each (lambda (k) (tui-handle-key! ts k)) '("/" "l" "o"))
     (check-equal "/lo could become two commands" (map car (tui-completions ts)) '("/login" "/logout"))
+    (check-equal "an empty session shows the mark" (> (vector-length (tui-build-transcript-lines ts 80)) 5) #t)
+    (tui-append-item! ts (vector 'notice "x" #f))
+    (check-equal "and gives the rows back with the first thing said" (vector-length (tui-build-transcript-lines ts 80)) 2)
+    (check-true "the answer starts where commands do"
+                (str-prefix? "   answer" (strip-terminal-sequences (cadr (render-assistant-item "answer" "" "" #t 60)))))
+    (check-equal "thinking has no label above it"
+                 (map strip-terminal-sequences (render-assistant-item "" "a thought" "" #t 60))
+                 '("" "   a thought"))
     (receive (dock cur-r _c) (tui-render-dock ts 80 24 0)
       (check-equal "the commands are listed above the prompt" (length dock) 5)
       (check-true "each with what it does" (str-contains? (strip-terminal-sequences (list-ref dock 1)) "sign in"))

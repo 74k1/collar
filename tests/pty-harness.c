@@ -189,9 +189,9 @@ static int run_smoke(char **argv) {
         goto fail;
     }
 
-    /* Synthetic SGR mouse drag across row 14 cols 4..20 (help text), then release -> auto-copy OSC 52 + Copied! */
+    /* Synthetic SGR mouse drag across row 4 cols 4..20 (help text), then release -> auto-copy OSC 52 + Copied! */
     len = 0; buf[0] = '\0';
-    write_all(master, "\x1b[<0;4;14M\x1b[<32;20;14M\x1b[<0;20;14m");
+    write_all(master, "\x1b[<0;4;4M\x1b[<32;20;4M\x1b[<0;20;4m");
     if (!read_until(master, buf, 262144, &len, "Copied!", 2000)) {
         fprintf(stderr, "smoke FAIL: mouse selection auto-copy did not flash Copied!\n");
         goto fail;

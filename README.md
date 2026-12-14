@@ -54,20 +54,21 @@ collar kill $n                                 # the job and everything it start
 
 ## On screen
 
-After [lazydsh](https://github.com/nuskey8/lazydsh): one column, no frames. An empty session shows the mark, a collar in braille, and nothing else.
+After [lazydsh](https://github.com/nuskey8/lazydsh): one column of at most 100 characters, no frames. The first character of a row says what the row is. An empty session shows the mark, a collar in braille, and nothing else; your first message takes its place.
 
 | you see | it answers |
 |---|---|
 | `┃ text` | what you said, and where you type |
 | `✓ command`, and a time at the right | what it ran, that it worked, and how long it took if that was long |
-| `✗ command`, `exit 2`, and one red line | what failed, how, and the last thing it printed |
-| `± file  file` under a command | what that command changed in the working copy |
+| `✗ command`, `exit 2` | what failed, and how |
+| three lines under a command | the end of what it printed; the reason, in red, if it failed |
+| `± file` and a diff under a command | what that command changed in the working copy |
 | `! command` and its output | what you ran yourself, and the model will see |
 | `!! command` and its output | what you ran yourself, and the model will not |
-| `· thought` and dim italics | its reasoning (`Ctrl+T` folds it) |
+| dim italics | its reasoning (`Ctrl+T` folds it) |
 | a spinner, a label, `(12s · ↑14.2K ↓40 · ~85 tok/s)` | that it is working: for how long, on how many tokens, how fast |
 | `6s · ↑29.1K ↓623 · 48 tok/s` | that the run is over, and what it took |
-| the last line | where you are, the session, context, tokens, cost, jobs that run; and who answers |
+| the last line | where you are, the session, context, cost, jobs that run; and who answers |
 
 | key | does |
 |---|---|
@@ -76,7 +77,7 @@ After [lazydsh](https://github.com/nuskey8/lazydsh): one column, no frames. An e
 | `Up`, `Alt+Up` | take queued messages back into the prompt |
 | `Esc` | cancel the run |
 | `Tab` | complete the command being typed |
-| `Ctrl+O` | unfold commands: the command in full, its output, the diff of what it changed |
+| `Ctrl+O` | unfold commands: the command in full and all of its output |
 | `Ctrl+T` | fold thinking |
 | `Ctrl+L` | model picker. `Ctrl+S` saves the default, `Alt+R` refetches the list |
 | `Alt+T` | cycle effort |
@@ -90,11 +91,11 @@ the start of the line leaves the mode.
 **Commands.** Type `/` and the commands are listed above the prompt with what each does;
 `Tab` completes, and `Enter` runs the one the list points at, so `/lo` and `Enter` is
 `/login`: `/models`, `/thinking`, `/login`, `/logout`, `/resume [id]`, `/name [text]`,
-`/clear`, `/jobs`, `/transcript`, `/spinner`, `/label`, `/shell`, `/kb`, `/plan`, `/goal`,
-`/help`, `/quit`.
+`/clear`, `/jobs`, `/transcript`, `/spinner`, `/label`, `/kb`, `/plan`, `/goal`, `/help`,
+`/quit`.
 
 **Changes.** In a jj or git working copy collar snapshots before and after each command the
-model runs. A command that changed files names them, and `Ctrl+O` shows the diff, drawn by
+model runs. A command that changed files shows them and their diff, drawn by
 [difftastic](https://difftastic.wilfred.me.uk/) when `difft` is on `PATH`. Nothing of this
 is sent to the model.
 

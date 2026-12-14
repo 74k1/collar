@@ -279,6 +279,49 @@
       (took (theme-fg 'dim took))
       (else ""))))
 
+;; What a command changed in the working copy: the files, then the whole diff. A diff
+;; longer than two hundred rows is cut there and counted.
+(define (tool-change-rows item inner)
+  (let* ((changed (vector-ref item 11))
+         (diff (vector-ref item 12))
+         (rows (if (and (string? diff) (> (string-length (str-trim diff)) 0))
+                   (drop-blank-tail
+                    (append-map (lambda (l) (wrap-text-with-ansi (close-sgr l) inner))
+                                (str-split-lines (drop-trailing-blank diff))))
+                   '())))
+    (append
+     (if (pair? changed)
+         (list (string-append (theme-fg 'change "±") " " (theme-fg 'muted (str-join changed "  "))))
+         '())
+     (if (> (length rows) 200)
+         (append (take rows 200)
+                 (list (theme-fg 'dim (string-append "… +" (number->string (- (length rows) 200)) " lines"))))
+         rows))))
+
+;; Folded, a command still shows the end of what it printed: n rows at most, the first
+;; of them a count when there was more. The last line of a failure is the reason, in red.
+(define (tool-preview-rows item width n)
+  (let* ((err? (or (vector-ref item 7) (eq? (vector-ref item 5) 'error)))
+         (text (drop-trailing-blank (vector-ref item 6)))
+         (lines (if (string=? text "") '() (str-split-lines text)))
+         (total (length lines))
+         (shown (if (<= total n) lines (drop lines (- total (- n 1)))))
+         (last-i (- (length shown) 1)))
+    (append
+     (if (> total n)
+         (list (string-append "   " (theme-fg 'dim (string-append "… " (number->string (- total (- n 1))) " lines above"))))
+         '())
+     (let loop ((ls shown) (i 0) (acc '()))
+       (if (null? ls)
+           (reverse acc)
+           (loop (cdr ls) (+ i 1)
+                 (cons (truncate-to-width
+                        (string-append "   " (if (and err? (= i last-i))
+                                                 (theme-fg 'error (strip-terminal-sequences (car ls)))
+                                                 (theme-fg 'tool-out (close-sgr (car ls)))))
+                        width "…")
+                       acc)))))))
+
 ;; Under an unfolded command, on one dim rail: the command in full when its row had to
 ;; cut it, then what it printed, then what it changed. A failure is at the end of the
 ;; output and so is anything still running, so those show the tail.
@@ -317,22 +360,7 @@
                    (drop out-all (- n max-out))))
             (else (append (take out-all max-out)
                           (list (dim (string-append "… +" (number->string (- n max-out)) " lines")))))))
-         (diff (vector-ref item 12))
-         (diff-all (if (and (string? diff) (> (string-length (str-trim diff)) 0))
-                       (drop-blank-tail
-                        (append-map (lambda (l) (wrap-text-with-ansi (close-sgr l) inner))
-                                    (str-split-lines (drop-trailing-blank diff))))
-                       '()))
-         (changed (vector-ref item 11))
-         ;; what it changed: the files, then their diff
-         (diff-rows (append
-                     (if (pair? changed)
-                         (list (string-append (theme-fg 'change "±") " " (theme-fg 'muted (str-join changed "  "))))
-                         '())
-                     (if (> (length diff-all) 200)
-                         (append (take diff-all 200)
-                                 (list (dim (string-append "… +" (number->string (- (length diff-all) 200)) " lines"))))
-                         diff-all))))
+         (diff-rows (tool-change-rows item inner)))
     (map (lambda (r) (truncate-to-width (string-append rail r) width ""))
          (append cmd-rows
                  (if (and (pair? cmd-rows) (pair? out-rows)) (list "") '())
@@ -340,14 +368,13 @@
                  (if (and (pair? diff-rows) (or (pair? cmd-rows) (pair? out-rows))) (list "") '())
                  diff-rows))))
 
-;; One row per command: a mark, the command, and at the right end how it went. There is
-;; one tool, so its name says nothing. A failure also shows the last line it printed,
-;; because that is the question you have. A command that changed files names them.
-;; The rest is one key away (Ctrl+O). A command you ran yourself shows its output at once.
+;; A command is a row: a mark, the command, and at the right end how it went. There is
+;; one tool, so its name says nothing. Under it, folded: the last three lines it printed,
+;; the files it changed and their diff. Unfolded (Ctrl+O): the command in full and all
+;; of the output, on a rail. A command you ran yourself is always shown that way.
 (define (render-single-tool-item item expanded? width #!optional (now (now-ms)))
   (let* ((cmd (vector-ref item 3))
          (st (vector-ref item 5))
-         (out (vector-ref item 6))
          (err? (or (vector-ref item 7) (eq? st 'error)))
          (who (vector-ref item 2))
          (mine (and (string? who) (or (string=? who "!") (string=? who "!!")) who))
@@ -367,28 +394,17 @@
                                   (make-string (max 2 (- width 1 note-w (visible-width left))) #\space)
                                   note)
                    left))
-         (head (truncate-to-width head width "…"))
-         (changed (vector-ref item 11))
-         (changed-row
-          (if (pair? changed)
-              (list (truncate-to-width
-                     (string-append "   " (theme-fg 'change "±") " " (theme-fg 'muted (str-join changed "  ")))
-                     width "…"))
-              '())))
+         (head (truncate-to-width head width "…")))
     (cond
       (expanded?
        (cons "" (cons head (render-tool-body item width cut? 40))))
       (mine
        (cons "" (cons head (render-tool-body item width cut? 12))))
-      (err?
-       (let* ((ls (filter (lambda (l) (> (string-length (str-trim l)) 0)) (str-split-lines (str-trim-right out))))
-              (lastl (if (null? ls) "" (one-line-summary (strip-terminal-sequences (last ls)) (max 12 (- width 8))))))
-         (cons "" (cons head
-                        (append (if (string=? lastl "")
-                                    '()
-                                    (list (theme-fg 'error (truncate-to-width (string-append "   " lastl) width "…"))))
-                                changed-row)))))
-      (else (cons "" (cons head changed-row))))))
+      (else
+       (cons "" (cons head
+                      (append (tool-preview-rows item width 3)
+                              (map (lambda (r) (truncate-to-width (string-append "   " r) width ""))
+                                   (tool-change-rows item (max 8 (- width 4)))))))))))
 
 ;; Consecutive commands sit on consecutive rows: no header, no tree. A command that
 ;; shows more than its row is set apart from the next by a blank one.
@@ -413,7 +429,7 @@
 
 (define (render-metrics-item it width)
   (list "" (truncate-to-width
-            (string-append " " (theme-fg 'dim (string-append (run-metrics-text (vector-ref it 1) (vector-ref it 2)
+            (string-append "   " (theme-fg 'dim (string-append (run-metrics-text (vector-ref it 1) (vector-ref it 2)
                                                                                (vector-ref it 3) (vector-ref it 4))
                                                              (if (vector-ref it 5) " · interrupted" ""))))
             width "…")))
@@ -445,10 +461,9 @@
                                                       (list "")
                                                       (wrap-text-with-ansi l inner-w)))
                                                 raw-lines)))
-                      (cons (string-append " " (theme-fg 'dim "· thought"))
-                            (map (lambda (l)
-                                   (string-append "   " (theme-fg 'thinking (theme-italic l))))
-                                 wrapped)))
+                      (map (lambda (l)
+                             (string-append "   " (theme-fg 'thinking (theme-italic l))))
+                           wrapped))
                     (let ((n (length raw-lines)))
                       (list (string-append
                              " "
@@ -456,8 +471,9 @@
                                        (string-append "· thought, "
                                                       (number->string n)
                                                       (if (= n 1) " line" " lines"))))))))))
+         ;; in the column where commands start, so the gutter alone says what a row is
          (m-lines (if (> (string-length text) 0)
-                      (render-markdown text width 1)
+                      (render-markdown text width 3)
                       '())))
     (if (and (null? t-lines) (null? m-lines))
         '()
@@ -1487,7 +1503,6 @@
     ("/transcript" ""           "where the model's memory is, and the meter")
     ("/spinner"    "[name]"     "the working spinner")
     ("/label"      "[text]"     "and its label")
-    ("/shell"      "[name]"     "the one tool")
     ("/kb"         "[...]"      "facts and rules")
     ("/plan"       "[...]"      "the workspace plan")
     ("/goal"       "[...]"      "a goal and its check")
@@ -2107,13 +2122,6 @@
              (tui-rotate-spinner! ts)
              (tui-flash! ts (string-append "label · " arg)))
            (tui-open-label-picker! ts)))
-      ((string=? cmd "/shell")
-       (if (= (string-length arg) 0)
-           (tui-append-item! ts (vector 'notice (string-append "Active single tool: `" (cfg-shell (ts-cfg ts)) "`") #f))
-           (begin
-             (cfg-shell-set! (ts-cfg ts) arg)
-             (when (ts-session ts) (ss-shell-name-set! (ts-session ts) arg))
-             (tui-flash! ts (string-append "shell tool → " arg)))))
       ((string=? cmd "/kb")
        (let ((out (with-output-to-string (lambda () (kb-main (if (= (string-length arg) 0) '("dump") (string-split arg)))))))
          (tui-append-item! ts (vector 'notice (string-append "```text\n" (str-trim-right out) "\n```") #f))))
@@ -2221,7 +2229,7 @@
 ;;; ---------------------------------------------------------------------------
 
 (define (tui-build-transcript-lines ts width)
-  (let* ((hdr (render-startup-header (cfg-name (ts-cfg ts)) width))
+  (let* ((hdr (if (null? (ts-items ts)) (render-startup-header (cfg-name (ts-cfg ts)) width) '()))
          (tools-exp? (ts-tools-expanded? ts))
          (think-exp? (ts-thinking-expanded? ts))
          (body
@@ -2269,7 +2277,8 @@
             (else '()))))
     (list->vector (append hdr body working))))
 
-;; One dim line. Left: where you are and what this has cost. Right: who is answering.
+;; One dim line, and only what you act on. Left: where you are, the session, how full the
+;; context is, what it has cost, what still runs. Right: who is answering, and how hard.
 (define (tui-render-footer ts width)
   (let* ((dim (lambda (s) (theme-fg 'dim s)))
          (dir (shorten-home (current-directory)))
@@ -2277,7 +2286,6 @@
          (ss (ts-session ts))
          (mp (if ss (cons (ss-model ss) (ss-provider ss)) (cfg-display-model-provider (ts-cfg ts))))
          (model-id (car mp))
-         (prov-id (cdr mp))
          (meter
           (if (not ss)
               '()
@@ -2285,14 +2293,9 @@
                      (ctx-tok (ss-context-tokens ss))
                      (pct (if (> win 0) (* (/ ctx-tok win) 100.0) 0.0))
                      (ctx-col (cond ((> pct 90.0) 'error) ((> pct 70.0) 'warning) (else 'dim)))
-                     (in-t (ss-total-in ss))
-                     (out-t (ss-total-out ss))
                      (cost (ss-total-cost ss)))
                 (append
                  (list (theme-fg ctx-col (string-append "ctx " (fmt-tokens ctx-tok))))
-                 (if (> (+ in-t out-t) 0)
-                     (list (dim (string-append "↑" (fmt-tokens in-t) " ↓" (fmt-tokens out-t))))
-                     '())
                  (if (> cost 0.0) (list (dim (string-append "$" (fmt-fixed cost 2)))) '())))))
          (gp (and ss (goal-summary-pill (ss-dir ss))))
          (pp (plan-summary-pill))
@@ -2307,8 +2310,7 @@
          (right (dim (str-join (filter identity
                                        (list (and (not (string=? sh "bash")) sh)
                                              model-id
-                                             (and (not (string=? th "off")) th)
-                                             prov-id))
+                                             (and (not (string=? th "off")) th)))
                                " · ")))
          (inner (max 10 (- width 2))))
     (string-append " " (format-footer-line left right (dim " · ") inner) " ")))
@@ -2351,16 +2353,21 @@
                  (and cur-r (+ 1 (length qrows) (length crows) cur-r))
                  cur-c))))))
 
+;; Text is at most this wide, however wide the terminal: a line you can read. Measures
+;; sit at this edge; the scroll bar stays at the terminal's.
+(define *measure* 100)
+
 (define (tui-render-frame! ts)
   (let* ((cols (max 10 (ts-cols ts)))
          (rows (max 5 (ts-rows ts)))
          (now (now-ms))
-         (footer-line (tui-render-footer ts cols)))
+         (text-w (min cols *measure*))
+         (footer-line (tui-render-footer ts text-w)))
     (receive (dock-lines ed-cur-r ed-cur-c)
-        (tui-render-dock ts cols rows now)
+        (tui-render-dock ts text-w rows now)
       (let* ((dock-h (length dock-lines))
              (vp-h (max 1 (- rows dock-h 1)))
-             (content-vec (tui-build-transcript-lines ts (max 4 (- cols 1))))
+             (content-vec (tui-build-transcript-lines ts (max 4 (min *measure* (- cols 1)))))
              (tot (vector-length content-vec))
              (max-st (max 0 (- tot vp-h))))
     (ts-content-vec-set! ts content-vec)
