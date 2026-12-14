@@ -20,7 +20,7 @@ All modules are whole-program `include`d from [src/main.scm](src/main.scm) into 
 - `src/secret.scm` — `collar secret NAME`: a request the TUI answers with a masked prompt; storage (`0600`), and redaction of the value from command output.
 - `src/images.scm` — which files are images, their dimensions, and the image block each provider wants.
 - `src/changes.scm` — the `jj` / `git` commands that snapshot the working copy and diff two snapshots (what a command changed).
-- `src/agent.scm` — Singular shell executor, mutable native `transcript.json` with atomic write & HTTP 400 rollback, `[harness]` meter, sessions (`meta.json`, `collar sessions`, `-c`), headless `-p` loop with `--json` events.
+- `src/agent.scm` — Singular shell executor, mutable native `transcript.json` with atomic write & HTTP 400 rollback, the start-over from a pointer to the full record when a provider refuses the conversation as too long, `[harness]` meter, sessions (`meta.json`, `collar sessions`, `-c`), headless `-p` loop with `--json` events.
 - `src/tui.scm` — Fullscreen alt-screen `poll(2)` TUI, synchronized row-diff painter, the transcript (work counted in one row, unfolded by a click; rows drawn once and kept), SGR mouse auto-copy, notes at the bottom right, rail editor, steering/follow-up queues, `!` / `!!` shell mode, `/` command completion, run metrics, `/models` & `/thinking` panels, `/settings`, `/login`, `/resume`.
 
 ## Hard Invariants

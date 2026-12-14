@@ -662,10 +662,16 @@ prints where it is, and what is on disk when you next say something is what
 .Nm
 goes on with.
 An edit that is not a transcript is put back, and you are told.
-When a provider refuses a request because the conversation has grown too long,
+When a provider refuses a request because the conversation no longer fits the
+model's window,
 .Nm
-reports the refusal and stops.
-Shorten the file yourself, or start a new session.
+keeps the transcript as it is in a file beside it,
+.Pa transcript.turn- Ns Ar n Ns Pa .json ,
+and starts the conversation over with one message that says where that file
+is.
+Nothing is summarised and nothing is cut: what the model takes from the
+record, and when, is for it to decide with its shell.
+The request is then made again.
 .Pp
 A background job is not confined either, and nothing stops it when
 .Nm

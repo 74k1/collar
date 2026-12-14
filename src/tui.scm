@@ -2150,6 +2150,19 @@
     (cond ((eq? st 'adopted) (tui-flash! ts "transcript · your edit is taken up" 2200))
           ((string? st) (tui-append-item! ts (vector 'notice st #t))))))
 
+;; A provider has refused the conversation as too long: it is kept as a file, starts over
+;; from a pointer to that file, and you are told. -> #f when it cannot start over
+(define (tui-start-over-and-say! ts ss)
+  (let ((record (session-start-over! ss)))
+    (and record
+         (begin
+           (tui-append-item! ts (vector 'notice
+                                        (string-append "The context was full. The conversation so far is kept in `"
+                                                       (pathname-strip-directory record)
+                                                       "`, beside the transcript, and the model goes on from a pointer to it.")
+                                        #f))
+           #t))))
+
 (define (tui-send-user! ts ss text)
   (tui-take-up-edit! ts ss)
   (tui-append-item! ts (vector 'user text #f))
@@ -3984,6 +3997,11 @@
                (ss-items-vec-set! ss (ss-prev-items-vec ss))
                (session-write-transcript! ss)
                (tui-append-item! ts (vector 'notice "API rejected edited transcript.json (HTTP 400); reverted automatically and retrying." #t))
+               (tui-start-llm-turn! ts))
+              ;; refused as too long: start over from a pointer to the record, and ask again
+              ((and (not (cdr (assoc 'ok? res)))
+                    (too-long-refusal? (cdr (assoc 'status res)) (cdr (assoc 'error res)))
+                    (tui-start-over-and-say! ts ss))
                (tui-start-llm-turn! ts))
               ((not (cdr (assoc 'ok? res)))
                (tui-append-item! ts (vector 'notice (cdr (assoc 'error res)) #t))

@@ -476,6 +476,53 @@
                         (session-write-transcript! ss)
                         "transcript.json edit rejected (malformed JSON or invalid native message schema); reverted to previous valid transcript.")))))))))
 
+;;; When a provider refuses the conversation because it no longer fits the model's
+;;; window, collar neither summarises it nor cuts it. The transcript is kept as it is, in
+;;; a file beside the live one, and the conversation starts over with one message that
+;;; says where that file is. What to take from the record, and when, is the model's to
+;;; decide with the shell it has; the record is in the form it has been editing all along.
+;;; This is the harness acting at a boundary. Below it, the context is the model's to keep.
+;;; (After Alexander Yue's "context retrieval": the full record and good tools, in place
+;;; of a summary that someone designed.)
+
+;; Is this the refusal of a request because it was too long?
+(define (too-long-refusal? status text)
+  (and (memv status '(400 413))
+       (string? text)
+       (let ((t (string-downcase text)))
+         (let any ((ws '("prompt is too long" "input is too long" "context length" "context_length"
+                         "context window" "maximum context" "too many tokens" "input token count"
+                         "exceeds the maximum number of tokens")))
+           (and (pair? ws)
+                (or (and (str-contains? t (car ws)) #t)
+                    (any (cdr ws))))))))
+
+;; What the new conversation opens with.
+(define (start-over-text record messages)
+  (string-append
+   "[harness] The conversation no longer fit your context window, so this is a new one. "
+   "You are continuing the same session and task. The full record of it so far is " record
+   ": " (number->string messages) " messages in the form your transcript has, the latest last. "
+   "Retrieve what you need from it as you go."))
+
+;; Keep the transcript as a file and start over from a pointer to it.
+;; -> that file, or #f when the conversation is already nothing but such a pointer
+(define (session-start-over! ss)
+  (let* ((items (ss-items-vec ss))
+         (record (make-pathname (ss-dir ss)
+                                (string-append "transcript.turn-" (number->string (ss-turn-count ss)) ".json"))))
+    (and (> (vector-length items) 1)
+         (handle-exceptions _ #f
+           (begin
+             (write-file-atomic! record (string-append (json->pretty-string `(("items" . ,items))) "\n") #o600)
+             #t))
+         (begin
+           (ss-items-vec-set! ss (vector))
+           (ss-prev-items-vec-set! ss (vector))
+           (ss-context-tokens-set! ss 0)
+           (session-append-user! ss (start-over-text record (vector-length items)) #f)
+           record))))
+
 ;; Fold external RLM token/cost usage from $COLLAR_SESSION/meter.json into session totals.
 (define (session-sync-rlm-meter! ss)
   (let ((raw (read-file-string (ss-meter-path ss))))
@@ -732,6 +779,14 @@
            (ss-items-vec-set! ss (ss-prev-items-vec ss))
            (session-write-transcript! ss)
            (turn-loop #t))
+          ;; refused as too long: the conversation is kept as a file and starts over from a pointer to it
+          ((and (not (cdr (assoc 'ok? res)))
+                (too-long-refusal? (cdr (assoc 'status res)) (cdr (assoc 'error res)))
+                (session-start-over! ss))
+           => (lambda (record)
+                (fprintf (current-error-port)
+                         "collar: the context was full; the conversation so far is kept in ~A\n" record)
+                (turn-loop reverted-once?)))
           ((not (cdr (assoc 'ok? res)))
            (when (cfg-json? cfg)
              (emit-json! `(("type" . "error") ("message" . ,(format "~A" (cdr (assoc 'error res)))))))

@@ -7,6 +7,9 @@
 ;;;; Scenarios:
 ;;;;   freehand-edit  Turn 1: calls bash to edit transcript.json & echo marker.
 ;;;;                  Turn 2: verifies edited transcript was sent, replies "DONE_EDITED".
+;;;;   too-long       Turns 1-5: one command each. After that HTTP 400 "prompt is too long" for
+;;;;                  as long as the first command's output is in the request, then "FITS_NOW".
+;;;;                  (collar answers the refusal by starting over from a pointer to the record.)
 ;;;;   rollback-400   Turn 1: calls bash to corrupt transcript.json (valid JSON but triggers 400).
 ;;;;                  Turn 2: returns HTTP 400 when marker seen, then 200 "RECOVERED_OK" on retry.
 ;;;;   goal-loop      Turn 1: replies without tool ("not ready") -> goal verify fails.
@@ -129,6 +132,16 @@
          (else
           (let ((reverted? (not (str-contains? body "BAD_FOR_API"))))
             (send-sse-response out (anthropic-text-events (if reverted? "RECOVERED_OK" "STILL_BAD")))))))
+      ((string=? scenario "too-long")
+       (cond
+         ((= turn-num 1)
+          (send-sse-response out (anthropic-tool-events "bash" "toolu_t1" "printf 'FIRST_%s\\n' MARK; seq 1 80")))
+         ((<= turn-num 5)
+          (send-sse-response out (anthropic-tool-events "bash" (string-append "toolu_t" (number->string turn-num)) "seq 1 80")))
+         ((str-contains? body "FIRST_MARK")
+          (send-error-response out 400 "prompt is too long: 250000 tokens > 200000 maximum"))
+         (else
+          (send-sse-response out (anthropic-text-events "FITS_NOW")))))
       ((string=? scenario "edit-file")
        (cond
          ((= turn-num 1)

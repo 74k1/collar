@@ -639,6 +639,31 @@
            (check-equal "e2e rollback-400 exit 0" (car res) 0)
            (check-true "e2e rollback-400 recovered automatically" (str-contains? (cdr res) "RECOVERED_OK")))))
 
+      ;; 8b2. A conversation refused as too long is kept as a file and starts over from a pointer to it
+      (run-with-mock
+       18925 "too-long" 9
+       (lambda (cap)
+         (let* ((sdir (make-pathname tmp "sess-long"))
+                (res (capture-cmd
+                      (list collar-bin "-p" "count" "--provider" "anthropic"
+                            "--base-url" "http://127.0.0.1:18925" "--session" sdir)
+                      '(("ANTHROPIC_API_KEY" . "test-key"))))
+                (records (filter (lambda (f) (str-prefix? "transcript.turn-" f))
+                                 (handle-exceptions _ '() (directory sdir))))
+                (live (or (read-file-string (make-pathname sdir "transcript.json")) "")))
+           (check-equal "e2e too-long exit 0" (car res) 0)
+           (check-true "e2e too-long: the request goes through once the conversation has started over"
+                       (str-contains? (cdr res) "FITS_NOW"))
+           (check-equal "e2e too-long: the conversation so far is kept in one file" (length records) 1)
+           (check-true "e2e too-long: that file holds what was said and printed"
+                       (and (pair? records)
+                            (str-contains? (or (read-file-string (make-pathname sdir (car records))) "") "FIRST_MARK")))
+           (check-true "e2e too-long: the new conversation opens with where the record is"
+                       (and (pair? records)
+                            (str-contains? live (car records))
+                            (str-contains? live "Retrieve what you need from it as you go.")
+                            (not (str-contains? live "FIRST_MARK")))))))
+
       ;; 8c. RLM slice, search, infer, parallel map with budget cap & meter.json rollup
       (let ((f1 (make-pathname tmp "alpha.txt"))
             (f2 (make-pathname tmp "beta.txt"))
@@ -1174,7 +1199,22 @@
         (write-file-atomic! (ss-transcript-path ss) "[{\"role\":\"user\",\"content\":\"trimmed by hand\"}]" #o600)
         (tui-send-user! ts ss "next")
         (check-equal "an edit of your own is taken up with the next thing you say" (vector-length (ss-items-vec ss)) 2)
-        (check-true "and you are told" (and (ts-flash-msg ts) #t)))))
+        (check-true "and you are told" (and (ts-flash-msg ts) #t)))
+      ;; a provider refuses the conversation as too long
+      (let* ((before (vector-length (ss-items-vec ss)))
+             (record (session-start-over! ss)))
+        (check-true "a conversation that no longer fits is kept as a file" (and record (file-exists? record)))
+        (check-equal "with every message it had"
+                     (vector-length (json-alist-ref (json-parse (read-file-string record)) "items" (vector))) before)
+        (check-equal "and starts over with one message" (vector-length (ss-items-vec ss)) 1)
+        (check-true "which says where the record is"
+                    (str-contains? (json-alist-ref (vector-ref (ss-items-vec ss) 0) "content" "") record))
+        (check-equal "what is only that message cannot start over again" (session-start-over! ss) #f))))
+  (check-true "a refusal for length is recognised in a provider's own words"
+              (and (too-long-refusal? 400 "HTTP 400: {\"error\":{\"message\":\"prompt is too long: 250000 tokens > 200000 maximum\"}}")
+                   (too-long-refusal? 400 "This endpoint's maximum context length is 131072 tokens.")
+                   (not (too-long-refusal? 400 "messages.0.content: field required"))
+                   (not (too-long-refusal? 429 "context length"))))
 
   ;;; 17. The tags style, and rows that are drawn once
   (set-style! 'tags)

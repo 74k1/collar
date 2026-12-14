@@ -130,6 +130,10 @@ note, `[pasted #1 · 212 lines]`. The model gets the text.
 **Context.** Nothing compacts the conversation but the model: it is told the size of its
 context after every turn and may edit `transcript.json`. Tell it to trim, or edit the file
 yourself (`/transcript` prints where it is); your version is taken up with your next message.
+When a provider refuses the conversation because it no longer fits the model's window, collar
+does not summarise it and does not cut it: the transcript is kept as a file beside the live
+one, and the conversation starts over with one message that says where that file is. What to
+take from the record is the model's to decide, with the shell it already has.
 
 **Questions.** There is no ask-the-user tool. A reply without a command ends the run, so
 the model asks and stops, and you answer.
@@ -178,6 +182,5 @@ build it again.
 
 ## Not here yet
 
-Favourite models with an order of your own, a bell when a run ends, a cost budget.
-Mermaid diagrams drawn in the terminal. A way on when the context is full: nothing compacts
-it but the model, and a provider's refusal of a transcript that is too long ends the run.
+Favourite models with an order of your own, a bell when a run ends, a cost budget. Mermaid
+diagrams drawn in the terminal.
