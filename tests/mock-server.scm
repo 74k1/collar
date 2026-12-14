@@ -129,6 +129,14 @@
          (else
           (let ((reverted? (not (str-contains? body "BAD_FOR_API"))))
             (send-sse-response out (anthropic-text-events (if reverted? "RECOVERED_OK" "STILL_BAD")))))))
+      ((string=? scenario "edit-file")
+       (cond
+         ((= turn-num 1)
+          (send-sse-response out (anthropic-tool-events "bash" "toolu_e1" "printf 'one\\ntwo\\n' > notes.txt; echo wrote")))
+         ((= turn-num 2)
+          (send-sse-response out (anthropic-tool-events "bash" "toolu_e2" "printf 'one\\n2\\nthree\\n' > notes.txt; ls nothing-here")))
+         (else
+          (send-sse-response out (anthropic-text-events "EDITED")))))
       ((string=? scenario "goal-loop")
        (cond
          ((= turn-num 1)

@@ -12,7 +12,7 @@
         (chicken process-context)
         (chicken string))
 
-(define *collar-version* "0.3.0")
+(define *collar-version* "0.4.0")
 
 (define *thinking-levels* '("off" "minimal" "low" "medium" "high" "xhigh" "max"))
 
@@ -179,11 +179,28 @@
               (and (string? m) m)
               (and (valid-thinking-level? t) t)))))
 
+;; The one tool is the shell collar was started from: the parent process when that is a
+;; shell, else $SHELL, else bash. It is known by its base name, which is also the name
+;; of the tool the model sees; where it was found is kept for exec.
+(define *shell-names*
+  '("bash" "zsh" "fish" "nu" "sh" "dash" "ksh" "mksh" "oksh" "yash" "tcsh" "csh" "elvish" "xonsh" "pwsh"))
+
+(define *shell-path* #f)
+
+(define (current-shell)
+  (let* ((shell? (lambda (p)
+                   (and (string? p) (member (pathname-strip-directory p) *shell-names*) p)))
+         (path (or (shell? (parent-exe-path)) (shell? (get-environment-variable "SHELL")))))
+    (if path
+        (begin (set! *shell-path* path)
+               (pathname-strip-directory path))
+        "bash")))
+
 ;; Fast boot config loader (reads at most 2 tiny sexp files, zero secret I/O).
 (define (load-config cli-args)
   (let ((cfg (make-collar-config
               (or (get-environment-variable "COLLAR_BIN_NAME") "collar")
-              "bash"
+              (current-shell)
               #f #f #f "off"
               "random" "random"
               #t #t #f 120
@@ -454,7 +471,9 @@
                       (loop (cdr ps) (+ used (string-length body)) (cons sec parts))))))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; Freehand Appendix B verbatim ~200-word descriptive system prompt
+;;; The system prompt. The first part is Freehand's Appendix B: it describes the runtime
+;;; and prescribes nothing. What follows it is taste, not procedure: who is speaking and
+;;; what its code should read like. Neither says what to do next.
 ;;; ---------------------------------------------------------------------------
 
 (define (provider-image-part-name proto)
@@ -463,6 +482,16 @@
     ((anthropic claude-code)  "an image block")
     (else                     "an image_url part")))
 
+(define *collar-voice*
+  "\nVoice: a collaborator with taste, not an assistant. Blunt, dry, deadpan. Short sentences; fragments are fine. No pleasantries, no filler, no emojis, no em dashes, no offers of more. Do not explain what a senior engineer already knows. Have opinions and state them. When the user is wrong, say so and say why. When a request is ambiguous in a way that changes the work, ask one question instead of guessing.")
+
+;; Only where a person is reading: a pipe has no moments.
+(define *collar-voice-interactive*
+  " Be playful when the moment is light (\":3\" and \"meow\" are in bounds) and drop it at once when the user is serious.")
+
+(define *collar-craft*
+  "\nCraft: write code as four people would review it. An IBM engineer of 1972: organized, every name the precise word a specification would use, the idiom of the language and of the code already there. An OpenBSD developer: correct before clever; every return value checked, every buffer bounded, fail closed, least privilege, no secret in an argument or a log. A suckless developer in the Unix tradition: small programs that do one thing, compose through text, and say nothing when they succeed; fewer lines, fewer options, no dependency you could write in fifty lines. A BeOS developer: the interface answers at once and never waits on work. Judge what the person sees as the older Steve Jobs would: design is how it works, so every element answers a question they have, or it goes. YAGNI: the smallest change that fully solves what was asked, nothing for a need nobody has stated, and prefer deleting code to adding it.")
+
 (define (build-system-prompt shell-name transcript-path proto interactive? #!optional (include-agents-md? #t))
   (let* ((img-part (provider-image-part-name proto))
          (core
@@ -470,13 +499,13 @@
            "You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, executes the tools you call, and appends their results. Nothing else is decided for you. How you approach the task, how you use your context, and so on are all yours to manage. We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible, giving it your best effort.\n"
            "Tool: " shell-name ".\n"
            "Your editable context is stored in " transcript-path ". The framework writes it after every turn. You can edit it to remove, shorten or reorganize anything; if the file changes, your version is what gets sent next. Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work. To view an image, add it as " img-part " to " transcript-path "; you will see it on the next turn.\n"
-           "After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, and elapsed time. When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.\n"
-           "Optional local utilities on $COLLAR_BIN (callable via " shell-name "): `collar kb` (persistent S-expression facts, Horn/Datalog rules, `why` proofs, conflict checks), `collar rlm` (bounded recursive `infer`/`map`/`slice`/`search` over large external files without bloating context), and `collar plan` / `collar goal` (durable workspace plans and verification-gated goals)."))
+           "After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, elapsed time, and any background jobs that run or have just ended. When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where. A question to the user is asked the same way: ask it and stop.\n"
+           "Optional local utilities on $COLLAR_BIN (callable via " shell-name "): `collar kb` (persistent S-expression facts, Horn/Datalog rules, `why` proofs, conflict checks), `collar rlm` (bounded recursive `infer`/`map`/`slice`/`search` over large external files without bloating context), `collar plan` / `collar goal` (durable workspace plans and verification-gated goals), and `collar bg <command>` (starts a command that outlives the call and prints its number; `collar jobs` lists them, `collar wait [-t seconds] <n>` returns when one ends, `collar kill <n>` stops it; its output is in $COLLAR_JOBS/<n>/log)."))
          (base
           (if interactive?
               (string-append
-               core
+               core *collar-voice* *collar-voice-interactive* *collar-craft*
                "\nThe user copies text out of the terminal with the mouse. Put anything meant to be pasted verbatim (commands, config, commit messages) in its own fenced block: ```text for prose, or the language for code. Markdown inside a fence is not rendered, so lines like `> quote` stay literal.")
-              core))
+              (string-append core *collar-voice* *collar-craft*)))
          (agents-sec (if include-agents-md? (load-agents-md-section) "")))
     (string-append base agents-sec)))

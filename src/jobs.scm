@@ -1,0 +1,258 @@
+;;;; jobs.scm — collar bg | jobs | wait | kill: commands that outlive the call that started them.
+;;;;
+;;;; A job is a directory, <state>/jobs/<n>:
+;;;;   cmd      the command, as given
+;;;;   session  the session that started it, if one did
+;;;;   pid      its process group
+;;;;   log      what it printed, stdout and stderr together
+;;;;   rc       its exit status; the file appears when the command ends
+;;;;
+;;;; There is no daemon and nothing is pushed anywhere. Starting, listing, waiting and
+;;;; signalling are four small commands and the output is a file, so the model reaches all
+;;;; of it through its one shell, and so do you, from any terminal. Waiting is a command
+;;;; the model chooses to run, with a timeout it chooses. The meter line only states what is so.
+
+(import (chicken base)
+        (chicken file)
+        (chicken format)
+        (chicken pathname)
+        (chicken process-context)
+        (chicken sort)
+        (chicken string))
+
+(define *job-keep-seconds* 604800)       ; a job that ended a week ago is forgotten
+
+(define (jobs-dir)
+  (make-pathname (collar-state-dir) "jobs"))
+
+;; The session a command belongs to: set by the harness for everything its shell runs.
+(define (jobs-session)
+  (let ((s (get-environment-variable "COLLAR_SESSION")))
+    (and s (> (string-length s) 0) s)))
+
+(define (job-path id name)
+  (make-pathname (make-pathname (jobs-dir) (number->string id)) name))
+
+(define (job-ids)
+  (let ((dir (jobs-dir)))
+    (if (directory-exists? dir)
+        (sort (filter-map (lambda (n) (let ((v (string->number n))) (and v (exact? v) (> v 0) v)))
+                          (directory dir))
+              <)
+        '())))
+
+(define (job-file-line path)
+  (let ((s (handle-exceptions _ #f (read-file-string path))))
+    (and s (str-trim s))))
+
+;; #(id command pid state rc started ended session); state: running | exited | lost.
+;; A job is running while something holds its log, exited once rc exists, and lost if
+;; neither is so (its supervisor was killed, or the machine went down).
+(define (job-read id)
+  (let* ((rc-path (job-path id "rc"))
+         (rc (string->number (or (job-file-line rc-path) "")))
+         (t0 (file-mtime-ms (job-path id "cmd")))
+         (t1 (and rc (file-mtime-ms rc-path))))
+    (vector id
+            (or (job-file-line (job-path id "cmd")) "")
+            (string->number (or (job-file-line (job-path id "pid")) ""))
+            (cond (rc 'exited)
+                  ((file-locked? (job-path id "log")) 'running)
+                  (else 'lost))
+            rc
+            (and t0 (quotient t0 1000))
+            (and t1 (quotient t1 1000))
+            (or (job-file-line (job-path id "session")) ""))))
+
+(define (job-id j)      (vector-ref j 0))
+(define (job-command j) (vector-ref j 1))
+(define (job-pid j)     (vector-ref j 2))
+(define (job-state j)   (vector-ref j 3))
+(define (job-rc j)      (vector-ref j 4))
+(define (job-started j) (vector-ref j 5))
+(define (job-ended j)   (vector-ref j 6))
+(define (job-session j) (vector-ref j 7))
+
+;; Every job, or those of one session.
+(define (jobs-list #!optional (session #f))
+  (let ((all (map job-read (job-ids))))
+    (if session
+        (filter (lambda (j) (string=? (job-session j) session)) all)
+        all)))
+
+(define (job-state-string j)
+  (case (job-state j)
+    ((running) "running")
+    ((exited) (string-append "exit " (number->string (job-rc j))))
+    (else "lost")))
+
+(define (job-seconds j now)
+  (let ((t0 (job-started j)))
+    (if t0 (max 0 (- (or (job-ended j) now) t0)) 0)))
+
+(define (jobs-forget-old! now)
+  (for-each
+   (lambda (j)
+     (when (and (not (eq? (job-state j) 'running))
+                (> (- now (or (job-ended j) (job-started j) now)) *job-keep-seconds*))
+       (handle-exceptions _ #f
+         (delete-directory (make-pathname (jobs-dir) (number->string (job-id j))) #t))))
+   (jobs-list)))
+
+;; Start `command` in the given shell and return its number, or #f.
+(define (job-start! shell-name command session)
+  (let ((dir (jobs-dir)))
+    (and (mkdir-p-mode! dir #o700)
+         (begin
+           (jobs-forget-old! (now-epoch))
+           (let claim ((id (+ 1 (apply max 0 (job-ids)))) (tries 0))
+             (cond
+               ((> tries 64) #f)
+               ((not (mkdir-new! (make-pathname dir (number->string id)))) (claim (+ id 1) (+ tries 1)))
+               (else
+                (write-file-atomic! (job-path id "cmd") (string-append command "\n") #o600)
+                (write-file-atomic! (job-path id "session") (string-append (or session "") "\n") #o600)
+                (let ((pid (proc-spawn-detached (shell-command-argv shell-name command)
+                                                (job-path id "log") (job-path id "rc"))))
+                  (if pid
+                      (begin (write-file-atomic! (job-path id "pid") (string-append (number->string pid) "\n") #o600)
+                             id)
+                      (begin (write-file-atomic! (job-path id "rc") "127\n" #o600)
+                             #f))))))))))
+
+;;; What the meter line and the screen say about a session's jobs. Each reader ('meter,
+;;; 'screen) is told once that a job ended, and only about jobs that ended while this
+;;; process ran.
+
+(define *jobs-since* (now-epoch))
+(define *jobs-told* '())
+
+(define (jobs-status session who)                  ; -> (running-count . newly-ended-jobs)
+  (let loop ((js (jobs-list session)) (running 0) (ended '()))
+    (if (null? js)
+        (cons running (reverse ended))
+        (let* ((j (car js))
+               (key (cons who (job-id j))))
+          (cond
+            ((eq? (job-state j) 'running) (loop (cdr js) (+ running 1) ended))
+            ((and (eq? (job-state j) 'exited)
+                  (>= (or (job-ended j) 0) *jobs-since*)
+                  (not (member key *jobs-told*)))
+             (set! *jobs-told* (cons key *jobs-told*))
+             (loop (cdr js) running (cons j ended)))
+            (else (loop (cdr js) running ended)))))))
+
+;; " | jobs: 2 running, #3 exit 0", or "" when there is nothing to say.
+(define (jobs-meter-note session)
+  (let* ((st (jobs-status session 'meter))
+         (parts (append (if (> (car st) 0) (list (string-append (number->string (car st)) " running")) '())
+                        (map (lambda (j) (string-append "#" (number->string (job-id j)) " " (job-state-string j)))
+                             (cdr st)))))
+    (if (null? parts) "" (string-append " | jobs: " (str-join parts ", ")))))
+
+;;; The four commands.
+
+(define (jobs-fail msg)
+  (fprintf (current-error-port) "collar: ~A\n" msg)
+  2)
+
+(define (job-number arg)
+  (let ((n (string->number (if (str-prefix? "#" arg) (substring arg 1) arg))))
+    (and n (exact? n) (> n 0) n)))
+
+;; collar bg <command...>: start it, print its number, return at once.
+(define (bg-main args)
+  (let* ((words (if (and (pair? args) (string=? (car args) "--")) (cdr args) args))
+         (command (str-trim (str-join words " "))))
+    (if (string=? command "")
+        (jobs-fail "usage: collar bg <command>")
+        (let ((id (handle-exceptions _ #f
+                    (job-start! (or (get-environment-variable "COLLAR_SHELL") (current-shell)) command (jobs-session)))))
+          (if id
+              (begin (print id) 0)
+              (begin (fprintf (current-error-port) "collar: bg: could not start the job\n") 1))))))
+
+;; collar jobs [-a] [--json]: number, state, how long it ran or has run, command.
+;; Inside a session, that session's jobs; -a, or outside one, all of them. Exit 1 when there are none.
+(define (jobs-main args)
+  (let* ((js (jobs-list (and (not (member "-a" args)) (jobs-session))))
+         (now (now-epoch))
+         (json? (member "--json" args)))
+    (for-each
+     (lambda (j)
+       (print
+        (if json?
+            (json->string
+             `(("id" . ,(job-id j))
+               ("state" . ,(symbol->string (job-state j)))
+               ("exit" . ,(or (job-rc j) 'null))
+               ("pid" . ,(or (job-pid j) 'null))
+               ("started" . ,(or (job-started j) 'null))
+               ("ended" . ,(or (job-ended j) 'null))
+               ("command" . ,(job-command j))
+               ("session" . ,(job-session j))
+               ("log" . ,(job-path (job-id j) "log"))))
+            (str-join (list (number->string (job-id j))
+                            (job-state-string j)
+                            (age-string (job-seconds j now))
+                            (str-replace-all (job-command j) "\n" " "))
+                      "\t"))))
+     js)
+    (if (null? js) 1 0)))
+
+;; collar wait [-t seconds] [n...]: return when the jobs named have ended; with none
+;; named, the session's jobs. Exit status: 0 if all ended with 0, else that of the first
+;; that did not; 124 when the time ran out first.
+(define (wait-main args)
+  (let parse ((xs args) (limit #f) (ids '()))
+    (cond
+      ((and (pair? xs) (string=? (car xs) "-t"))
+       (let ((s (and (pair? (cdr xs)) (string->number (cadr xs)))))
+         (if (and s (>= s 0))
+             (parse (cddr xs) s ids)
+             (jobs-fail "wait: -t takes a number of seconds"))))
+      ((pair? xs)
+       (let ((n (job-number (car xs))))
+         (if n (parse (cdr xs) limit (cons n ids)) (jobs-fail (string-append "wait: not a job number: " (car xs))))))
+      (else
+       (let* ((ids (if (null? ids) (map job-id (jobs-list (jobs-session))) (reverse ids)))
+              (missing (filter (lambda (id) (not (file-exists? (job-path id "cmd")))) ids))
+              (deadline (and limit (+ (now-ms) (inexact->exact (round (* limit 1000)))))))
+         (if (pair? missing)
+             (jobs-fail (string-append "wait: no job " (number->string (car missing))))
+             (let poll ()
+               (let ((js (map job-read ids)))
+                 (cond
+                   ((not (any (lambda (j) (eq? (job-state j) 'running)) js))
+                    (let ((bad (find (lambda (j) (not (eqv? (job-rc j) 0))) js)))
+                      (if bad (or (job-rc bad) 255) 0)))
+                   ((and deadline (>= (now-ms) deadline)) 124)
+                   (else (sleep-ms 100) (poll)))))))))))
+
+(define (signal-number name)
+  (let ((s (if (str-prefix? "SIG" name) (substring name 3) name)))
+    (cond ((string=? s "TERM") SIGTERM)
+          ((string=? s "KILL") SIGKILL)
+          ((string=? s "INT") SIGINT)
+          ((string=? s "HUP") SIGHUP)
+          (else (let ((n (string->number s))) (and n (exact? n) (> n 0) (< n 65) n))))))
+
+;; collar kill [-s signal] <n...>: signal the job's whole process group. Exit 1 if one was not running.
+(define (kill-main args)
+  (let parse ((xs args) (sig SIGTERM) (ids '()))
+    (cond
+      ((and (pair? xs) (string=? (car xs) "-s"))
+       (let ((n (and (pair? (cdr xs)) (signal-number (cadr xs)))))
+         (if n (parse (cddr xs) n ids) (jobs-fail "kill: -s takes TERM, KILL, INT, HUP or a number"))))
+      ((pair? xs)
+       (let ((n (job-number (car xs))))
+         (if n (parse (cdr xs) sig (cons n ids)) (jobs-fail (string-append "kill: not a job number: " (car xs))))))
+      ((null? ids) (jobs-fail "usage: collar kill [-s signal] <n>..."))
+      (else
+       (let loop ((ids (reverse ids)) (status 0))
+         (if (null? ids)
+             status
+             (let ((j (job-read (car ids))))
+               (if (and (eq? (job-state j) 'running) (job-pid j) (= 0 (proc-kill-group! (job-pid j) sig)))
+                   (loop (cdr ids) status)
+                   (loop (cdr ids) 1)))))))))

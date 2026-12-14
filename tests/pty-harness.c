@@ -211,11 +211,11 @@ static int run_smoke(char **argv) {
     write_all(master, "\x1b");
     usleep(80000);
 
-    /* Open /models picker via Alt+M, verify slider + Ctrl+S hint, close with Esc */
+    /* Open the model picker with Ctrl+L, verify slider + save hint, close with Esc */
     len = 0; buf[0] = '\0';
-    write_all(master, "\x1bm");
-    if (!read_until(master, buf, 262144, &len, "Ctrl+S save as default", 2000)) {
-        fprintf(stderr, "smoke FAIL: Alt+M did not open /models picker\n");
+    write_all(master, "\x0c");
+    if (!read_until(master, buf, 262144, &len, "ctrl+s save as default", 2000)) {
+        fprintf(stderr, "smoke FAIL: Ctrl+L did not open the model picker\n");
         goto fail;
     }
     write_all(master, "\x1b");
@@ -231,13 +231,42 @@ static int run_smoke(char **argv) {
     write_all(master, "\x1b");
     usleep(80000);
 
-    /* Verify /model is removed (returns Unknown command) */
+    /* "/lo" lists the commands it could become, with what each does */
     len = 0; buf[0] = '\0';
-    write_all(master, "/model\r");
-    if (!read_until(master, buf, 262144, &len, "Unknown command", 2000)) {
-        fprintf(stderr, "smoke FAIL: /model should be removed\n");
+    write_all(master, "/lo");
+    if (!read_until(master, buf, 262144, &len, "sign out", 2000)) {
+        fprintf(stderr, "smoke FAIL: typing /lo did not list /login and /logout\n");
         goto fail;
     }
+    write_all(master, "\x15"); /* Ctrl+U: clear the prompt */
+    usleep(80000);
+
+    /* The start of a command and Enter runs the command the list points at */
+    len = 0; buf[0] = '\0';
+    write_all(master, "/mod\r");
+    if (!read_until(master, buf, 262144, &len, "ctrl+s save as default", 2000)) {
+        fprintf(stderr, "smoke FAIL: /mod + Enter did not open the model picker\n");
+        goto fail;
+    }
+    write_all(master, "\x1b");
+    usleep(80000);
+
+    /* A name that is the start of no command is refused */
+    len = 0; buf[0] = '\0';
+    write_all(master, "/zzz\r");
+    if (!read_until(master, buf, 262144, &len, "Unknown command", 2000)) {
+        fprintf(stderr, "smoke FAIL: /zzz should be an unknown command\n");
+        goto fail;
+    }
+
+    /* Shell mode: "! cmd" runs in your shell and shows what it printed */
+    len = 0; buf[0] = '\0';
+    write_all(master, "! printf 'smoke-%s\\n' shell\r");
+    if (!read_until(master, buf, 262144, &len, "smoke-shell", 4000)) {
+        fprintf(stderr, "smoke FAIL: shell mode did not run the command\n");
+        goto fail;
+    }
+    usleep(200000);
 
     /* Clean exit via /quit */
     len = 0; buf[0] = '\0';

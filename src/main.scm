@@ -1,6 +1,6 @@
 ;;;; main.scm — collar whole-program entry point & fast subcommand router.
 ;;;;
-;;;; Compiles all 11 flat modules into a single optimized CHICKEN 5 native ELF
+;;;; Compiles all flat modules into a single optimized CHICKEN 5 native ELF
 ;;;; binary with zero external egg dependencies and minimal cold-start overhead.
 
 (include "sys.scm")
@@ -13,6 +13,8 @@
 (include "kb.scm")
 (include "plan.scm")
 (include "rlm.scm")
+(include "jobs.scm")
+(include "changes.scm")
 (include "agent.scm")
 (include "tui.scm")
 
@@ -24,6 +26,10 @@
     "       collar [options] -p <prompt>      run once: the answer on stdout, nothing else\n"
     "       <command> | collar [-p <prompt>]  stdin is the prompt, or is appended to it\n"
     "       collar sessions [--json]          id, age, turns, name, cwd; newest first\n"
+    "       collar bg <command>               start it in the background; prints its number\n"
+    "       collar jobs [-a] [--json]         number, state, time, command\n"
+    "       collar wait [-t seconds] [n...]   return when they have ended, with their status\n"
+    "       collar kill [-s signal] <n...>    signal a job and everything it started\n"
     "       collar kb | rlm | plan | goal     programs the model reaches through its one shell\n\n"
     "  -p, --print <prompt>     run headless\n"
     "      --json               with a prompt: one JSON object per event (pipe it to jq)\n"
@@ -54,6 +60,14 @@
      (claude-relay-main (cdr args)))
     ((and (pair? args) (string=? (car args) "sessions"))
      (sessions-main (cdr args)))
+    ((and (pair? args) (string=? (car args) "bg"))
+     (bg-main (cdr args)))
+    ((and (pair? args) (string=? (car args) "jobs"))
+     (jobs-main (cdr args)))
+    ((and (pair? args) (string=? (car args) "wait"))
+     (wait-main (cdr args)))
+    ((and (pair? args) (string=? (car args) "kill"))
+     (kill-main (cdr args)))
     ((and (pair? args) (string=? (car args) "kb"))
      (kb-main (cdr args)))
     ((and (pair? args) (string=? (car args) "plan"))

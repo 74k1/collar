@@ -50,7 +50,7 @@
 
 ;; Run a short shell verification command (60s cap). Returns (cons exit-code output-str).
 (define (run-verify-shell-cmd cmd)
-  (let* ((argv (list (or (get-environment-variable "COLLAR_BASH_BIN") (sys-default-bash)) "-lc" cmd))
+  (let* ((argv (list (or (get-environment-variable "COLLAR_BASH_BIN") (sys-default-bash)) "-c" cmd))
          (proc (proc-spawn argv '() #t #f)))
     (if (not proc)
         (cons 127 "failed to spawn verification shell")

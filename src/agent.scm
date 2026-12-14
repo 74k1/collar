@@ -16,17 +16,18 @@
 (define *shell-max-result-bytes* 51200)    ;; 50 KiB retained inline in tool result
 (define *shell-max-mem-bytes*    2097152)  ;; 2 MiB hard memory cap while streaming
 
+;; argv for one command. The shell is not started as a login shell: a command sees the
+;; environment collar itself has (a development shell's PATH, your variables), not the
+;; one a fresh login would build.
 (define (shell-command-argv shell-name command)
-  (cond
-    ((string=? shell-name "bash")
-     (list (or (get-environment-variable "COLLAR_BASH_BIN") (sys-default-bash))
-           "-lc" command))
-    ((string=? shell-name "nu")
-     (list "nu" "--no-config-file" "-c" command))
-    ((string=? shell-name "zsh")
-     (list "zsh" "-lc" command))
-    (else
-     (list shell-name "-c" command))))
+  (let ((exe (cond
+               ((and (string=? shell-name "bash") (get-environment-variable "COLLAR_BASH_BIN")) => identity)
+               ((and *shell-path* (string=? (pathname-strip-directory *shell-path*) shell-name)) *shell-path*)
+               ((string=? shell-name "bash") (sys-default-bash))
+               (else shell-name))))
+    (if (string=? shell-name "nu")
+        (list exe "--no-config-file" "-c" command)
+        (list exe "-c" command))))
 
 (define-record-type shell-job
   (make-shell-job call-id command timeout-s pid fd start-ms deadline-ms
@@ -516,9 +517,10 @@
 (define (vec-append-list vec lst)
   (list->vector (append (vector->list vec) lst)))
 
-(define (session-append-user! ss text)
+;; A session is named after the first thing you ask. A command you ran yourself is not that.
+(define (session-append-user! ss text #!optional (names? #t))
   (ss-prev-items-vec-set! ss (ss-items-vec ss))
-  (when (string=? (ss-name ss) "")
+  (when (and names? (string=? (ss-name ss) ""))
     (let ((ls (str-split-lines (str-trim text))))
       (when (pair? ls) (ss-name-set! ss (truncate-to-width (car ls) 60 "")))))
   (let ((item
@@ -584,11 +586,12 @@
     (ss-items-vec-set! ss (vec-append-list (ss-items-vec ss) new-items))
     (session-write-transcript! ss)))
 
-;; Append tool results + per-turn [harness] meter line.
+;; Append tool results + per-turn [harness] meter line. The line also says how many of
+;; the session's background jobs run and which have ended since it last said so.
 ;; results: list of (cons call-id result-string)
 ;; edited?: #t if session-check-transcript-edit! adopted a model edit right before this.
 (define (session-append-tool-results! ss results edit-note #!optional (edited? #f))
-  (let* ((meter (session-meter-line ss))
+  (let* ((meter (string-append (session-meter-line ss) (jobs-meter-note (ss-dir ss))))
          (note (if (string? edit-note) (string-append "\n[harness warning] " edit-note) ""))
          (last-idx (- (length results) 1))
          (new-items
@@ -658,15 +661,21 @@
     (ss-total-out-set! ss (+ (ss-total-out ss) out-t))
     (ss-total-cost-set! ss (+ (ss-total-cost ss) cost))))
 
+;; What every command of a session sees. The directory of this binary leads PATH, so
+;; `collar kb`, `collar bg` and the rest are this collar and not another one.
 (define (session-child-env ss)
-  `(("COLLAR_SESSION"    . ,(ss-dir ss))
-    ("COLLAR_TRANSCRIPT" . ,(ss-transcript-path ss))
-    ("COLLAR_METER"      . ,(ss-meter-path ss))
-    ("COLLAR_SHELL"      . ,(ss-shell-name ss))
-    ("COLLAR_PROVIDER"   . ,(ss-provider ss))
-    ("COLLAR_MODEL"      . ,(ss-model ss))
-    ("COLLAR_BASE_URL"   . ,(ss-base-url ss))
-    ("COLLAR_BIN"        . ,(self-exe-path))))
+  (let ((self (self-exe-path)))
+    `(("COLLAR_SESSION"    . ,(ss-dir ss))
+      ("COLLAR_TRANSCRIPT" . ,(ss-transcript-path ss))
+      ("COLLAR_METER"      . ,(ss-meter-path ss))
+      ("COLLAR_SHELL"      . ,(ss-shell-name ss))
+      ("COLLAR_PROVIDER"   . ,(ss-provider ss))
+      ("COLLAR_MODEL"      . ,(ss-model ss))
+      ("COLLAR_BASE_URL"   . ,(ss-base-url ss))
+      ("COLLAR_JOBS"       . ,(jobs-dir))
+      ("COLLAR_BIN"        . ,self)
+      ("PATH"              . ,(string-append (or (pathname-directory self) ".") ":"
+                                             (or (get-environment-variable "PATH") ""))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Headless (-p / --print) Freehand agent loop

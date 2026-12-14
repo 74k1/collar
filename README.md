@@ -8,15 +8,17 @@ CHICKEN Scheme 5, one native binary, no eggs. Formerly `scsh`.
 
 ## What it does
 
-- gives the model exactly one tool, `bash(command, timeout_s?)` (`--shell nu|zsh|sh` swaps it)
+- gives the model exactly one tool, `shell(command, timeout_s?)`: the shell you started
+  collar from, with the environment it has (`--shell <name>` names another)
 - keeps the conversation in `transcript.json`, which the model may edit. So may you.
 - appends one meter line per turn: turn, context, tokens in and out, cost, minutes
 - decides nothing else
 
-Two programs ride on that shell, so the tool count stays at one:
+A few programs ride on that shell, so the tool count stays at one:
 
 - `collar kb`: symbolic memory. Facts, Horn/Datalog rules, `why` proofs.
 - `collar rlm`: recursive calls over data that stays on disk.
+- `collar bg`, `jobs`, `wait`, `kill`: commands that outlive the call that started them.
 
 ## As a Unix program
 
@@ -32,6 +34,11 @@ until make test; do collar -c -p "still failing: $(make test 2>&1 | tail -20)"; 
 
 collar sessions                                # id, age, turns, name, cwd; tab-separated
 collar sessions --json | jq -r 'select(.usd > 1) | .id'
+
+n=$(collar bg make test)                       # start it, get its number, return at once
+collar jobs                                    # number, state, time, command
+collar wait -t 600 $n && echo passed           # waiting is a command; so is its timeout
+collar kill $n                                 # the job and everything it started
 ```
 
 - stdout is the answer, or one JSON object per line with `--json`. Diagnostics go to stderr.
@@ -40,6 +47,7 @@ collar sessions --json | jq -r 'select(.usd > 1) | .id'
 - everything is a file:
   `~/.config/collar/config.sexp`,
   `~/.local/state/collar/sessions/<id>/{transcript,meta,meter}.json`,
+  `~/.local/state/collar/jobs/<n>/{cmd,session,pid,log,rc}`,
   `.collar/kb.sexp`.
 
 `man/collar.1` is the reference: `man -l man/collar.1`.
@@ -51,12 +59,15 @@ After [lazydsh](https://github.com/nuskey8/lazydsh): one column, no frames. An e
 | you see | it answers |
 |---|---|
 | `┃ text` | what you said, and where you type |
-| `✓ command` | what it ran, and that it worked |
-| `✗ command` and one red line | what failed, and the last thing it printed |
-| `! command` and its output | what you ran yourself |
-| `· thought, 12 lines` | that it reasoned here (`Ctrl+T` shows it) |
-| a spinner, a label, seconds | that it is working, and for how long |
-| the last line | where you are, the session, context, tokens, cost; and who answers |
+| `✓ command`, and a time at the right | what it ran, that it worked, and how long it took if that was long |
+| `✗ command`, `exit 2`, and one red line | what failed, how, and the last thing it printed |
+| `± file  file` under a command | what that command changed in the working copy |
+| `! command` and its output | what you ran yourself, and the model will see |
+| `!! command` and its output | what you ran yourself, and the model will not |
+| `· thought` and dim italics | its reasoning (`Ctrl+T` folds it) |
+| a spinner, a label, `(12s · ↑14.2K ↓40 · ~85 tok/s)` | that it is working: for how long, on how many tokens, how fast |
+| `6s · ↑29.1K ↓623 · 48 tok/s` | that the run is over, and what it took |
+| the last line | where you are, the session, context, tokens, cost, jobs that run; and who answers |
 
 | key | does |
 |---|---|
@@ -64,22 +75,44 @@ After [lazydsh](https://github.com/nuskey8/lazydsh): one column, no frames. An e
 | `Alt+Enter` | queue for when the run is over |
 | `Up`, `Alt+Up` | take queued messages back into the prompt |
 | `Esc` | cancel the run |
-| `Ctrl+O` | unfold commands and their output |
-| `Ctrl+T` | unfold thinking |
-| `Alt+M` | model picker. `Ctrl+S` saves the default, `Alt+R` refetches the list |
+| `Tab` | complete the command being typed |
+| `Ctrl+O` | unfold commands: the command in full, its output, the diff of what it changed |
+| `Ctrl+T` | fold thinking |
+| `Ctrl+L` | model picker. `Ctrl+S` saves the default, `Alt+R` refetches the list |
 | `Alt+T` | cycle effort |
-| `Ctrl+L` | redraw, and back to the live line |
 | `Ctrl+C` | clear the prompt; twice to leave. `Ctrl+D` leaves |
 
-`!command` runs a command yourself and shows the output; the model gets it with your next
-message. `!!command` keeps the output to yourself. Neither starts a turn.
+**Your shell.** `!` at the start of the prompt turns it into your shell: `! git status` (the
+blank is optional) runs in the session's shell and shows the output, and the model gets both
+with your next message. `!!` keeps them from the model. Neither starts a turn. Backspace at
+the start of the line leaves the mode.
 
-Commands: `/models`, `/thinking`, `/login`, `/logout`, `/resume [id]`, `/name [text]`, `/clear`,
-`/transcript`, `/spinner`, `/label`, `/shell`, `/kb`, `/plan`, `/goal`, `/quit`.
+**Commands.** Type `/` and the commands are listed above the prompt with what each does;
+`Tab` completes, and `Enter` runs the one the list points at, so `/lo` and `Enter` is
+`/login`: `/models`, `/thinking`, `/login`, `/logout`, `/resume [id]`, `/name [text]`,
+`/clear`, `/jobs`, `/transcript`, `/spinner`, `/label`, `/shell`, `/kb`, `/plan`, `/goal`,
+`/help`, `/quit`.
+
+**Changes.** In a jj or git working copy collar snapshots before and after each command the
+model runs. A command that changed files names them, and `Ctrl+O` shows the diff, drawn by
+[difftastic](https://difftastic.wilfred.me.uk/) when `difft` is on `PATH`. Nothing of this
+is sent to the model.
+
+**Questions.** There is no ask-the-user tool. A reply without a command ends the run, so
+the model asks and stops, and you answer.
 
 All 109 spinners and 573 labels are here (`/spinner`, `/label`).
-Model lists are cached and refetched at most once every five minutes, and only while the
-picker is open.
+A model list is refetched at most once every five minutes and only while the picker is
+open; a provider that has no list yet is asked when the picker opens.
+
+## Background jobs
+
+`collar bg <command>` starts a command that outlives the call that started it, the session
+and collar itself. There is no daemon and nothing is pushed to the model: a job is a
+directory, its output is a file, and waiting is a command the model runs with a timeout it
+chooses. The meter line states how many of the session's jobs run and which have just
+ended. The last line of the screen counts them, and leaving collar says what is still
+running.
 
 ## Sessions
 
@@ -99,5 +132,4 @@ make install PREFIX=~/.local          # binary and man page
 
 ## Not here yet
 
-Pasting images, a prompt for the model to ask you something, a secret prompt, a settings
-panel, favourite models with a custom order.
+Pasting images, a secret prompt, a settings panel, favourite models with a custom order.

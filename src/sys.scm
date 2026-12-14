@@ -33,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -506,6 +507,19 @@ static int collar_self_exe(char *buf, int len) {
     return 0;
 }
 
+/* The executable of the process that started this one: the shell it was typed into. */
+static int collar_parent_exe(char *buf, int len) {
+#ifdef __linux__
+    char link[64];
+    int k = snprintf(link, sizeof link, \"/proc/%d/exe\", (int)getppid());
+    if (k > 0 && k < (int)sizeof link) {
+        ssize_t n = readlink(link, buf, (size_t)(len - 1));
+        if (n > 0) { buf[n] = '\\0'; return (int)n; }
+    }
+#endif
+    return 0;
+}
+
 /* Foreground synchronous exec inheriting controlling TTY (used for `claude auth login`). */
 static int collar_proc_run_fg(const char *argv_blob, int argv_len, int argc,
                             const char *env_blob, int env_len, int envc) {
@@ -553,6 +567,121 @@ static int collar_proc_run_fg(const char *argv_blob, int argv_len, int argc,
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
     return 1;
+}
+
+/* Start argv detached from this process: its own session, no terminal, stdin
+ * from /dev/null, stdout and stderr appended to log_path. A supervisor stays
+ * behind, waits for the command and records how it ended in rc_path, written
+ * as rc_path.tmp and renamed so a reader never sees half a file.
+ *
+ * The log is locked (flock) for as long as the supervisor, the command or any
+ * descendant that kept its output is alive. That lock, not the pid, is how a
+ * reader tells a running job from one whose supervisor was lost.
+ *
+ * The command leads its own process group, so the whole job can be signalled.
+ * Returns that pid, or -1.
+ */
+static int collar_bg_spawn(const char *argv_blob, int argv_len, int argc,
+                           const char *log_path, const char *rc_path) {
+    int pfd[2];
+    char tmp[PATH_MAX];
+    if (argc <= 0 || argc > 1024) return -1;
+    int tn = snprintf(tmp, sizeof tmp, \"%s.tmp\", rc_path);
+    if (tn < 0 || tn >= (int)sizeof tmp) return -1;
+    char **argv = (char **)calloc((size_t)(argc + 1), sizeof(char *));
+    if (!argv) return -1;
+    int off = 0;
+    for (int i = 0; i < argc && off < argv_len; i++) {
+        argv[i] = (char *)(argv_blob + off);
+        while (off < argv_len && argv_blob[off] != '\\0') off++;
+        off++;
+    }
+    if (pipe(pfd) < 0) { free(argv); return -1; }
+    pid_t sup = fork();
+    if (sup < 0) { close(pfd[0]); close(pfd[1]); free(argv); return -1; }
+    if (sup == 0) {
+        int32_t report = -1;
+        int dn = -1, lg = -1, status = 0, code = 255;
+        pid_t pid = -1;
+        ssize_t w;
+        close(pfd[0]);
+        if (setsid() < 0) goto fail;
+        signal(SIGHUP, SIG_IGN);
+        signal(SIGINT, SIG_IGN);
+        signal(SIGQUIT, SIG_IGN);
+        signal(SIGPIPE, SIG_IGN);
+        signal(SIGTERM, SIG_IGN);
+        dn = open(\"/dev/null\", O_RDONLY);
+        lg = open(log_path, O_WRONLY | O_CREAT | O_APPEND, 0600);
+        if (dn < 0 || lg < 0) goto fail;
+        if (flock(lg, LOCK_EX | LOCK_NB) < 0) goto fail;
+        if (dup2(dn, STDIN_FILENO) < 0 || dup2(lg, STDOUT_FILENO) < 0 || dup2(lg, STDERR_FILENO) < 0) goto fail;
+        {
+            int maxfd = (int)sysconf(_SC_OPEN_MAX);
+            if (maxfd < 0 || maxfd > 1024) maxfd = 1024;
+            for (int fd = 3; fd < maxfd; fd++) if (fd != pfd[1]) close(fd);
+        }
+        pid = fork();
+        if (pid < 0) goto fail;
+        if (pid == 0) {
+            close(pfd[1]);
+            if (setpgid(0, 0) < 0) _exit(126);
+            signal(SIGHUP, SIG_DFL);
+            signal(SIGINT, SIG_DFL);
+            signal(SIGQUIT, SIG_DFL);
+            signal(SIGPIPE, SIG_DFL);
+            signal(SIGTERM, SIG_DFL);
+            execvp(argv[0], argv);
+            dprintf(STDERR_FILENO, \"collar: exec %s: %s\\n\", argv[0], strerror(errno));
+            _exit(127);
+        }
+        (void)setpgid(pid, pid); /* from this side too; it fails harmlessly once the child has exec'd */
+        report = (int32_t)pid;
+        do { w = write(pfd[1], &report, sizeof report); } while (w < 0 && errno == EINTR);
+        close(pfd[1]);
+        for (;;) {
+            pid_t r = waitpid(pid, &status, 0);
+            if (r == pid) {
+                if (WIFEXITED(status)) code = WEXITSTATUS(status);
+                else if (WIFSIGNALED(status)) code = 128 + WTERMSIG(status);
+                break;
+            }
+            if (r < 0 && errno != EINTR) break;
+        }
+        {
+            char buf[16];
+            int n = snprintf(buf, sizeof buf, \"%d\\n\", code);
+            int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            if (fd >= 0) {
+                int ok = (n > 0 && write(fd, buf, (size_t)n) == (ssize_t)n);
+                if (close(fd) < 0) ok = 0;
+                if (!ok || rename(tmp, rc_path) < 0) unlink(tmp);
+            }
+        }
+        _exit(0);
+    fail:
+        do { w = write(pfd[1], &report, sizeof report); } while (w < 0 && errno == EINTR);
+        _exit(1);
+    }
+    close(pfd[1]);
+    free(argv);
+    int32_t got = -1;
+    ssize_t r;
+    do { r = read(pfd[0], &got, sizeof got); } while (r < 0 && errno == EINTR);
+    close(pfd[0]);
+    if (r != (ssize_t)sizeof got) return -1;
+    return (int)got;
+}
+
+/* Does anything still hold the lock collar_bg_spawn took on this log? */
+static int collar_file_locked(const char *path) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    int r = flock(fd, LOCK_EX | LOCK_NB);
+    int held = (r < 0 && errno == EWOULDBLOCK);
+    if (r == 0) (void)flock(fd, LOCK_UN);
+    close(fd);
+    return held;
 }
 
 /* FIPS 180-4 SHA-256 (self-contained, zero external crypto libs). */
@@ -836,11 +965,32 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
 
 (define SIGTERM (foreign-value "SIGTERM" int))
 (define SIGKILL (foreign-value "SIGKILL" int))
+(define SIGINT  (foreign-value "SIGINT" int))
+(define SIGHUP  (foreign-value "SIGHUP" int))
 
 (define (proc-kill-group! pid sig)
   ((foreign-lambda* int ((int p) (int s))
      "C_return(kill(-p, s));")
    pid sig))
+
+;; Start argv detached from this process, output appended to log-path, exit status
+;; written to rc-path when it ends. Returns the pid of its process group, or #f.
+(define (proc-spawn-detached argv log-path rc-path)
+  (let* ((blob (pack-nul-strings argv))
+         (pid ((foreign-lambda int "collar_bg_spawn" scheme-pointer int int nonnull-c-string nonnull-c-string)
+               blob (string-length blob) (length argv) log-path rc-path)))
+    (and (> pid 1) pid)))
+
+;; #t while a job started by proc-spawn-detached still holds its log.
+(define (file-locked? path)
+  (not (= 0 ((foreign-lambda int "collar_file_locked" nonnull-c-string) path))))
+
+;; #t only if this call created the directory (mode 0700): the atomic way to claim a name.
+(define (mkdir-new! path)
+  (= 0 ((foreign-lambda* int ((nonnull-c-string p)) "C_return(mkdir(p, 0700));") path)))
+
+(define (sleep-ms ms)
+  ((foreign-lambda* void ((int t)) "if (t > 0) (void)poll(NULL, 0, t);") ms))
 
 ;;; Clocks, filesystem & fast git branch
 (define (now-ms)
@@ -878,6 +1028,12 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
 
 (define char-wcwidth
   (foreign-lambda int "collar_wcwidth" int))
+
+;; The executable that started this process, or #f where that cannot be read.
+(define (parent-exe-path)
+  (let* ((buf (make-string 1024))
+         (n ((foreign-lambda int "collar_parent_exe" scheme-pointer int) buf 1024)))
+    (and (> n 0) (substring buf 0 n))))
 
 (define (self-exe-path)
   (let* ((buf (make-string 1024))

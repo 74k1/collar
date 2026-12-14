@@ -30,6 +30,8 @@ SRCS := \
 	src/kb.scm \
 	src/plan.scm \
 	src/rlm.scm \
+	src/jobs.scm \
+	src/changes.scm \
 	src/agent.scm \
 	src/tui.scm \
 	src/main.scm

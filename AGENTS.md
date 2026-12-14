@@ -6,9 +6,9 @@
 
 All modules are whole-program `include`d from [src/main.scm](src/main.scm) into a single static native ELF binary (`csc -O3 -d0 -no-trace -static`) linking only `libc`, `libm`, and `libdl`:
 
-- `src/sys.scm` — Audited POSIX/TTY/poll(2)/process-group/`SIGWINCH`/wcwidth/SHA-256/loopback-socket C FFI.
+- `src/sys.scm` — Audited POSIX/TTY/poll(2)/process-group/`SIGWINCH`/wcwidth/SHA-256/loopback-socket C FFI, the detached-job supervisor.
 - `src/text.scm` — Zero-egg list/hash helpers, UTF-8, `visible-width`, ANSI/SGR slicing & wrapping, Base64/Base64url, URL encoding, RFC 8259 JSON parser/encoder.
-- `src/config.scm` — Layered S-expression config (Nix `COLLAR_DECLARED_CONFIG` → `~/.config/collar/config.sexp` → env → CLI), lazy secret loading, lazy `AGENTS.md` discovery, Freehand system prompt.
+- `src/config.scm` — Layered S-expression config (Nix `COLLAR_DECLARED_CONFIG` → `~/.config/collar/config.sexp` → env → CLI), lazy secret loading, lazy `AGENTS.md` discovery, the shell collar was started from, the system prompt (Freehand's runtime description, then voice and craft).
 - `src/auth.scm` — `/login` & `/logout` credential store (`0600` `~/.local/state/collar/auth.sexp`), PKCE OAuth (`openrouter`, `codex`), `claude` CLI auth (`claude-code`), token refresh, and live model catalog discovery.
 - `src/spinners_data.h` / `src/spinners.scm` — Read-only C static tables for all 109 spinners and 573 thinking labels (0ms boot cost).
 - `src/render.scm` — `snqn` truecolor palette, thinking slider, Markdown renderer (`lines` fenced code blocks, aligned box tables), OSC-8 clean-copy markers & cell-aware table selection.
@@ -16,14 +16,16 @@ All modules are whole-program `include`d from [src/main.scm](src/main.scm) into 
 - `src/kb.scm` — `collar kb` stratified Horn/Datalog symbolic KB (`.collar/kb.sexp`).
 - `src/plan.scm` — `collar plan` / `collar goal` durable workspace plans and verification-gated goals.
 - `src/rlm.scm` — `collar rlm` bounded recursive `slice`/`search`/`infer`/`map`/`trace`.
+- `src/jobs.scm` — `collar bg` / `jobs` / `wait` / `kill`: detached commands as directories under `~/.local/state/collar/jobs/`, no daemon.
+- `src/changes.scm` — the `jj` / `git` commands that snapshot the working copy and diff two snapshots (what a command changed).
 - `src/agent.scm` — Singular shell executor, mutable native `transcript.json` with atomic write & HTTP 400 rollback, `[harness]` meter, sessions (`meta.json`, `collar sessions`, `-c`), headless `-p` loop with `--json` events.
-- `src/tui.scm` — Fullscreen alt-screen `poll(2)` TUI, synchronized row-diff painter, SGR mouse auto-copy, rail editor, steering/follow-up queues, `!` shell mode, `/models` & `/thinking` panels, `/login`, `/resume`.
+- `src/tui.scm` — Fullscreen alt-screen `poll(2)` TUI, synchronized row-diff painter, SGR mouse auto-copy, rail editor, steering/follow-up queues, `!` / `!!` shell mode, `/` command completion, run metrics, `/models` & `/thinking` panels, `/login`, `/resume`.
 
 ## Hard Invariants
 
 1. **Zero external CHICKEN eggs**: Use only CHICKEN 5 core units and standard POSIX C FFI. Keep `Makefile` and `nix/collar.nix` dependency-free.
 2. **Cold startup (~3–5ms)**: Never spawn subprocesses, make network calls, read secret files, read `auth.sexp`, or scan `AGENTS.md` before frame 0 paints.
-3. **Freehand purity**: Expose strictly **one** shell tool (`bash` by default, swappable via `--shell`) to the LLM. Do not add MCP client machinery, a skill framework, or harness mode states.
+3. **Freehand purity**: Expose strictly **one** shell tool (the shell collar was started from, swappable via `--shell`) to the LLM. Anything else the model can do is a program on that shell (`collar kb`, `collar bg`, ...), never a second tool. Do not add MCP client machinery, a skill framework, or harness mode states.
 4. **OpenBSD/IBM engineering discipline**: Check every syscall return value, bound buffers, fail closed on malformed inputs, never pass secrets on command lines or into the Nix store, write state/secrets atomically with `0600` inside `0700` dirs, prefer flat simple code (YAGNI).
 5. **TTY safety**: Any fatal path in interactive mode must restore raw termios and leave alt-screen before printing diagnostics.
 
