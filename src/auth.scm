@@ -3,7 +3,7 @@
 ;;;;
 ;;;; Secrets hygiene:
 ;;;; - Never read at startup before frame 0 paints (strictly lazy).
-;;;; - Stored in ~/.local/state/scsh/auth.sexp with mode 0600 inside 0700 dir.
+;;;; - Stored in ~/.local/state/collar/auth.sexp with mode 0600 inside 0700 dir.
 ;;;; - Token exchanges and API calls pass secrets via 0600 curl -K / temp files,
 ;;;;   never in process argv.
 
@@ -18,18 +18,18 @@
         (srfi 4))
 
 ;;; ---------------------------------------------------------------------------
-;;; 0600 XDG auth store (~/.local/state/scsh/auth.sexp)
+;;; 0600 XDG auth store (~/.local/state/collar/auth.sexp)
 ;;; ---------------------------------------------------------------------------
 
 (define (auth-store-path)
-  (make-pathname (scsh-state-dir) "auth.sexp"))
+  (make-pathname (collar-state-dir) "auth.sexp"))
 
 (define (models-cache-path)
-  (make-pathname (scsh-state-dir) "models-cache.sexp"))
+  (make-pathname (collar-state-dir) "models-cache.sexp"))
 
 (define (auth-load)
   (let ((form (read-sexp-file (auth-store-path))))
-    (if (and (pair? form) (eq? (car form) 'scsh-auth-v1) (list? (cdr form)))
+    (if (and (pair? form) (eq? (car form) 'collar-auth-v1) (list? (cdr form)))
         (cdr form)
         '())))
 
@@ -38,7 +38,7 @@
          (dir (pathname-directory path))
          (out-str (call-with-output-string
                     (lambda (p)
-                      (display "(scsh-auth-v1" p)
+                      (display "(collar-auth-v1" p)
                       (for-each (lambda (e)
                                   (display "\n  " p)
                                   (write e p))
@@ -95,11 +95,11 @@
 ;; Synchronous short HTTP request via curl with 0600 -K config + optional body file.
 ;; Returns (cons http-status body-string).
 (define (auth-curl-sync method url headers body #!optional (timeout-s 20))
-  (let* ((dir (scsh-state-dir))
+  (let* ((dir (collar-state-dir))
          (tag (string-append "auth-" (number->string (sys-getpid)) "-" (number->string (now-ms))))
          (cfg-path (make-pathname dir (string-append tag ".cfg")))
          (body-path (and body (make-pathname dir (string-append tag ".body"))))
-         (curl-bin (or (get-environment-variable "SCSH_CURL") (sys-default-curl)))
+         (curl-bin (or (get-environment-variable "COLLAR_CURL") (sys-default-curl)))
          (hdr-lines (apply string-append
                            (map (lambda (kv)
                                   (string-append "header = \""
@@ -109,7 +109,7 @@
          (cfg-text (string-append
                     "url = \"" (auth-curl-esc url) "\"\n"
                     hdr-lines
-                    "write-out = \"\\n__SCSH_STATUS__:%{http_code}\\n\"\n")))
+                    "write-out = \"\\n__COLLAR_STATUS__:%{http_code}\\n\"\n")))
     (mkdir-p-mode! dir #o700)
     (write-file-atomic! cfg-path cfg-text #o600)
     (when body-path (write-file-atomic! body-path body #o600))
@@ -137,7 +137,7 @@
                           (fd-close! fd)
                           (proc-wait-nb pid)
                           (let* ((raw (apply string-append (reverse chunks)))
-                                 (marker "\n__SCSH_STATUS__:")
+                                 (marker "\n__COLLAR_STATUS__:")
                                  (idx (str-last-index-of raw marker)))
                             (if idx
                                 (let* ((st-str (str-trim (substring raw (+ idx (string-length marker)))))
@@ -357,7 +357,7 @@
          (if (and (string? key) (> (string-length key) 0))
              (begin
                (auth-save! "openrouter" `((type . "api-key") (key . ,key)))
-               (cons 'ok "Logged in to openrouter (API key saved to ~/.local/state/scsh/auth.sexp)."))
+               (cons 'ok "Logged in to openrouter (API key saved to ~/.local/state/collar/auth.sexp)."))
              (cons 'error (string-append "OpenRouter key exchange failed (HTTP "
                                          (number->string st) "): " (cdr res))))))
       ((string=? prov "codex")
@@ -444,13 +444,13 @@
                         (err
                          (fd-write-all! cfd
                                         (string-append "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n"
-                                                       "<!doctype html><html><body><h3>scsh login failed: " err "</h3></body></html>"))
+                                                       "<!doctype html><html><body><h3>collar login failed: " err "</h3></body></html>"))
                          (fd-close! cfd)
                          (login-abort! ls)
                          (cons 'error (string-append "OAuth error: " err)))
                         ((and (string? code) (> (string-length code) 0))
                          (fd-write-all! cfd
-                                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<!doctype html><html><body style=\"font-family:monospace;background:#07060B;color:#EBE9F1;padding:2rem\"><h2>Logged in to scsh</h2><p>You may close this tab and return to your terminal.</p></body></html>")
+                                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<!doctype html><html><body style=\"font-family:monospace;background:#07060B;color:#EBE9F1;padding:2rem\"><h2>Logged in to collar</h2><p>You may close this tab and return to your terminal.</p></body></html>")
                          (fd-close! cfd)
                          (login-exchange-code! ls code st))
                         (else
@@ -471,7 +471,7 @@
       ((and (string=? (ls-provider ls) "openrouter") (str-prefix? "sk-or-" t))
        (login-abort! ls)
        (auth-save! "openrouter" `((type . "api-key") (key . ,t)))
-       (cons 'ok "Saved OpenRouter API key to ~/.local/state/scsh/auth.sexp."))
+       (cons 'ok "Saved OpenRouter API key to ~/.local/state/collar/auth.sexp."))
       (else
        (receive (code st err) (extract-code-state-from-text t)
          (cond
@@ -580,10 +580,10 @@
            (make-model-entry "openai" "o3"         "o3")))
     (else '())))
 
-;; Persistent disk cache of discovered model lists: (scsh-models-cache-v1 (prov . ((id name ctx) ...)) ...)
+;; Persistent disk cache of discovered model lists: (collar-models-cache-v1 (prov . ((id name ctx) ...)) ...)
 (define (models-cache-load)
   (let ((form (read-sexp-file (models-cache-path))))
-    (if (and (pair? form) (eq? (car form) 'scsh-models-cache-v1) (list? (cdr form)))
+    (if (and (pair? form) (eq? (car form) 'collar-models-cache-v1) (list? (cdr form)))
         (cdr form)
         '())))
 
@@ -596,7 +596,7 @@
          (dir (pathname-directory path))
          (out (call-with-output-string
                 (lambda (p)
-                  (display "(scsh-models-cache-v1" p)
+                  (display "(collar-models-cache-v1" p)
                   (for-each (lambda (e) (display "\n  " p) (write e p)) next)
                   (display ")\n" p)))))
     (when dir (mkdir-p-mode! dir #o700))
@@ -660,6 +660,16 @@
      all-provs)
     (dedup-models (reverse models))))
 
+;;; Catalogs are cached on disk and refetched at most once per five minutes.
+;;; The cache file's mtime is the clock, so the limit holds across processes;
+;;; the last attempt is remembered too, so a failing provider is not hammered.
+(define *catalog-ttl-s* 300)
+(define *catalog-last-attempt* 0)
+(define (catalog-mark!) (set! *catalog-last-attempt* (now-epoch)))
+(define (catalog-stale?)
+  (let ((mt (file-mtime-ms (models-cache-path))))
+    (>= (- (now-epoch) (max (if mt (quotient mt 1000) 0) *catalog-last-attempt*)) *catalog-ttl-s*)))
+
 ;;; Non-blocking model catalog refresh jobs (multiplexed by TUI poll(2) loop)
 
 (define-record-type catalog-job
@@ -687,10 +697,10 @@
     (cj-done?-set! cj #t)))
 
 (define (catalog-spawn-curl prov kind url headers)
-  (let* ((dir (scsh-state-dir))
+  (let* ((dir (collar-state-dir))
          (tag (string-append "cat-" prov "-" (number->string (sys-getpid)) "-" (number->string (now-ms))))
          (cfg-path (make-pathname dir (string-append tag ".cfg")))
-         (curl-bin (or (get-environment-variable "SCSH_CURL") (sys-default-curl)))
+         (curl-bin (or (get-environment-variable "COLLAR_CURL") (sys-default-curl)))
          (hdr-lines (apply string-append
                            (map (lambda (kv)
                                   (string-append "header = \""

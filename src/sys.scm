@@ -1,4 +1,4 @@
-;;;; sys.scm — Audited POSIX / TTY / process-group / poll(2) C FFI for scsh.
+;;;; sys.scm — Audited POSIX / TTY / process-group / poll(2) C FFI for collar.
 ;;;;
 ;;;; OpenBSD/IBM conventions:
 ;;;; - Every syscall return value is checked explicitly.
@@ -43,22 +43,22 @@
 #include <unistd.h>
 #include <wchar.h>
 
-#ifndef SCSH_DEFAULT_CURL
-#define SCSH_DEFAULT_CURL \"curl\"
+#ifndef COLLAR_DEFAULT_CURL
+#define COLLAR_DEFAULT_CURL \"curl\"
 #endif
 
-#ifndef SCSH_DEFAULT_BASH
-#define SCSH_DEFAULT_BASH \"bash\"
+#ifndef COLLAR_DEFAULT_BASH
+#define COLLAR_DEFAULT_BASH \"bash\"
 #endif
 
-static struct termios scsh_saved_termios;
-static volatile sig_atomic_t scsh_raw_active = 0;
-static volatile sig_atomic_t scsh_alt_active = 0;
-static int scsh_winch_pipe[2] = { -1, -1 };
-static int scsh_atexit_installed = 0;
-static int scsh_locale_initialized = 0;
+static struct termios collar_saved_termios;
+static volatile sig_atomic_t collar_raw_active = 0;
+static volatile sig_atomic_t collar_alt_active = 0;
+static int collar_winch_pipe[2] = { -1, -1 };
+static int collar_atexit_installed = 0;
+static int collar_locale_initialized = 0;
 
-static void scsh_write_raw_fd(int fd, const char *buf, size_t len) {
+static void collar_write_raw_fd(int fd, const char *buf, size_t len) {
     size_t off = 0;
     while (off < len) {
         ssize_t n = write(fd, buf + off, len - off);
@@ -78,56 +78,56 @@ static void scsh_write_raw_fd(int fd, const char *buf, size_t len) {
     }
 }
 
-static void scsh_restore_tty_async_safe(void) {
-    if (scsh_alt_active) {
+static void collar_restore_tty_async_safe(void) {
+    if (collar_alt_active) {
         static const char restore[] =
             \"\\x1b[?2026l\\x1b[?1006l\\x1b[?1004l\\x1b[?1003l\\x1b[?1002l\\x1b[?1000l\"
             \"\\x1b[?2004l\\x1b[?7h\\x1b[0m\\x1b[?1049l\\x1b[?25h\";
-        scsh_write_raw_fd(STDOUT_FILENO, restore, sizeof(restore) - 1);
-        scsh_alt_active = 0;
+        collar_write_raw_fd(STDOUT_FILENO, restore, sizeof(restore) - 1);
+        collar_alt_active = 0;
     }
-    if (scsh_raw_active) {
+    if (collar_raw_active) {
         int fl = fcntl(STDIN_FILENO, F_GETFL, 0);
         if (fl >= 0) fcntl(STDIN_FILENO, F_SETFL, fl & ~O_NONBLOCK);
-        tcsetattr(STDIN_FILENO, TCSAFLUSH, &scsh_saved_termios);
-        scsh_raw_active = 0;
+        tcsetattr(STDIN_FILENO, TCSAFLUSH, &collar_saved_termios);
+        collar_raw_active = 0;
     }
 }
 
-static void scsh_atexit_handler(void) {
-    scsh_restore_tty_async_safe();
+static void collar_atexit_handler(void) {
+    collar_restore_tty_async_safe();
 }
 
-static void scsh_term_signal_handler(int sig) {
-    scsh_restore_tty_async_safe();
+static void collar_term_signal_handler(int sig) {
+    collar_restore_tty_async_safe();
     _exit(128 + sig);
 }
 
-static void scsh_winch_handler(int sig) {
+static void collar_winch_handler(int sig) {
     int saved = errno;
     (void)sig;
-    if (scsh_winch_pipe[1] >= 0) {
+    if (collar_winch_pipe[1] >= 0) {
         char b = 'W';
-        ssize_t r = write(scsh_winch_pipe[1], &b, 1);
+        ssize_t r = write(collar_winch_pipe[1], &b, 1);
         (void)r;
     }
     errno = saved;
 }
 
-static void scsh_ensure_locale(void) {
-    if (!scsh_locale_initialized) {
+static void collar_ensure_locale(void) {
+    if (!collar_locale_initialized) {
         setlocale(LC_CTYPE, \"\");
-        scsh_locale_initialized = 1;
+        collar_locale_initialized = 1;
     }
 }
 
-static int scsh_tty_enter_raw(void) {
+static int collar_tty_enter_raw(void) {
     struct termios raw;
     if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO))
         return -1;
-    if (tcgetattr(STDIN_FILENO, &scsh_saved_termios) < 0)
+    if (tcgetattr(STDIN_FILENO, &collar_saved_termios) < 0)
         return -1;
-    raw = scsh_saved_termios;
+    raw = collar_saved_termios;
     raw.c_iflag &= (tcflag_t)~(BRKINT | ICRNL | INPCK | ISTRIP | IXON);
     raw.c_oflag &= (tcflag_t)~(OPOST);
     raw.c_cflag |= (tcflag_t)(CS8);
@@ -136,59 +136,59 @@ static int scsh_tty_enter_raw(void) {
     raw.c_cc[VTIME] = 0;
     if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) < 0)
         return -1;
-    scsh_raw_active = 1;
+    collar_raw_active = 1;
     int fl = fcntl(STDIN_FILENO, F_GETFL, 0);
     if (fl >= 0) fcntl(STDIN_FILENO, F_SETFL, fl | O_NONBLOCK);
-    if (!scsh_atexit_installed) {
-        atexit(scsh_atexit_handler);
-        scsh_atexit_installed = 1;
+    if (!collar_atexit_installed) {
+        atexit(collar_atexit_handler);
+        collar_atexit_installed = 1;
     }
     signal(SIGPIPE, SIG_IGN);
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
-    sa.sa_handler = scsh_term_signal_handler;
+    sa.sa_handler = collar_term_signal_handler;
     sigemptyset(&sa.sa_mask);
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGHUP, &sa, NULL);
     return 0;
 }
 
-static int scsh_tty_leave_raw(void) {
-    scsh_restore_tty_async_safe();
+static int collar_tty_leave_raw(void) {
+    collar_restore_tty_async_safe();
     return 0;
 }
 
-static int scsh_sigwinch_init(void) {
-    if (scsh_winch_pipe[0] >= 0) return scsh_winch_pipe[0];
-    if (pipe(scsh_winch_pipe) < 0) return -1;
+static int collar_sigwinch_init(void) {
+    if (collar_winch_pipe[0] >= 0) return collar_winch_pipe[0];
+    if (pipe(collar_winch_pipe) < 0) return -1;
     for (int i = 0; i < 2; i++) {
-        int fl = fcntl(scsh_winch_pipe[i], F_GETFL, 0);
-        if (fl >= 0) fcntl(scsh_winch_pipe[i], F_SETFL, fl | O_NONBLOCK);
-        int fdfl = fcntl(scsh_winch_pipe[i], F_GETFD, 0);
-        if (fdfl >= 0) fcntl(scsh_winch_pipe[i], F_SETFD, fdfl | FD_CLOEXEC);
+        int fl = fcntl(collar_winch_pipe[i], F_GETFL, 0);
+        if (fl >= 0) fcntl(collar_winch_pipe[i], F_SETFL, fl | O_NONBLOCK);
+        int fdfl = fcntl(collar_winch_pipe[i], F_GETFD, 0);
+        if (fdfl >= 0) fcntl(collar_winch_pipe[i], F_SETFD, fdfl | FD_CLOEXEC);
     }
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
-    sa.sa_handler = scsh_winch_handler;
+    sa.sa_handler = collar_winch_handler;
     sigemptyset(&sa.sa_mask);
     sa.sa_flags = SA_RESTART;
     if (sigaction(SIGWINCH, &sa, NULL) < 0) return -1;
-    return scsh_winch_pipe[0];
+    return collar_winch_pipe[0];
 }
 
-static int scsh_sigwinch_drain(void) {
+static int collar_sigwinch_drain(void) {
     char buf[64];
     int got = 0;
-    if (scsh_winch_pipe[0] < 0) return 0;
+    if (collar_winch_pipe[0] < 0) return 0;
     for (;;) {
-        ssize_t n = read(scsh_winch_pipe[0], buf, sizeof(buf));
+        ssize_t n = read(collar_winch_pipe[0], buf, sizeof(buf));
         if (n > 0) got = 1;
         else break;
     }
     return got;
 }
 
-static int scsh_poll_arrays(int *fds, int *events, int *revents, int nfds, int timeout_ms) {
+static int collar_poll_arrays(int *fds, int *events, int *revents, int nfds, int timeout_ms) {
     struct pollfd stack_pfds[64];
     struct pollfd *pfds = (nfds <= 64) ? stack_pfds : (struct pollfd *)malloc((size_t)nfds * sizeof(struct pollfd));
     if (!pfds) return -1;
@@ -215,7 +215,7 @@ static int scsh_poll_arrays(int *fds, int *events, int *revents, int nfds, int t
  * out_res:   int[3] = { pid, read_fd, write_fd }.
  * Returns 0 on success, -1 on failure.
  */
-static int scsh_proc_spawn(const char *argv_blob, int argv_len, int argc,
+static int collar_proc_spawn(const char *argv_blob, int argv_len, int argc,
                            const char *env_blob, int env_len, int envc,
                            int merge_stderr, int want_stdin, int *out_res) {
     int out_pipe[2] = { -1, -1 };
@@ -324,7 +324,7 @@ static int scsh_proc_spawn(const char *argv_blob, int argv_len, int argc,
     return 0;
 }
 
-static int scsh_fd_read_nb(int fd, char *buf, int maxlen) {
+static int collar_fd_read_nb(int fd, char *buf, int maxlen) {
     for (;;) {
         ssize_t n = read(fd, buf, (size_t)maxlen);
         if (n > 0) return (int)n;
@@ -335,7 +335,7 @@ static int scsh_fd_read_nb(int fd, char *buf, int maxlen) {
     }
 }
 
-static int scsh_fd_write_nb(int fd, const char *buf, int off, int len) {
+static int collar_fd_write_nb(int fd, const char *buf, int off, int len) {
     for (;;) {
         ssize_t n = write(fd, buf + off, (size_t)(len - off));
         if (n >= 0) return (int)n;
@@ -345,7 +345,7 @@ static int scsh_fd_write_nb(int fd, const char *buf, int off, int len) {
     }
 }
 
-static int scsh_proc_wait_nb(int pid) {
+static int collar_proc_wait_nb(int pid) {
     int status = 0;
     pid_t r = waitpid((pid_t)pid, &status, WNOHANG);
     if (r == 0) return -1; /* still running */
@@ -355,13 +355,13 @@ static int scsh_proc_wait_nb(int pid) {
     return 1;
 }
 
-static double scsh_now_ms(void) {
+static double collar_now_ms(void) {
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) < 0) return 0.0;
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
 }
 
-static double scsh_file_mtime_ms(const char *path) {
+static double collar_file_mtime_ms(const char *path) {
     struct stat st;
     if (stat(path, &st) < 0) return -1.0;
 #ifdef __APPLE__
@@ -371,7 +371,7 @@ static double scsh_file_mtime_ms(const char *path) {
 #endif
 }
 
-static int scsh_write_atomic(const char *path, const char *data, int len, int mode) {
+static int collar_write_atomic(const char *path, const char *data, int len, int mode) {
     size_t plen = strlen(path);
     char *tmp = (char *)malloc(plen + 16);
     if (!tmp) return -1;
@@ -394,7 +394,7 @@ static int scsh_write_atomic(const char *path, const char *data, int len, int mo
     return 0;
 }
 
-static int scsh_mkdir_p(const char *path, int mode) {
+static int collar_mkdir_p(const char *path, int mode) {
     char buf[PATH_MAX];
     size_t len = strlen(path);
     if (len == 0 || len >= sizeof(buf)) return -1;
@@ -410,7 +410,7 @@ static int scsh_mkdir_p(const char *path, int mode) {
     return 0;
 }
 
-static int scsh_fast_git_branch(char *out, int outlen) {
+static int collar_fast_git_branch(char *out, int outlen) {
     char dir[PATH_MAX];
     char buf[256];
     char path[PATH_MAX + sizeof(buf) + 16];
@@ -463,7 +463,7 @@ static int scsh_fast_git_branch(char *out, int outlen) {
     return 0;
 }
 
-static int scsh_wcwidth(int cp) {
+static int collar_wcwidth(int cp) {
     if (cp < 0x20 || (cp >= 0x7f && cp < 0xa0)) return 0;
     if (cp < 0x7f) return 1;
     /* Combining diacritics & variation selectors */
@@ -493,12 +493,12 @@ static int scsh_wcwidth(int cp) {
         (cp >= 0x1f300 && cp <= 0x1faff) ||
         (cp >= 0x20000 && cp <= 0x3fffd))
         return 2;
-    scsh_ensure_locale();
+    collar_ensure_locale();
     int w = wcwidth((wchar_t)cp);
     return (w < 0) ? 1 : w;
 }
 
-static int scsh_self_exe(char *buf, int len) {
+static int collar_self_exe(char *buf, int len) {
 #ifdef __linux__
     ssize_t n = readlink(\"/proc/self/exe\", buf, (size_t)(len - 1));
     if (n > 0) { buf[n] = '\\0'; return (int)n; }
@@ -507,7 +507,7 @@ static int scsh_self_exe(char *buf, int len) {
 }
 
 /* Foreground synchronous exec inheriting controlling TTY (used for `claude auth login`). */
-static int scsh_proc_run_fg(const char *argv_blob, int argv_len, int argc,
+static int collar_proc_run_fg(const char *argv_blob, int argv_len, int argc,
                             const char *env_blob, int env_len, int envc) {
     if (argc <= 0 || argc > 256) return -1;
     char **argv = (char **)calloc((size_t)(argc + 1), sizeof(char *));
@@ -556,7 +556,7 @@ static int scsh_proc_run_fg(const char *argv_blob, int argv_len, int argc,
 }
 
 /* FIPS 180-4 SHA-256 (self-contained, zero external crypto libs). */
-static const uint32_t scsh_sha256_k[64] = {
+static const uint32_t collar_sha256_k[64] = {
     0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
     0xd807aa98u,0x12835b01u,0x243185beu,0x550c7dc3u,0x72be5d74u,0x80deb1feu,0x9bdc06a7u,0xc19bf174u,
     0xe49b69c1u,0xefbe4786u,0x0fc19dc6u,0x240ca1ccu,0x2de92c6fu,0x4a7484aau,0x5cb0a9dcu,0x76f988dau,
@@ -567,25 +567,25 @@ static const uint32_t scsh_sha256_k[64] = {
     0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u
 };
 
-static inline uint32_t scsh_rotr32(uint32_t x, uint32_t n) { return (x >> n) | (x << (32 - n)); }
+static inline uint32_t collar_rotr32(uint32_t x, uint32_t n) { return (x >> n) | (x << (32 - n)); }
 
-static void scsh_sha256_compress(uint32_t h[8], const unsigned char blk[64]) {
+static void collar_sha256_compress(uint32_t h[8], const unsigned char blk[64]) {
     uint32_t w[64];
     for (int i = 0; i < 16; i++) {
         w[i] = ((uint32_t)blk[i*4] << 24) | ((uint32_t)blk[i*4+1] << 16)
              | ((uint32_t)blk[i*4+2] << 8) | (uint32_t)blk[i*4+3];
     }
     for (int i = 16; i < 64; i++) {
-        uint32_t s0 = scsh_rotr32(w[i-15], 7) ^ scsh_rotr32(w[i-15], 18) ^ (w[i-15] >> 3);
-        uint32_t s1 = scsh_rotr32(w[i-2], 17) ^ scsh_rotr32(w[i-2], 19) ^ (w[i-2] >> 10);
+        uint32_t s0 = collar_rotr32(w[i-15], 7) ^ collar_rotr32(w[i-15], 18) ^ (w[i-15] >> 3);
+        uint32_t s1 = collar_rotr32(w[i-2], 17) ^ collar_rotr32(w[i-2], 19) ^ (w[i-2] >> 10);
         w[i] = w[i-16] + s0 + w[i-7] + s1;
     }
     uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
     for (int i = 0; i < 64; i++) {
-        uint32_t S1 = scsh_rotr32(e, 6) ^ scsh_rotr32(e, 11) ^ scsh_rotr32(e, 25);
+        uint32_t S1 = collar_rotr32(e, 6) ^ collar_rotr32(e, 11) ^ collar_rotr32(e, 25);
         uint32_t ch = (e & f) ^ ((~e) & g);
-        uint32_t t1 = hh + S1 + ch + scsh_sha256_k[i] + w[i];
-        uint32_t S0 = scsh_rotr32(a, 2) ^ scsh_rotr32(a, 13) ^ scsh_rotr32(a, 22);
+        uint32_t t1 = hh + S1 + ch + collar_sha256_k[i] + w[i];
+        uint32_t S0 = collar_rotr32(a, 2) ^ collar_rotr32(a, 13) ^ collar_rotr32(a, 22);
         uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
         uint32_t t2 = S0 + maj;
         hh = g; g = f; f = e; e = d + t1;
@@ -595,7 +595,7 @@ static void scsh_sha256_compress(uint32_t h[8], const unsigned char blk[64]) {
     h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
 }
 
-static void scsh_sha256(const unsigned char *data, int len, unsigned char out[32]) {
+static void collar_sha256(const unsigned char *data, int len, unsigned char out[32]) {
     uint32_t h[8] = {
         0x6a09e667u,0xbb67ae85u,0x3c6ef372u,0xa54ff53au,
         0x510e527fu,0x9b05688cu,0x1f83d9abu,0x5be0cd19u
@@ -603,7 +603,7 @@ static void scsh_sha256(const unsigned char *data, int len, unsigned char out[32
     uint64_t bitlen = (uint64_t)(len > 0 ? len : 0) * 8ULL;
     int off = 0;
     while (off + 64 <= len) {
-        scsh_sha256_compress(h, data + off);
+        collar_sha256_compress(h, data + off);
         off += 64;
     }
     unsigned char tail[128];
@@ -615,8 +615,8 @@ static void scsh_sha256(const unsigned char *data, int len, unsigned char out[32
     int total_tail = pad_blocks * 64;
     for (int i = 0; i < 8; i++)
         tail[total_tail - 8 + i] = (unsigned char)((bitlen >> (56 - i * 8)) & 0xffu);
-    scsh_sha256_compress(h, tail);
-    if (pad_blocks == 2) scsh_sha256_compress(h, tail + 64);
+    collar_sha256_compress(h, tail);
+    if (pad_blocks == 2) collar_sha256_compress(h, tail + 64);
     for (int i = 0; i < 8; i++) {
         out[i*4]   = (unsigned char)((h[i] >> 24) & 0xffu);
         out[i*4+1] = (unsigned char)((h[i] >> 16) & 0xffu);
@@ -625,7 +625,7 @@ static void scsh_sha256(const unsigned char *data, int len, unsigned char out[32
     }
 }
 
-static int scsh_random_bytes(unsigned char *out, int len) {
+static int collar_random_bytes(unsigned char *out, int len) {
     if (len <= 0) return 0;
     int fd = open(\"/dev/urandom\", O_RDONLY);
     if (fd < 0) return -1;
@@ -640,7 +640,7 @@ static int scsh_random_bytes(unsigned char *out, int len) {
     return 0;
 }
 
-static int scsh_tcp_listen_loopback(int port, int *out_port) {
+static int collar_tcp_listen_loopback(int port, int *out_port) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
     int yes = 1;
@@ -662,7 +662,7 @@ static int scsh_tcp_listen_loopback(int port, int *out_port) {
     return fd;
 }
 
-static int scsh_tcp_accept_nb(int lfd) {
+static int collar_tcp_accept_nb(int lfd) {
     for (;;) {
         int cfd = accept(lfd, NULL, NULL);
         if (cfd >= 0) {
@@ -687,28 +687,41 @@ static int scsh_tcp_accept_nb(int lfd) {
 
 ;;; Compile-time defaults
 (foreign-declare "
-static const char *SCSH_DEFAULT_CURL_fn(void) { return SCSH_DEFAULT_CURL; }
-static const char *SCSH_DEFAULT_BASH_fn(void) { return SCSH_DEFAULT_BASH; }
+static const char *COLLAR_DEFAULT_CURL_fn(void) { return COLLAR_DEFAULT_CURL; }
+static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
 ")
 
-(define (sys-default-curl) ((foreign-lambda c-string "SCSH_DEFAULT_CURL_fn")))
-(define (sys-default-bash) ((foreign-lambda c-string "SCSH_DEFAULT_BASH_fn")))
+(define (sys-default-curl) ((foreign-lambda c-string "COLLAR_DEFAULT_CURL_fn")))
+(define (sys-default-bash) ((foreign-lambda c-string "COLLAR_DEFAULT_BASH_fn")))
 
 ;;; TTY & signal control
 (define tty-isatty?
   (foreign-lambda* bool ()
     "C_return(isatty(STDIN_FILENO) && isatty(STDOUT_FILENO));"))
 
+;; A pipe or a file on stdin is input for us. /dev/null and terminals are not.
+(define stdin-piped?
+  (foreign-lambda* bool ()
+    "struct stat st;
+     C_return(fstat(STDIN_FILENO, &st) == 0 && (S_ISFIFO(st.st_mode) || S_ISREG(st.st_mode)));"))
+
+(define (read-all-stdin)
+  (let loop ((acc '()))
+    (let ((s (read-string 65536 (current-input-port))))
+      (if (or (eof-object? s) (string=? s ""))
+          (apply string-append (reverse acc))
+          (loop (cons s acc))))))
+
 (define (tty-enter-raw!)
-  (let ((r ((foreign-lambda int "scsh_tty_enter_raw"))))
+  (let ((r ((foreign-lambda int "collar_tty_enter_raw"))))
     (when (< r 0) (error "tty-enter-raw!: failed to configure raw mode"))))
 
 (define tty-leave-raw!
-  (foreign-lambda int "scsh_tty_leave_raw"))
+  (foreign-lambda int "collar_tty_leave_raw"))
 
 (define tty-set-alt-active!
   (foreign-lambda* void ((bool active))
-    "scsh_alt_active = active ? 1 : 0;"))
+    "collar_alt_active = active ? 1 : 0;"))
 
 (define (tty-size)
   (let* ((v (make-s32vector 2 0))
@@ -727,18 +740,18 @@ static const char *SCSH_DEFAULT_BASH_fn(void) { return SCSH_DEFAULT_BASH; }
 
 (define (tty-write-all str)
   ((foreign-lambda* void ((scheme-pointer buf) (int len))
-     "scsh_write_raw_fd(STDOUT_FILENO, (const char *)buf, (size_t)len);")
+     "collar_write_raw_fd(STDOUT_FILENO, (const char *)buf, (size_t)len);")
    str (string-length str)))
 
 (define (sigwinch-init!)
-  ((foreign-lambda int "scsh_sigwinch_init")))
+  ((foreign-lambda int "collar_sigwinch_init")))
 
 (define (sigwinch-drain!)
-  (not (= 0 ((foreign-lambda int "scsh_sigwinch_drain")))))
+  (not (= 0 ((foreign-lambda int "collar_sigwinch_drain")))))
 
 ;;; Multiplexed poll(2)
 (define (sys-poll fds events revents nfds timeout-ms)
-  ((foreign-lambda int "scsh_poll_arrays"
+  ((foreign-lambda int "collar_poll_arrays"
      s32vector s32vector s32vector int int)
    fds events revents nfds timeout-ms))
 
@@ -771,7 +784,7 @@ static const char *SCSH_DEFAULT_BASH_fn(void) { return SCSH_DEFAULT_BASH; }
                         env-alist))
          (env-blob (pack-nul-strings env-strs))
          (res (make-s32vector 3 -1))
-         (rc ((foreign-lambda int "scsh_proc_spawn"
+         (rc ((foreign-lambda int "collar_proc_spawn"
                 scheme-pointer int int
                 scheme-pointer int int
                 bool bool s32vector)
@@ -792,7 +805,7 @@ static const char *SCSH_DEFAULT_BASH_fn(void) { return SCSH_DEFAULT_BASH; }
                               (car kv)))
                         env-alist))
          (env-blob (pack-nul-strings env-strs)))
-    ((foreign-lambda int "scsh_proc_run_fg"
+    ((foreign-lambda int "collar_proc_run_fg"
        scheme-pointer int int
        scheme-pointer int int)
      argv-blob (string-length argv-blob) (length argv)
@@ -801,7 +814,7 @@ static const char *SCSH_DEFAULT_BASH_fn(void) { return SCSH_DEFAULT_BASH; }
 ;; Returns: non-empty string if data read, "" if EAGAIN, #f if EOF or error.
 (define (fd-read-nb fd #!optional (max-bytes 16384))
   (let* ((buf (make-string max-bytes))
-         (n ((foreign-lambda int "scsh_fd_read_nb" int scheme-pointer int)
+         (n ((foreign-lambda int "collar_fd_read_nb" int scheme-pointer int)
              fd buf max-bytes)))
     (cond
       ((> n 0) (substring buf 0 n))
@@ -810,7 +823,7 @@ static const char *SCSH_DEFAULT_BASH_fn(void) { return SCSH_DEFAULT_BASH; }
 
 ;; Returns bytes written (>=0), -1 on EAGAIN, -2 on error.
 (define (fd-write-nb fd str off)
-  ((foreign-lambda int "scsh_fd_write_nb" int scheme-pointer int int)
+  ((foreign-lambda int "collar_fd_write_nb" int scheme-pointer int int)
    fd str off (string-length str)))
 
 (define fd-close!
@@ -818,7 +831,7 @@ static const char *SCSH_DEFAULT_BASH_fn(void) { return SCSH_DEFAULT_BASH; }
 
 ;; Returns exit code (>=0) or #f if still running.
 (define (proc-wait-nb pid)
-  (let ((r ((foreign-lambda int "scsh_proc_wait_nb" int) pid)))
+  (let ((r ((foreign-lambda int "collar_proc_wait_nb" int) pid)))
     (if (< r 0) #f r)))
 
 (define SIGTERM (foreign-value "SIGTERM" int))
@@ -831,23 +844,23 @@ static const char *SCSH_DEFAULT_BASH_fn(void) { return SCSH_DEFAULT_BASH; }
 
 ;;; Clocks, filesystem & fast git branch
 (define (now-ms)
-  (inexact->exact (truncate ((foreign-lambda double "scsh_now_ms")))))
+  (inexact->exact (truncate ((foreign-lambda double "collar_now_ms")))))
 
 (define (now-epoch)
   (inexact->exact (truncate ((foreign-lambda* double () "C_return((double)time(NULL));")))))
 
 (define (file-mtime-ms path)
-  (let ((v ((foreign-lambda double "scsh_file_mtime_ms" c-string) path)))
+  (let ((v ((foreign-lambda double "collar_file_mtime_ms" c-string) path)))
     (if (< v 0.0) #f (inexact->exact (truncate v)))))
 
 (define (sys-getpid)
   ((foreign-lambda int "getpid")))
 
 (define (mkdir-p-mode! path mode)
-  (= 0 ((foreign-lambda int "scsh_mkdir_p" c-string int) path mode)))
+  (= 0 ((foreign-lambda int "collar_mkdir_p" c-string int) path mode)))
 
 (define (write-file-atomic! path content #!optional (mode #o644))
-  (let ((rc ((foreign-lambda int "scsh_write_atomic" c-string scheme-pointer int int)
+  (let ((rc ((foreign-lambda int "collar_write_atomic" c-string scheme-pointer int int)
              path content (string-length content) mode)))
     (unless (= rc 0)
       (error "write-file-atomic!: failed" path))))
@@ -860,15 +873,15 @@ static const char *SCSH_DEFAULT_BASH_fn(void) { return SCSH_DEFAULT_BASH; }
 
 (define (fast-git-branch)
   (let* ((buf (make-string 128))
-         (n ((foreign-lambda int "scsh_fast_git_branch" scheme-pointer int) buf 128)))
+         (n ((foreign-lambda int "collar_fast_git_branch" scheme-pointer int) buf 128)))
     (if (> n 0) (substring buf 0 n) #f)))
 
 (define char-wcwidth
-  (foreign-lambda int "scsh_wcwidth" int))
+  (foreign-lambda int "collar_wcwidth" int))
 
 (define (self-exe-path)
   (let* ((buf (make-string 1024))
-         (n ((foreign-lambda int "scsh_self_exe" scheme-pointer int) buf 1024)))
+         (n ((foreign-lambda int "collar_self_exe" scheme-pointer int) buf 1024)))
     (if (> n 0)
         (substring buf 0 n)
         (let ((a0 (car (argv))))
@@ -904,7 +917,7 @@ static const char *SCSH_DEFAULT_BASH_fn(void) { return SCSH_DEFAULT_BASH; }
 
 (define (sha256-bytes str)
   (let ((out (make-string 32 #\nul)))
-    ((foreign-lambda void "scsh_sha256" scheme-pointer int scheme-pointer)
+    ((foreign-lambda void "collar_sha256" scheme-pointer int scheme-pointer)
      str (string-length str) out)
     out))
 
@@ -913,7 +926,7 @@ static const char *SCSH_DEFAULT_BASH_fn(void) { return SCSH_DEFAULT_BASH; }
 
 (define (sys-random-bytes n)
   (let* ((buf (make-string n #\nul))
-         (rc ((foreign-lambda int "scsh_random_bytes" scheme-pointer int) buf n)))
+         (rc ((foreign-lambda int "collar_random_bytes" scheme-pointer int) buf n)))
     (unless (= rc 0)
       (error "sys-random-bytes: /dev/urandom failed"))
     buf))
@@ -921,14 +934,14 @@ static const char *SCSH_DEFAULT_BASH_fn(void) { return SCSH_DEFAULT_BASH; }
 ;; Bind 127.0.0.1:port (port=0 for ephemeral). Returns (cons fd actual-port) or #f.
 (define (tcp-listen-loopback port)
   (let* ((pvec (make-s32vector 1 0))
-         (fd ((foreign-lambda int "scsh_tcp_listen_loopback" int s32vector) port pvec)))
+         (fd ((foreign-lambda int "collar_tcp_listen_loopback" int s32vector) port pvec)))
     (if (< fd 0)
         #f
         (cons fd (s32vector-ref pvec 0)))))
 
 ;; Returns client fd (>=0), #f on EAGAIN, or 'error.
 (define (tcp-accept-nb lfd)
-  (let ((c ((foreign-lambda int "scsh_tcp_accept_nb" int) lfd)))
+  (let ((c ((foreign-lambda int "collar_tcp_accept_nb" int) lfd)))
     (cond ((>= c 0) c)
           ((= c -1) #f)
           (else 'error))))

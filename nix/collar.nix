@@ -8,27 +8,28 @@
 }:
 
 stdenv.mkDerivation {
-  pname = "scsh";
-  version = "0.2.0";
+  pname = "collar";
+  version = "0.3.0";
   src = source;
 
   nativeBuildInputs = [ chicken ];
 
   buildPhase = ''
     runHook preBuild
-    rm -rf scsh scsh-core build
+    rm -rf collar collar-core build
     make build \
       CSC="${chicken}/bin/csc" \
-      SCSH_DEFAULT_CURL="${curl}/bin/curl" \
-      SCSH_DEFAULT_BASH="${bash}/bin/bash"
+      COLLAR_DEFAULT_CURL="${curl}/bin/curl" \
+      COLLAR_DEFAULT_BASH="${bash}/bin/bash"
     runHook postBuild
   '';
 
   installPhase = ''
     runHook preInstall
     mkdir -p "$out/bin"
-    install -m 0755 scsh "$out/bin/scsh-core"
-    ln -s scsh-core "$out/bin/scsh"
+    install -m 0755 collar "$out/bin/collar-core"
+    ln -s collar-core "$out/bin/collar"
+    install -Dm 0644 man/collar.1 "$out/share/man/man1/collar.1"
     runHook postInstall
   '';
 
@@ -36,6 +37,6 @@ stdenv.mkDerivation {
     description = "Minimal single-shell Scheme TUI agent harness (Freehand PoC)";
     license = licenses.isc;
     platforms = platforms.unix;
-    mainProgram = "scsh";
+    mainProgram = "collar";
   };
 }

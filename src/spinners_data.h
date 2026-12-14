@@ -1,15 +1,15 @@
 /* Auto-generated from ../pi-agent/extensions/spinner-lab/ (read-only static C tables). */
-#ifndef SCSH_SPINNERS_DATA_H
-#define SCSH_SPINNERS_DATA_H
+#ifndef COLLAR_SPINNERS_DATA_H
+#define COLLAR_SPINNERS_DATA_H
 
 typedef struct {
     const char *name;
     int interval_ms;
     int frame_count;
     const char *const *frames;
-} scsh_spinner_t;
+} collar_spinner_t;
 
-static const char *const scsh_sp_frames_0[] = {
+static const char *const collar_sp_frames_0[] = {
     "◜",
     "◠",
     "◝",
@@ -17,7 +17,7 @@ static const char *const scsh_sp_frames_0[] = {
     "◡",
     "◟",
 };
-static const char *const scsh_sp_frames_1[] = {
+static const char *const collar_sp_frames_1[] = {
     "←",
     "↖",
     "↑",
@@ -27,7 +27,7 @@ static const char *const scsh_sp_frames_1[] = {
     "↓",
     "↙",
 };
-static const char *const scsh_sp_frames_2[] = {
+static const char *const collar_sp_frames_2[] = {
     "▹▹▹▹▹",
     "▸▹▹▹▹",
     "▹▸▹▹▹",
@@ -35,7 +35,7 @@ static const char *const scsh_sp_frames_2[] = {
     "▹▹▹▸▹",
     "▹▹▹▹▸",
 };
-static const char *const scsh_sp_frames_3[] = {
+static const char *const collar_sp_frames_3[] = {
     " ",
     ".",
     "o",
@@ -44,7 +44,7 @@ static const char *const scsh_sp_frames_3[] = {
     "*",
     " ",
 };
-static const char *const scsh_sp_frames_4[] = {
+static const char *const collar_sp_frames_4[] = {
     ".",
     "o",
     "O",
@@ -53,13 +53,13 @@ static const char *const scsh_sp_frames_4[] = {
     "o",
     ".",
 };
-static const char *const scsh_sp_frames_5[] = {
+static const char *const collar_sp_frames_5[] = {
     "⡙⢦⡙⢦",
     "⣌⠳⣌⠳",
     "⢦⡙⢦⡙",
     "⠳⣌⠳⣌",
 };
-static const char *const scsh_sp_frames_6[] = {
+static const char *const collar_sp_frames_6[] = {
     "010010",
     "001100",
     "100101",
@@ -71,7 +71,7 @@ static const char *const scsh_sp_frames_6[] = {
     "110011",
     "110101",
 };
-static const char *const scsh_sp_frames_7[] = {
+static const char *const collar_sp_frames_7[] = {
     "000000000000",
     "000001000000",
     "001001000000",
@@ -85,7 +85,7 @@ static const char *const scsh_sp_frames_7[] = {
     "000010001000",
     "000000000000",
 };
-static const char *const scsh_sp_frames_8[] = {
+static const char *const collar_sp_frames_8[] = {
     "⠁",
     "⠂",
     "⠄",
@@ -93,7 +93,7 @@ static const char *const scsh_sp_frames_8[] = {
     "⠄",
     "⠂",
 };
-static const char *const scsh_sp_frames_9[] = {
+static const char *const collar_sp_frames_9[] = {
     "[    ]",
     "[=   ]",
     "[==  ]",
@@ -111,25 +111,25 @@ static const char *const scsh_sp_frames_9[] = {
     "[==  ]",
     "[=   ]",
 };
-static const char *const scsh_sp_frames_10[] = {
+static const char *const collar_sp_frames_10[] = {
     "▖",
     "▘",
     "▝",
     "▗",
 };
-static const char *const scsh_sp_frames_11[] = {
+static const char *const collar_sp_frames_11[] = {
     "▌",
     "▀",
     "▐",
     "▄",
 };
-static const char *const scsh_sp_frames_12[] = {
+static const char *const collar_sp_frames_12[] = {
     "⣉",
     "⢣",
     "⠶",
     "⡜",
 };
-static const char *const scsh_sp_frames_13[] = {
+static const char *const collar_sp_frames_13[] = {
     "⠀⠶⠀",
     "⠀⠶⠀",
     "⠰⣿⠆",
@@ -139,7 +139,7 @@ static const char *const scsh_sp_frames_13[] = {
     "⠰⣿⠆",
     "⠀⠶⠀",
 };
-static const char *const scsh_sp_frames_14[] = {
+static const char *const collar_sp_frames_14[] = {
     "⠀⠀⠀⠀",
     "⠀⠀⠀⠀",
     "⠁⠀⠀⠀",
@@ -155,13 +155,13 @@ static const char *const scsh_sp_frames_14[] = {
     "⠀⠀⠀⣠",
     "⠀⠀⠀⢀",
 };
-static const char *const scsh_sp_frames_15[] = {
+static const char *const collar_sp_frames_15[] = {
     "⡱⠀⡱⠀",
     "⢈⠆⢈⠆",
     "⠀⡱⠀⡱",
     "⠆⢈⠆⢈",
 };
-static const char *const scsh_sp_frames_16[] = {
+static const char *const collar_sp_frames_16[] = {
     "⠆⠀⠀⠀⠀⠀⠀⠀⠀⠰",
     "⠆⠀⠀⠀⠀⠀⠀⠀⠀⠰",
     "⠶⠀⠀⠀⠀⠀⠀⠀⠀⠶",
@@ -182,7 +182,7 @@ static const char *const scsh_sp_frames_16[] = {
     "⢘⠅⠀⠀⠀⠀⠀⠀⠐⠅",
     "⠕⠀⠀⠀⠀⠀⠀⠀⠀⢕",
 };
-static const char *const scsh_sp_frames_17[] = {
+static const char *const collar_sp_frames_17[] = {
     "⡀⠀⠀",
     "⡄⠀⠀",
     "⡆⠀⠀",
@@ -210,11 +210,11 @@ static const char *const scsh_sp_frames_17[] = {
     "⣿⣿⣿",
     "⠀⠀⠀",
 };
-static const char *const scsh_sp_frames_18[] = {
+static const char *const collar_sp_frames_18[] = {
     "×",
     "+",
 };
-static const char *const scsh_sp_frames_19[] = {
+static const char *const collar_sp_frames_19[] = {
     "⠁⠅⠕⢵⠇⠀⠀⠀",
     "⠁⠄⠕⢕⢽⠅⠀⠀",
     "⠀⠄⠅⠕⢕⢽⠅⠀",
@@ -240,7 +240,7 @@ static const char *const scsh_sp_frames_19[] = {
     "⠕⢵⠗⠀⠀⠀⠀⠀",
     "⠑⠕⢝⠇⠀⠀⠀⠀",
 };
-static const char *const scsh_sp_frames_20[] = {
+static const char *const collar_sp_frames_20[] = {
     "▁",
     "▂",
     "▃",
@@ -251,7 +251,7 @@ static const char *const scsh_sp_frames_20[] = {
     "█",
     " ",
 };
-static const char *const scsh_sp_frames_21[] = {
+static const char *const collar_sp_frames_21[] = {
     "⠁⠀",
     "⠋⠀",
     "⠟⠁",
@@ -269,7 +269,7 @@ static const char *const scsh_sp_frames_21[] = {
     "⠀⠀",
     "⠀⠀",
 };
-static const char *const scsh_sp_frames_22[] = {
+static const char *const collar_sp_frames_22[] = {
     "⠄⠀⠀⠀⠀⠀⠀⠢⣀⣀",
     "⡔⠀⠀⠀⠀⠀⠀⠠⣀⣀",
     "⡴⠁⠀⠀⠀⠀⠀⠀⣀⣀",
@@ -291,7 +291,7 @@ static const char *const scsh_sp_frames_22[] = {
     "⠀⠀⠀⠀⠀⠀⠉⢦⣀⡀",
     "⠀⠀⠀⠀⠀⠀⠈⢢⣀⣀",
 };
-static const char *const scsh_sp_frames_23[] = {
+static const char *const collar_sp_frames_23[] = {
     "⢸⠀⡇⢸⠀⡇⢸⠀⡇⠀",
     "⢠⠃⡇⢸⠀⡇⢸⠀⡇⠀",
     "⢀⠔⡜⢸⠀⡇⢸⠀⡇⠀",
@@ -315,7 +315,7 @@ static const char *const scsh_sp_frames_23[] = {
     "⢸⠀⡇⢸⠀⡇⢸⠀⡜⠀",
     "⢸⠀⡇⢸⠀⡇⢸⠀⡇⠀",
 };
-static const char *const scsh_sp_frames_24[] = {
+static const char *const collar_sp_frames_24[] = {
     "⠋",
     "⠙",
     "⠹",
@@ -327,7 +327,7 @@ static const char *const scsh_sp_frames_24[] = {
     "⠇",
     "⠏",
 };
-static const char *const scsh_sp_frames_25[] = {
+static const char *const collar_sp_frames_25[] = {
     "⢄",
     "⢂",
     "⢁",
@@ -336,7 +336,7 @@ static const char *const scsh_sp_frames_25[] = {
     "⡐",
     "⡠",
 };
-static const char *const scsh_sp_frames_26[] = {
+static const char *const collar_sp_frames_26[] = {
     "⠁",
     "⠂",
     "⠄",
@@ -346,7 +346,7 @@ static const char *const scsh_sp_frames_26[] = {
     "⠐",
     "⠈",
 };
-static const char *const scsh_sp_frames_27[] = {
+static const char *const collar_sp_frames_27[] = {
     "⢀⠀",
     "⡀⠀",
     "⠄⠀",
@@ -404,7 +404,7 @@ static const char *const scsh_sp_frames_27[] = {
     "⠀⢀",
     "⠀⡀",
 };
-static const char *const scsh_sp_frames_28[] = {
+static const char *const collar_sp_frames_28[] = {
     "⣼",
     "⣹",
     "⢻",
@@ -414,7 +414,7 @@ static const char *const scsh_sp_frames_28[] = {
     "⣧",
     "⣶",
 };
-static const char *const scsh_sp_frames_29[] = {
+static const char *const collar_sp_frames_29[] = {
     "⠉⠉",
     "⠈⠙",
     "⠀⠹",
@@ -428,7 +428,7 @@ static const char *const scsh_sp_frames_29[] = {
     "⠏⠀",
     "⠋⠁",
 };
-static const char *const scsh_sp_frames_30[] = {
+static const char *const collar_sp_frames_30[] = {
     "⣾",
     "⣽",
     "⣻",
@@ -438,7 +438,7 @@ static const char *const scsh_sp_frames_30[] = {
     "⣯",
     "⣷",
 };
-static const char *const scsh_sp_frames_31[] = {
+static const char *const collar_sp_frames_31[] = {
     "⠋",
     "⠙",
     "⠚",
@@ -450,7 +450,7 @@ static const char *const scsh_sp_frames_31[] = {
     "⠳",
     "⠓",
 };
-static const char *const scsh_sp_frames_32[] = {
+static const char *const collar_sp_frames_32[] = {
     "⠄",
     "⠆",
     "⠇",
@@ -466,7 +466,7 @@ static const char *const scsh_sp_frames_32[] = {
     "⠇",
     "⠆",
 };
-static const char *const scsh_sp_frames_33[] = {
+static const char *const collar_sp_frames_33[] = {
     "⠋",
     "⠙",
     "⠚",
@@ -485,7 +485,7 @@ static const char *const scsh_sp_frames_33[] = {
     "⠓",
     "⠋",
 };
-static const char *const scsh_sp_frames_34[] = {
+static const char *const collar_sp_frames_34[] = {
     "⠁",
     "⠉",
     "⠙",
@@ -511,7 +511,7 @@ static const char *const scsh_sp_frames_34[] = {
     "⠉",
     "⠁",
 };
-static const char *const scsh_sp_frames_35[] = {
+static const char *const collar_sp_frames_35[] = {
     "⢹",
     "⢺",
     "⢼",
@@ -521,7 +521,7 @@ static const char *const scsh_sp_frames_35[] = {
     "⡗",
     "⡏",
 };
-static const char *const scsh_sp_frames_36[] = {
+static const char *const collar_sp_frames_36[] = {
     "⢎⠀",
     "⠎⠁",
     "⠊⠑",
@@ -531,20 +531,20 @@ static const char *const scsh_sp_frames_36[] = {
     "⢄⡠",
     "⢆⡀",
 };
-static const char *const scsh_sp_frames_37[] = {
+static const char *const collar_sp_frames_37[] = {
     "⢎⣉⠶⣉⡱",
     "⠶⣉⡱⢎⣉",
     "⡱⢎⣉⠶⣉",
     "⣉⠶⣉⡱⢎",
     "⣉⡱⢎⣉⠶",
 };
-static const char *const scsh_sp_frames_38[] = {
+static const char *const collar_sp_frames_38[] = {
     "d",
     "q",
     "p",
     "b",
 };
-static const char *const scsh_sp_frames_39[] = {
+static const char *const collar_sp_frames_39[] = {
     "⣤⣶⣄⣰",
     "⣶⣤⣄⣠",
     "⣷⣄⣤⣠",
@@ -562,7 +562,7 @@ static const char *const scsh_sp_frames_39[] = {
     "⣠⣷⣄⣠",
     "⣠⣿⣄⣠",
 };
-static const char *const scsh_sp_frames_40[] = {
+static const char *const collar_sp_frames_40[] = {
     "⣀⡤⠖⠋⣀⡤⠖⠋",
     "⢁⣠⠴⠚⢁⣠⠴⠚",
     "⠋⣀⡤⠖⠋⣀⡤⠖",
@@ -572,7 +572,7 @@ static const char *const scsh_sp_frames_40[] = {
     "⡤⠖⠋⣀⡤⠖⠋⣀",
     "⣠⠴⠚⢁⣠⠴⠚⢁",
 };
-static const char *const scsh_sp_frames_41[] = {
+static const char *const collar_sp_frames_41[] = {
     "⣀⣀",
     "⣤⣤",
     "⣶⣶",
@@ -585,7 +585,7 @@ static const char *const scsh_sp_frames_41[] = {
     "⠀⠀",
     "⠀⠀",
 };
-static const char *const scsh_sp_frames_42[] = {
+static const char *const collar_sp_frames_42[] = {
     "⠀⠅⡠⠀",
     "⢀⠀⠡⡀",
     "⡀⠀⠈⠄",
@@ -603,7 +603,7 @@ static const char *const scsh_sp_frames_42[] = {
     "⠐⠂⠐⠀",
     "⠐⠔⠄⠀",
 };
-static const char *const scsh_sp_frames_43[] = {
+static const char *const collar_sp_frames_43[] = {
     "_",
     "_",
     "_",
@@ -617,7 +617,7 @@ static const char *const scsh_sp_frames_43[] = {
     "_",
     "_",
 };
-static const char *const scsh_sp_frames_44[] = {
+static const char *const collar_sp_frames_44[] = {
     "░░░░░░",
     "▓░░░░░",
     "▒▓░░░░",
@@ -628,7 +628,7 @@ static const char *const scsh_sp_frames_44[] = {
     "░░░░░▒",
     "░░░░░░",
 };
-static const char *const scsh_sp_frames_45[] = {
+static const char *const collar_sp_frames_45[] = {
     "⣀⠂⠁⠁⠁⠂",
     "⢄⠂⠁⠁⠂⢄",
     "⠂⠁⠁⠁⠂⣀",
@@ -642,7 +642,7 @@ static const char *const scsh_sp_frames_45[] = {
     "⠂⣀⠂⠁⠁⠁",
     "⢄⢄⠂⠁⠁⠂",
 };
-static const char *const scsh_sp_frames_46[] = {
+static const char *const collar_sp_frames_46[] = {
     "▏",
     "▎",
     "▍",
@@ -656,7 +656,7 @@ static const char *const scsh_sp_frames_46[] = {
     "▍",
     "▎",
 };
-static const char *const scsh_sp_frames_47[] = {
+static const char *const collar_sp_frames_47[] = {
     "▁",
     "▃",
     "▄",
@@ -668,12 +668,12 @@ static const char *const scsh_sp_frames_47[] = {
     "▄",
     "▃",
 };
-static const char *const scsh_sp_frames_48[] = {
+static const char *const collar_sp_frames_48[] = {
     "☱",
     "☲",
     "☴",
 };
-static const char *const scsh_sp_frames_49[] = {
+static const char *const collar_sp_frames_49[] = {
     "⠤⠤⠔⢄⢷",
     "⠤⠤⠢⡸⡦",
     "⠤⠔⢄⢷⠔",
@@ -691,7 +691,7 @@ static const char *const scsh_sp_frames_49[] = {
     "⠤⠤⠤⠔⢄",
     "⠤⠤⠤⠢⡸",
 };
-static const char *const scsh_sp_frames_50[] = {
+static const char *const collar_sp_frames_50[] = {
     "⣀⣀⣀⡄⠀⠀⠀⠀",
     "⢀⠤⠤⡀⠀⠀⠀⠀",
     "⠀⡰⠶⡀⠀⠀⠀⠀",
@@ -717,7 +717,7 @@ static const char *const scsh_sp_frames_50[] = {
     "⡠⠢⡄⠀⠀⠀⠀⠀",
     "⡠⠤⢤⠀⠀⠀⠀⠀",
 };
-static const char *const scsh_sp_frames_51[] = {
+static const char *const collar_sp_frames_51[] = {
     "⢄",
     "⢂",
     "⢁",
@@ -726,7 +726,7 @@ static const char *const scsh_sp_frames_51[] = {
     "⡐",
     "⡠",
 };
-static const char *const scsh_sp_frames_52[] = {
+static const char *const collar_sp_frames_52[] = {
     "𓃉𓃉𓃉",
     "𓃉𓃉∘",
     "𓃉∘°",
@@ -734,7 +734,7 @@ static const char *const scsh_sp_frames_52[] = {
     "°∘𓃉",
     "∘𓃉𓃉",
 };
-static const char *const scsh_sp_frames_53[] = {
+static const char *const collar_sp_frames_53[] = {
     "⠀⠐⢄⡠",
     "⠀⠑⢄⡀",
     "⠈⠑⢄⠀",
@@ -752,7 +752,7 @@ static const char *const scsh_sp_frames_53[] = {
     "⠀⠀⢀⡱",
     "⠀⠀⢄⡰",
 };
-static const char *const scsh_sp_frames_54[] = {
+static const char *const collar_sp_frames_54[] = {
     "⠕⣺⠀⠀",
     "⢒⣐⡇⠀",
     "⠅⡐⣺⠀",
@@ -762,13 +762,13 @@ static const char *const scsh_sp_frames_54[] = {
     "⣺⠀⠅⡐",
     "⣐⡇⢀⠀",
 };
-static const char *const scsh_sp_frames_55[] = {
+static const char *const collar_sp_frames_55[] = {
     "-",
     "\\",
     "|",
     "/",
 };
-static const char *const scsh_sp_frames_56[] = {
+static const char *const collar_sp_frames_56[] = {
     "⠂",
     "-",
     "–",
@@ -776,7 +776,7 @@ static const char *const scsh_sp_frames_56[] = {
     "–",
     "-",
 };
-static const char *const scsh_sp_frames_57[] = {
+static const char *const collar_sp_frames_57[] = {
     "⠁⠆⠃⣄",
     "⠃⡌⠆⡀",
     "⠆⡘⡌⠀",
@@ -786,7 +786,7 @@ static const char *const scsh_sp_frames_57[] = {
     "⢠⠁⢀⠳",
     "⢀⠃⠁⢦",
 };
-static const char *const scsh_sp_frames_58[] = {
+static const char *const collar_sp_frames_58[] = {
     "⠰⠀⠀⠆",
     "⠰⠆⠰⠆",
     "⠐⠆⠰⠄",
@@ -796,7 +796,7 @@ static const char *const scsh_sp_frames_58[] = {
     "⠠⠆⠰⠂",
     "⠰⠆⠰⠆",
 };
-static const char *const scsh_sp_frames_59[] = {
+static const char *const collar_sp_frames_59[] = {
     "⠀⡄⣤⡄⠀",
     "⠰⠀⣤⡄⠀",
     "⠃⠀⣤⡄⠀",
@@ -810,12 +810,12 @@ static const char *const scsh_sp_frames_59[] = {
     "⠀⢠⣤⠀⠆",
     "⠀⢠⣤⢠⠀",
 };
-static const char *const scsh_sp_frames_60[] = {
+static const char *const collar_sp_frames_60[] = {
     "▓",
     "▒",
     "░",
 };
-static const char *const scsh_sp_frames_61[] = {
+static const char *const collar_sp_frames_61[] = {
     "⠃",
     "⠉",
     "⠘",
@@ -825,7 +825,7 @@ static const char *const scsh_sp_frames_61[] = {
     "⡄",
     "⠆",
 };
-static const char *const scsh_sp_frames_62[] = {
+static const char *const collar_sp_frames_62[] = {
     "⠃⢠",
     "⠉⣀",
     "⢈⡁",
@@ -833,7 +833,7 @@ static const char *const scsh_sp_frames_62[] = {
     "⡄⠘",
     "⠆⠰",
 };
-static const char *const scsh_sp_frames_63[] = {
+static const char *const collar_sp_frames_63[] = {
     "⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶",
     "⠒⠒⠒⠒⠒⠒⠒⠛⠛⠛",
     "⠒⠚⠛⠛⠛⠉⠉⠉⠉⠉",
@@ -955,7 +955,7 @@ static const char *const scsh_sp_frames_63[] = {
     "⠤⠤⠤⠶⠶⠖⠒⠒⠒⠚",
     "⠤⠴⠶⠶⠶⠶⠶⠒⠒⠒",
 };
-static const char *const scsh_sp_frames_64[] = {
+static const char *const collar_sp_frames_64[] = {
     "⠀⠀⠄⣤⠀⠀⠀",
     "⠀⠀⠀⠄⣤⠀⠀",
     "⠀⠀⠀⠀⠄⠶⠀",
@@ -973,7 +973,7 @@ static const char *const scsh_sp_frames_64[] = {
     "⠘⣤⠀⠀⠀⠀⠀",
     "⠀⠄⣤⠀⠀⠀⠀",
 };
-static const char *const scsh_sp_frames_65[] = {
+static const char *const collar_sp_frames_65[] = {
     "┤",
     "┘",
     "┴",
@@ -983,7 +983,7 @@ static const char *const scsh_sp_frames_65[] = {
     "┬",
     "┐",
 };
-static const char *const scsh_sp_frames_66[] = {
+static const char *const collar_sp_frames_66[] = {
     "▐⠂       ▌",
     "▐⠈       ▌",
     "▐ ⠂      ▌",
@@ -1015,7 +1015,7 @@ static const char *const scsh_sp_frames_66[] = {
     "▐ ⡀      ▌",
     "▐⠠       ▌",
 };
-static const char *const scsh_sp_frames_67[] = {
+static const char *const collar_sp_frames_67[] = {
     "⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀",
     "⣧⠀⠀⠀⠀⠀⠀⠀⠀⠀",
     "⣿⡆⠀⠀⠀⠀⠀⠀⠀⠀",
@@ -1061,7 +1061,7 @@ static const char *const scsh_sp_frames_67[] = {
     "⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",
     "⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀",
 };
-static const char *const scsh_sp_frames_68[] = {
+static const char *const collar_sp_frames_68[] = {
     "▒▒▒▒▒▒▒▒▒▒",
     "██▒▒▒▒▒▒▒▒",
     "▒██▒▒▒▒▒▒▒",
@@ -1074,7 +1074,7 @@ static const char *const scsh_sp_frames_68[] = {
     "▒▒▒▒▒▒▒▒██",
     "▒▒▒▒▒▒▒▒▒█",
 };
-static const char *const scsh_sp_frames_69[] = {
+static const char *const collar_sp_frames_69[] = {
     "██▒▒▒▒▒▒▒▒",
     "▒██▒▒▒▒▒▒▒",
     "▒▒██▒▒▒▒▒▒",
@@ -1092,14 +1092,14 @@ static const char *const scsh_sp_frames_69[] = {
     "▒▒██▒▒▒▒▒▒",
     "▒██▒▒▒▒▒▒▒",
 };
-static const char *const scsh_sp_frames_70[] = {
+static const char *const collar_sp_frames_70[] = {
     "⠀⠶⠀",
     "⠰⣿⠆",
     "⢾⣉⡷",
     "⣏⠀⣹",
     "⡁⠀⢈",
 };
-static const char *const scsh_sp_frames_71[] = {
+static const char *const collar_sp_frames_71[] = {
     "⠀⠀",
     "⠀⠀",
     "⠠⠀",
@@ -1125,7 +1125,7 @@ static const char *const scsh_sp_frames_71[] = {
     "⠀⠀",
     "⠀⠀",
 };
-static const char *const scsh_sp_frames_72[] = {
+static const char *const collar_sp_frames_72[] = {
     "⢀⣄⢀⣄⣼⣷⣴⣄⢄⣄",
     "⢀⣄⢀⣄⣄⣴⣴⣷⣄⣄",
     "⢀⣄⢀⣄⢀⣤⣴⣿⣧⣄",
@@ -1147,7 +1147,7 @@ static const char *const scsh_sp_frames_72[] = {
     "⢀⣤⣷⣴⣷⣄⢄⣄⢀⣄",
     "⢀⣄⣤⣴⣿⣤⣄⣄⢀⣄",
 };
-static const char *const scsh_sp_frames_73[] = {
+static const char *const collar_sp_frames_73[] = {
     "⠀⠛",
     "⠀⠺",
     "⠀⢴",
@@ -1161,7 +1161,7 @@ static const char *const scsh_sp_frames_73[] = {
     "⠙⠁",
     "⠈⠋",
 };
-static const char *const scsh_sp_frames_74[] = {
+static const char *const collar_sp_frames_74[] = {
     "⠑⠀⠀⠀",
     "⠑⠀⠀⠀",
     "⠐⠄⠀⠀",
@@ -1205,7 +1205,7 @@ static const char *const scsh_sp_frames_74[] = {
     "⠀⢄⠀⠀",
     "⠐⠄⠀⠀",
 };
-static const char *const scsh_sp_frames_75[] = {
+static const char *const collar_sp_frames_75[] = {
     "⠀⠰⠆⠀",
     "⠀⠶⠶⠀",
     "⠀⢎⡱⠀",
@@ -1215,7 +1215,7 @@ static const char *const scsh_sp_frames_75[] = {
     "⣏⠀⠀⣹",
     "⡇⠀⠀⢸",
 };
-static const char *const scsh_sp_frames_76[] = {
+static const char *const collar_sp_frames_76[] = {
     "/  ",
     " - ",
     " \\ ",
@@ -1225,13 +1225,13 @@ static const char *const scsh_sp_frames_76[] = {
     " - ",
     "/  ",
 };
-static const char *const scsh_sp_frames_77[] = {
+static const char *const collar_sp_frames_77[] = {
     "|",
     "/",
     "-",
     "\\",
 };
-static const char *const scsh_sp_frames_78[] = {
+static const char *const collar_sp_frames_78[] = {
     "⠁",
     "⠂",
     "⠄",
@@ -1268,7 +1268,7 @@ static const char *const scsh_sp_frames_78[] = {
     "⠡",
     "⢁",
 };
-static const char *const scsh_sp_frames_79[] = {
+static const char *const collar_sp_frames_79[] = {
     "⠀⠀⠀⠀",
     "⡇⠀⠀⠀",
     "⣿⠀⠀⠀",
@@ -1280,7 +1280,7 @@ static const char *const scsh_sp_frames_79[] = {
     "⠀⠀⠀⣿",
     "⠀⠀⠀⢸",
 };
-static const char *const scsh_sp_frames_80[] = {
+static const char *const collar_sp_frames_80[] = {
     "⠠⠤⠼⢧⡤⠤⠤⠄",
     "⠐⠤⠤⢼⡧⠤⠤⡀",
     "⠐⠒⠤⢤⡼⠧⣀⡀",
@@ -1298,7 +1298,7 @@ static const char *const scsh_sp_frames_80[] = {
     "⢀⣶⠤⢤⡤⠤⠒⠂",
     "⠠⠼⠧⢤⡤⠤⠤⠄",
 };
-static const char *const scsh_sp_frames_81[] = {
+static const char *const collar_sp_frames_81[] = {
     "▒▒▒▒▒▒▒▒▒▒",
     "█▒▒▒▒▒▒▒▒▒",
     "██▒▒▒▒▒▒▒▒",
@@ -1311,13 +1311,13 @@ static const char *const scsh_sp_frames_81[] = {
     "█████████▒",
     "██████████",
 };
-static const char *const scsh_sp_frames_82[] = {
+static const char *const collar_sp_frames_82[] = {
     ".  ",
     ".. ",
     "...",
     "   ",
 };
-static const char *const scsh_sp_frames_83[] = {
+static const char *const collar_sp_frames_83[] = {
     ".  ",
     ".. ",
     "...",
@@ -1325,7 +1325,7 @@ static const char *const scsh_sp_frames_83[] = {
     "  .",
     "   ",
 };
-static const char *const scsh_sp_frames_84[] = {
+static const char *const collar_sp_frames_84[] = {
     "⢄⡠⠊⠑",
     "⠢⣀⠔⠉",
     "⠑⢄⡠⠊",
@@ -1335,7 +1335,7 @@ static const char *const scsh_sp_frames_84[] = {
     "⡠⠊⠑⢄",
     "⣀⠔⠉⠢",
 };
-static const char *const scsh_sp_frames_85[] = {
+static const char *const collar_sp_frames_85[] = {
     "⢠⣤⡄⠀⠀⠀⠀⠀",
     "⣠⣤⣄⠀⠀⠀⠀⠀",
     "⠀⣰⠇⠀⠀⠀⠀⠀",
@@ -1355,7 +1355,7 @@ static const char *const scsh_sp_frames_85[] = {
     "⣠⣤⣄⠀⠀⠀⠀⠀",
     "⢠⣶⡄⠀⠀⠀⠀⠀",
 };
-static const char *const scsh_sp_frames_86[] = {
+static const char *const collar_sp_frames_86[] = {
     "⣁⡀",
     "⣉⠀",
     "⡉⠁",
@@ -1373,7 +1373,7 @@ static const char *const scsh_sp_frames_86[] = {
     "⢀⣠",
     "⣀⣀",
 };
-static const char *const scsh_sp_frames_87[] = {
+static const char *const collar_sp_frames_87[] = {
     "⠀⠀⠀⠰⠆⣠⠀⠀",
     "⠀⠀⠀⠰⢆⢄⠀⠀",
     "⠀⠀⠀⢰⢆⠀⠀⠀",
@@ -1399,13 +1399,13 @@ static const char *const scsh_sp_frames_87[] = {
     "⠀⠀⠀⠰⠎⠀⠠⠄",
     "⠀⠀⠀⠰⠆⠂⡀⠀",
 };
-static const char *const scsh_sp_frames_88[] = {
+static const char *const collar_sp_frames_88[] = {
     "◰",
     "◳",
     "◲",
     "◱",
 };
-static const char *const scsh_sp_frames_89[] = {
+static const char *const collar_sp_frames_89[] = {
     "✶",
     "✸",
     "✹",
@@ -1413,19 +1413,19 @@ static const char *const scsh_sp_frames_89[] = {
     "✹",
     "✷",
 };
-static const char *const scsh_sp_frames_90[] = {
+static const char *const collar_sp_frames_90[] = {
     "⢄⠙⣄⠉⣢⠉⣢⠑",
     "⠆⢨⡃⢈⡕⢈⡕⠰",
     "⠊⣐⠍⣀⠫⣀⠫⡠",
     "⢈⡡⢊⡁⢜⡁⢜⡁",
 };
-static const char *const scsh_sp_frames_91[] = {
+static const char *const collar_sp_frames_91[] = {
     "",
     ".",
     "..",
     "...",
 };
-static const char *const scsh_sp_frames_92[] = {
+static const char *const collar_sp_frames_92[] = {
     "⣄⣠⣾⣷",
     "⣦⣠⣾⣿",
     "⣦⣀⣴⣿",
@@ -1443,42 +1443,42 @@ static const char *const scsh_sp_frames_92[] = {
     "⣀⣴⣿⣦",
     "⣄⣴⣿⣷",
 };
-static const char *const scsh_sp_frames_93[] = {
+static const char *const collar_sp_frames_93[] = {
     "⊶",
     "⊷",
 };
-static const char *const scsh_sp_frames_94[] = {
+static const char *const collar_sp_frames_94[] = {
     "㊂",
     "㊀",
     "㊁",
 };
-static const char *const scsh_sp_frames_95[] = {
+static const char *const collar_sp_frames_95[] = {
     "⧇",
     "⧆",
 };
-static const char *const scsh_sp_frames_96[] = {
+static const char *const collar_sp_frames_96[] = {
     "☗",
     "☖",
 };
-static const char *const scsh_sp_frames_97[] = {
+static const char *const collar_sp_frames_97[] = {
     "▫",
     "▪",
 };
-static const char *const scsh_sp_frames_98[] = {
+static const char *const collar_sp_frames_98[] = {
     "□",
     "■",
 };
-static const char *const scsh_sp_frames_99[] = {
+static const char *const collar_sp_frames_99[] = {
     "▮",
     "▯",
 };
-static const char *const scsh_sp_frames_100[] = {
+static const char *const collar_sp_frames_100[] = {
     "◢",
     "◣",
     "◤",
     "◥",
 };
-static const char *const scsh_sp_frames_101[] = {
+static const char *const collar_sp_frames_101[] = {
     "⣤⣤⠀⠀⠀⠀⠀⠀",
     "⠰⣶⠀⠀⠀⠀⠀⠀",
     "⠀⣿⠀⠀⠀⠀⠀⠀",
@@ -1500,7 +1500,7 @@ static const char *const scsh_sp_frames_101[] = {
     "⡦⠀⠀⠀⠀⠀⠀⢸",
     "⣢⡄⠀⠀⠀⠀⠀⢠",
 };
-static const char *const scsh_sp_frames_102[] = {
+static const char *const collar_sp_frames_102[] = {
     "⣟⠅⠀⠀⠀⠀⠑⢽",
     "⢽⠄⠀⠀⠀⠀⠀⣿",
     "⢽⡇⠀⠀⠀⠀⢸⢕",
@@ -1518,7 +1518,7 @@ static const char *const scsh_sp_frames_102[] = {
     "⢸⢕⠅⠀⠀⠄⢽⡇",
     "⣿⠅⠁⠀⠀⠀⢝⢽",
 };
-static const char *const scsh_sp_frames_103[] = {
+static const char *const collar_sp_frames_103[] = {
     "⠈⠉⠠⣴⡲⡭⠑⣒⣀⠀",
     "⠉⠉⢤⣖⠲⡮⠅⢒⣂⠀",
     "⠉⠁⢴⣖⠲⣮⠍⠒⣒⡀",
@@ -1544,7 +1544,7 @@ static const char *const scsh_sp_frames_103[] = {
     "⠉⠉⠉⢴⣖⡭⢒⣂⠀⠒",
     "⠉⠉⠁⢴⡲⡭⠑⣒⡀⠀",
 };
-static const char *const scsh_sp_frames_104[] = {
+static const char *const collar_sp_frames_104[] = {
     "⠁⠂⠄⡀",
     "⠂⠄⡀⢀",
     "⠄⡀⢀⠠",
@@ -1554,7 +1554,7 @@ static const char *const scsh_sp_frames_104[] = {
     "⠐⠈⠁⠂",
     "⠈⠁⠂⠄",
 };
-static const char *const scsh_sp_frames_105[] = {
+static const char *const collar_sp_frames_105[] = {
     "⡇⡆⡀⡀⡀⡀⡀⡆",
     "⡇⡇⡄⡀⡀⡀⡀⡄",
     "⡆⡇⡆⡀⡀⡀⡀⡀",
@@ -1572,7 +1572,7 @@ static const char *const scsh_sp_frames_105[] = {
     "⡆⡀⡀⡀⡀⡀⡆⡇",
     "⡇⡄⡀⡀⡀⡀⡄⡇",
 };
-static const char *const scsh_sp_frames_106[] = {
+static const char *const collar_sp_frames_106[] = {
     "▉",
     "▊",
     "▋",
@@ -1587,7 +1587,7 @@ static const char *const scsh_sp_frames_106[] = {
     "▊",
     "▉",
 };
-static const char *const scsh_sp_frames_107[] = {
+static const char *const collar_sp_frames_107[] = {
     "⠀⠀⠀",
     "⡇⠀⠀",
     "⣿⠀⠀",
@@ -1602,7 +1602,7 @@ static const char *const scsh_sp_frames_107[] = {
     "⠀⠀⢸",
     "⠀⠀⠀",
 };
-static const char *const scsh_sp_frames_108[] = {
+static const char *const collar_sp_frames_108[] = {
     "⠰⠆",
     "⡱⢎",
     "⡁⢈",
@@ -1612,120 +1612,120 @@ static const char *const scsh_sp_frames_108[] = {
     "⡱⢎",
 };
 
-static const scsh_spinner_t scsh_spinners[] = {
-    { "arc", 100, 6, scsh_sp_frames_0 },
-    { "arrow", 100, 8, scsh_sp_frames_1 },
-    { "arrow3", 120, 6, scsh_sp_frames_2 },
-    { "balloon", 140, 7, scsh_sp_frames_3 },
-    { "balloon2", 120, 7, scsh_sp_frames_4 },
-    { "barberPole", 85, 4, scsh_sp_frames_5 },
-    { "binary", 80, 10, scsh_sp_frames_6 },
-    { "bitRot", 75, 12, scsh_sp_frames_7 },
-    { "bounce", 120, 6, scsh_sp_frames_8 },
-    { "bouncingBar", 80, 16, scsh_sp_frames_9 },
-    { "boxBounce", 120, 4, scsh_sp_frames_10 },
-    { "boxBounce2", 100, 4, scsh_sp_frames_11 },
-    { "braille_1", 100, 4, scsh_sp_frames_12 },
-    { "breatheSmooth", 95, 8, scsh_sp_frames_13 },
-    { "cascade", 60, 14, scsh_sp_frames_14 },
-    { "chevronStream", 85, 4, scsh_sp_frames_15 },
-    { "collider", 60, 19, scsh_sp_frames_16 },
-    { "columns", 60, 26, scsh_sp_frames_17 },
-    { "crossToggle", 200, 2, scsh_sp_frames_18 },
-    { "cylonPhosphor", 55, 24, scsh_sp_frames_19 },
-    { "default", 80, 9, scsh_sp_frames_20 },
-    { "diagswipe", 60, 16, scsh_sp_frames_21 },
-    { "dolphinLeap", 60, 20, scsh_sp_frames_22 },
-    { "dominoRun", 65, 22, scsh_sp_frames_23 },
-    { "dots", 80, 10, scsh_sp_frames_24 },
-    { "dots10", 80, 7, scsh_sp_frames_25 },
-    { "dots11", 100, 8, scsh_sp_frames_26 },
-    { "dots12", 80, 56, scsh_sp_frames_27 },
-    { "dots13", 80, 8, scsh_sp_frames_28 },
-    { "dots14", 80, 12, scsh_sp_frames_29 },
-    { "dots2", 80, 8, scsh_sp_frames_30 },
-    { "dots3", 80, 10, scsh_sp_frames_31 },
-    { "dots4", 80, 14, scsh_sp_frames_32 },
-    { "dots5", 80, 17, scsh_sp_frames_33 },
-    { "dots6", 80, 24, scsh_sp_frames_34 },
-    { "dots9", 80, 8, scsh_sp_frames_35 },
-    { "dotsCircle", 80, 8, scsh_sp_frames_36 },
-    { "doubleHelix", 80, 5, scsh_sp_frames_37 },
-    { "dqpb", 100, 4, scsh_sp_frames_38 },
-    { "equalizer", 75, 16, scsh_sp_frames_39 },
-    { "escalator", 75, 8, scsh_sp_frames_40 },
-    { "fillsweep", 100, 11, scsh_sp_frames_41 },
-    { "fireflies", 85, 16, scsh_sp_frames_42 },
-    { "flip", 70, 12, scsh_sp_frames_43 },
-    { "gradientSweep", 100, 9, scsh_sp_frames_44 },
-    { "gravityBounce", 75, 12, scsh_sp_frames_45 },
-    { "growHorizontal", 120, 12, scsh_sp_frames_46 },
-    { "growVertical", 120, 10, scsh_sp_frames_47 },
-    { "hamburger", 100, 3, scsh_sp_frames_48 },
-    { "heartbeat", 70, 16, scsh_sp_frames_49 },
-    { "inchworm", 70, 24, scsh_sp_frames_50 },
-    { "jump", 100, 7, scsh_sp_frames_51 },
-    { "jumpingBeans", 100, 6, scsh_sp_frames_52 },
-    { "lemniscate", 65, 16, scsh_sp_frames_53 },
-    { "lifeLoop", 110, 8, scsh_sp_frames_54 },
-    { "line", 130, 4, scsh_sp_frames_55 },
-    { "line2", 100, 6, scsh_sp_frames_56 },
-    { "matrixRain", 75, 8, scsh_sp_frames_57 },
-    { "metaball", 85, 8, scsh_sp_frames_58 },
-    { "newtonCradle", 75, 12, scsh_sp_frames_59 },
-    { "noise", 100, 3, scsh_sp_frames_60 },
-    { "orbit", 100, 8, scsh_sp_frames_61 },
-    { "orbitPair", 85, 6, scsh_sp_frames_62 },
-    { "pendulum", 48, 120, scsh_sp_frames_63 },
-    { "pendulumSwing", 65, 16, scsh_sp_frames_64 },
-    { "pipe", 100, 8, scsh_sp_frames_65 },
-    { "pong", 80, 30, scsh_sp_frames_66 },
-    { "progressBar", 50, 44, scsh_sp_frames_67 },
-    { "progressbar", 80, 11, scsh_sp_frames_68 },
-    { "progressbar_2", 100, 16, scsh_sp_frames_69 },
-    { "pulse", 180, 5, scsh_sp_frames_70 },
-    { "pulseOrbit", 100, 24, scsh_sp_frames_71 },
-    { "quantumPacket", 65, 20, scsh_sp_frames_72 },
-    { "radarSweep", 80, 12, scsh_sp_frames_73 },
-    { "ricochet", 55, 42, scsh_sp_frames_74 },
-    { "ripple", 85, 8, scsh_sp_frames_75 },
-    { "rollingLine", 80, 8, scsh_sp_frames_76 },
-    { "roundabout", 100, 4, scsh_sp_frames_77 },
-    { "sand", 80, 35, scsh_sp_frames_78 },
-    { "scan", 70, 10, scsh_sp_frames_79 },
-    { "seesaw", 70, 16, scsh_sp_frames_80 },
-    { "shaded", 80, 11, scsh_sp_frames_81 },
-    { "simpleDots", 400, 4, scsh_sp_frames_82 },
-    { "simpleDotsScrolling", 200, 6, scsh_sp_frames_83 },
-    { "sineWave", 75, 8, scsh_sp_frames_84 },
-    { "slimeHop", 70, 18, scsh_sp_frames_85 },
-    { "snake", 80, 16, scsh_sp_frames_86 },
-    { "solarSystem", 65, 24, scsh_sp_frames_87 },
-    { "squareCorners", 180, 4, scsh_sp_frames_88 },
-    { "star", 70, 6, scsh_sp_frames_89 },
-    { "tankTread", 80, 4, scsh_sp_frames_90 },
-    { "thinking", 400, 4, scsh_sp_frames_91 },
-    { "tide", 75, 16, scsh_sp_frames_92 },
-    { "toggle", 200, 2, scsh_sp_frames_93 },
-    { "toggle10", 200, 3, scsh_sp_frames_94 },
-    { "toggle11", 200, 2, scsh_sp_frames_95 },
-    { "toggle12", 200, 2, scsh_sp_frames_96 },
-    { "toggle2", 200, 2, scsh_sp_frames_97 },
-    { "toggle3", 200, 2, scsh_sp_frames_98 },
-    { "toggle5", 200, 2, scsh_sp_frames_99 },
-    { "triangle", 50, 4, scsh_sp_frames_100 },
-    { "tumbleBlock", 75, 20, scsh_sp_frames_101 },
-    { "twinLasers", 60, 16, scsh_sp_frames_102 },
-    { "warpDrive", 55, 24, scsh_sp_frames_103 },
-    { "wave", 100, 8, scsh_sp_frames_104 },
-    { "waveChain", 65, 16, scsh_sp_frames_105 },
-    { "whar", 100, 13, scsh_sp_frames_106 },
-    { "wipe", 100, 13, scsh_sp_frames_107 },
-    { "xBloom", 95, 7, scsh_sp_frames_108 },
+static const collar_spinner_t collar_spinners[] = {
+    { "arc", 100, 6, collar_sp_frames_0 },
+    { "arrow", 100, 8, collar_sp_frames_1 },
+    { "arrow3", 120, 6, collar_sp_frames_2 },
+    { "balloon", 140, 7, collar_sp_frames_3 },
+    { "balloon2", 120, 7, collar_sp_frames_4 },
+    { "barberPole", 85, 4, collar_sp_frames_5 },
+    { "binary", 80, 10, collar_sp_frames_6 },
+    { "bitRot", 75, 12, collar_sp_frames_7 },
+    { "bounce", 120, 6, collar_sp_frames_8 },
+    { "bouncingBar", 80, 16, collar_sp_frames_9 },
+    { "boxBounce", 120, 4, collar_sp_frames_10 },
+    { "boxBounce2", 100, 4, collar_sp_frames_11 },
+    { "braille_1", 100, 4, collar_sp_frames_12 },
+    { "breatheSmooth", 95, 8, collar_sp_frames_13 },
+    { "cascade", 60, 14, collar_sp_frames_14 },
+    { "chevronStream", 85, 4, collar_sp_frames_15 },
+    { "collider", 60, 19, collar_sp_frames_16 },
+    { "columns", 60, 26, collar_sp_frames_17 },
+    { "crossToggle", 200, 2, collar_sp_frames_18 },
+    { "cylonPhosphor", 55, 24, collar_sp_frames_19 },
+    { "default", 80, 9, collar_sp_frames_20 },
+    { "diagswipe", 60, 16, collar_sp_frames_21 },
+    { "dolphinLeap", 60, 20, collar_sp_frames_22 },
+    { "dominoRun", 65, 22, collar_sp_frames_23 },
+    { "dots", 80, 10, collar_sp_frames_24 },
+    { "dots10", 80, 7, collar_sp_frames_25 },
+    { "dots11", 100, 8, collar_sp_frames_26 },
+    { "dots12", 80, 56, collar_sp_frames_27 },
+    { "dots13", 80, 8, collar_sp_frames_28 },
+    { "dots14", 80, 12, collar_sp_frames_29 },
+    { "dots2", 80, 8, collar_sp_frames_30 },
+    { "dots3", 80, 10, collar_sp_frames_31 },
+    { "dots4", 80, 14, collar_sp_frames_32 },
+    { "dots5", 80, 17, collar_sp_frames_33 },
+    { "dots6", 80, 24, collar_sp_frames_34 },
+    { "dots9", 80, 8, collar_sp_frames_35 },
+    { "dotsCircle", 80, 8, collar_sp_frames_36 },
+    { "doubleHelix", 80, 5, collar_sp_frames_37 },
+    { "dqpb", 100, 4, collar_sp_frames_38 },
+    { "equalizer", 75, 16, collar_sp_frames_39 },
+    { "escalator", 75, 8, collar_sp_frames_40 },
+    { "fillsweep", 100, 11, collar_sp_frames_41 },
+    { "fireflies", 85, 16, collar_sp_frames_42 },
+    { "flip", 70, 12, collar_sp_frames_43 },
+    { "gradientSweep", 100, 9, collar_sp_frames_44 },
+    { "gravityBounce", 75, 12, collar_sp_frames_45 },
+    { "growHorizontal", 120, 12, collar_sp_frames_46 },
+    { "growVertical", 120, 10, collar_sp_frames_47 },
+    { "hamburger", 100, 3, collar_sp_frames_48 },
+    { "heartbeat", 70, 16, collar_sp_frames_49 },
+    { "inchworm", 70, 24, collar_sp_frames_50 },
+    { "jump", 100, 7, collar_sp_frames_51 },
+    { "jumpingBeans", 100, 6, collar_sp_frames_52 },
+    { "lemniscate", 65, 16, collar_sp_frames_53 },
+    { "lifeLoop", 110, 8, collar_sp_frames_54 },
+    { "line", 130, 4, collar_sp_frames_55 },
+    { "line2", 100, 6, collar_sp_frames_56 },
+    { "matrixRain", 75, 8, collar_sp_frames_57 },
+    { "metaball", 85, 8, collar_sp_frames_58 },
+    { "newtonCradle", 75, 12, collar_sp_frames_59 },
+    { "noise", 100, 3, collar_sp_frames_60 },
+    { "orbit", 100, 8, collar_sp_frames_61 },
+    { "orbitPair", 85, 6, collar_sp_frames_62 },
+    { "pendulum", 48, 120, collar_sp_frames_63 },
+    { "pendulumSwing", 65, 16, collar_sp_frames_64 },
+    { "pipe", 100, 8, collar_sp_frames_65 },
+    { "pong", 80, 30, collar_sp_frames_66 },
+    { "progressBar", 50, 44, collar_sp_frames_67 },
+    { "progressbar", 80, 11, collar_sp_frames_68 },
+    { "progressbar_2", 100, 16, collar_sp_frames_69 },
+    { "pulse", 180, 5, collar_sp_frames_70 },
+    { "pulseOrbit", 100, 24, collar_sp_frames_71 },
+    { "quantumPacket", 65, 20, collar_sp_frames_72 },
+    { "radarSweep", 80, 12, collar_sp_frames_73 },
+    { "ricochet", 55, 42, collar_sp_frames_74 },
+    { "ripple", 85, 8, collar_sp_frames_75 },
+    { "rollingLine", 80, 8, collar_sp_frames_76 },
+    { "roundabout", 100, 4, collar_sp_frames_77 },
+    { "sand", 80, 35, collar_sp_frames_78 },
+    { "scan", 70, 10, collar_sp_frames_79 },
+    { "seesaw", 70, 16, collar_sp_frames_80 },
+    { "shaded", 80, 11, collar_sp_frames_81 },
+    { "simpleDots", 400, 4, collar_sp_frames_82 },
+    { "simpleDotsScrolling", 200, 6, collar_sp_frames_83 },
+    { "sineWave", 75, 8, collar_sp_frames_84 },
+    { "slimeHop", 70, 18, collar_sp_frames_85 },
+    { "snake", 80, 16, collar_sp_frames_86 },
+    { "solarSystem", 65, 24, collar_sp_frames_87 },
+    { "squareCorners", 180, 4, collar_sp_frames_88 },
+    { "star", 70, 6, collar_sp_frames_89 },
+    { "tankTread", 80, 4, collar_sp_frames_90 },
+    { "thinking", 400, 4, collar_sp_frames_91 },
+    { "tide", 75, 16, collar_sp_frames_92 },
+    { "toggle", 200, 2, collar_sp_frames_93 },
+    { "toggle10", 200, 3, collar_sp_frames_94 },
+    { "toggle11", 200, 2, collar_sp_frames_95 },
+    { "toggle12", 200, 2, collar_sp_frames_96 },
+    { "toggle2", 200, 2, collar_sp_frames_97 },
+    { "toggle3", 200, 2, collar_sp_frames_98 },
+    { "toggle5", 200, 2, collar_sp_frames_99 },
+    { "triangle", 50, 4, collar_sp_frames_100 },
+    { "tumbleBlock", 75, 20, collar_sp_frames_101 },
+    { "twinLasers", 60, 16, collar_sp_frames_102 },
+    { "warpDrive", 55, 24, collar_sp_frames_103 },
+    { "wave", 100, 8, collar_sp_frames_104 },
+    { "waveChain", 65, 16, collar_sp_frames_105 },
+    { "whar", 100, 13, collar_sp_frames_106 },
+    { "wipe", 100, 13, collar_sp_frames_107 },
+    { "xBloom", 95, 7, collar_sp_frames_108 },
 };
-static const int scsh_spinner_count = 109;
+static const int collar_spinner_count = 109;
 
-static const char *const scsh_sfw_labels[] = {
+static const char *const collar_sfw_labels[] = {
     "Embellishing...",
     "Contemplating...",
     "Ruminating...",
@@ -2151,9 +2151,9 @@ static const char *const scsh_sfw_labels[] = {
     "Considering a career change...",
     "Rereading the requirements...",
 };
-static const int scsh_sfw_label_count = 424;
+static const int collar_sfw_label_count = 424;
 
-static const char *const scsh_nsfw_labels[] = {
+static const char *const collar_nsfw_labels[] = {
     "Soliciting headpats...",
     "Collarposting...",
     "Praisebaiting...",
@@ -2304,6 +2304,6 @@ static const char *const scsh_nsfw_labels[] = {
     "Reading the smut between the docs...",
     "Considering going feral...",
 };
-static const int scsh_nsfw_label_count = 149;
+static const int collar_nsfw_label_count = 149;
 
-#endif /* SCSH_SPINNERS_DATA_H */
+#endif /* COLLAR_SPINNERS_DATA_H */

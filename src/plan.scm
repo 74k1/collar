@@ -11,12 +11,12 @@
         (srfi 4))
 
 ;;; ---------------------------------------------------------------------------
-;;; Durable workspace plan (.scsh/plan.sexp)
+;;; Durable workspace plan (.collar/plan.sexp)
 ;;; ---------------------------------------------------------------------------
 
 (define (plan-file-path)
-  (or (get-environment-variable "SCSH_PLAN")
-      (make-pathname (list (current-directory) ".scsh") "plan.sexp")))
+  (or (get-environment-variable "COLLAR_PLAN")
+      (make-pathname (list (current-directory) ".collar") "plan.sexp")))
 
 (define (plan-load)
   (let ((form (read-sexp-file (plan-file-path))))
@@ -50,7 +50,7 @@
 
 ;; Run a short shell verification command (60s cap). Returns (cons exit-code output-str).
 (define (run-verify-shell-cmd cmd)
-  (let* ((argv (list (or (get-environment-variable "SCSH_BASH_BIN") (sys-default-bash)) "-lc" cmd))
+  (let* ((argv (list (or (get-environment-variable "COLLAR_BASH_BIN") (sys-default-bash)) "-lc" cmd))
          (proc (proc-spawn argv '() #t #f)))
     (if (not proc)
         (cons 127 "failed to spawn verification shell")
@@ -105,11 +105,11 @@
   (display
    (string-append
     "Usage:\n"
-    "  scsh plan add '<text>' [--id ID] [--requires '<kb-sexp>'] [--verify-kb '<kb-sexp>'] [--verify-cmd '<cmd>']\n"
-    "  scsh plan start <id>\n"
-    "  scsh plan done <id>\n"
-    "  scsh plan show\n"
-    "  scsh plan clear\n")))
+    "  collar plan add '<text>' [--id ID] [--requires '<kb-sexp>'] [--verify-kb '<kb-sexp>'] [--verify-cmd '<cmd>']\n"
+    "  collar plan start <id>\n"
+    "  collar plan done <id>\n"
+    "  collar plan show\n"
+    "  collar plan clear\n")))
 
 (define (plan-main args)
   (if (null? args)
@@ -233,18 +233,18 @@
           (else (plan-usage) 1)))))
 
 ;;; ---------------------------------------------------------------------------
-;;; Verification-gated autonomous goals ($SCSH_SESSION/goal.sexp or .scsh/goal.sexp)
+;;; Verification-gated autonomous goals ($COLLAR_SESSION/goal.sexp or .collar/goal.sexp)
 ;;; ---------------------------------------------------------------------------
 
 (define (goal-file-path #!optional (session-dir #f))
-  (let ((sd (or session-dir (get-environment-variable "SCSH_SESSION"))))
+  (let ((sd (or session-dir (get-environment-variable "COLLAR_SESSION"))))
     (if (and sd (> (string-length sd) 0))
         (make-pathname sd "goal.sexp")
-        (make-pathname (list (current-directory) ".scsh") "goal.sexp"))))
+        (make-pathname (list (current-directory) ".collar") "goal.sexp"))))
 
 (define (goal-load #!optional (session-dir #f))
   (let* ((p1 (goal-file-path session-dir))
-         (p2 (make-pathname (list (current-directory) ".scsh") "goal.sexp"))
+         (p2 (make-pathname (list (current-directory) ".collar") "goal.sexp"))
          (form (or (read-sexp-file p1) (and (not (string=? p1 p2)) (read-sexp-file p2)))))
     (if (and (pair? form) (eq? (car form) 'goal-v1))
         (cdr form)
@@ -273,7 +273,7 @@
 ;; Returns: 'none | (list 'passed receipt) | (list 'continue prompt delay-sec) | (list 'exhausted msg)
 (define (goal-verify-and-advance! #!optional (session-dir #f))
   (let* ((p1 (goal-file-path session-dir))
-         (p2 (make-pathname (list (current-directory) ".scsh") "goal.sexp"))
+         (p2 (make-pathname (list (current-directory) ".collar") "goal.sexp"))
          (path (if (file-exists? p1) p1 (if (file-exists? p2) p2 p1)))
          (g (goal-load session-dir)))
     (if (or (not g) (not (eq? (sexp-ref g 'status 'inactive) 'active)))
@@ -328,9 +328,9 @@
   (display
    (string-append
     "Usage:\n"
-    "  scsh goal set --objective '<text>' [--verify '<shell-cmd>'] [--verify-kb '<sexp>'] [--max-turns N] [--interval SEC]\n"
-    "  scsh goal status\n"
-    "  scsh goal clear\n")))
+    "  collar goal set --objective '<text>' [--verify '<shell-cmd>'] [--verify-kb '<sexp>'] [--max-turns N] [--interval SEC]\n"
+    "  collar goal status\n"
+    "  collar goal clear\n")))
 
 (define (goal-main args)
   (if (null? args)
@@ -393,7 +393,7 @@
                    0))))
           ((string=? cmd "clear")
            (let ((p1 (goal-file-path))
-                 (p2 (make-pathname (list (current-directory) ".scsh") "goal.sexp")))
+                 (p2 (make-pathname (list (current-directory) ".collar") "goal.sexp")))
              (when (file-exists? p1) (delete-file p1))
              (when (file-exists? p2) (delete-file p2))
              (display "goal cleared\n")

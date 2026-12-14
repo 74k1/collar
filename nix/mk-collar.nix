@@ -1,15 +1,15 @@
-# Configurable scsh wrapper with zero-shell-overhead C execv shim.
+# Configurable collar wrapper with zero-shell-overhead C execv shim.
 #
 # Secrets never enter the Nix store: `secretEnv` and `providers.<p>.apiKeyFile`
 # must be runtime paths (e.g. /run/agenix/...) and are validated at eval time.
-# Secret files are read lazily inside scsh only when making an API request, so
+# Secret files are read lazily inside collar only when making an API request, so
 # frame-0 startup latency stays unaffected even with multiple secret files.
 {
   lib,
   stdenv,
   writeText,
-  scshCore,
-  name ? "scsh",
+  collarCore,
+  name ? "collar",
   shell ? "bash",
   settings ? {
     spinner = "random";
@@ -28,14 +28,14 @@
 }:
 
 assert lib.assertMsg (builtins.match "[a-zA-Z][a-zA-Z0-9_-]*" name != null)
-  "scsh: name must be a command name (letters, digits, _ or -), got \"${name}\"";
+  "collar: name must be a command name (letters, digits, _ or -), got \"${name}\"";
 assert lib.assertMsg (builtins.isString shell && shell != "")
-  "scsh: shell must be a non-empty string";
+  "collar: shell must be a non-empty string";
 
 let
   runtimePath = what: path:
     lib.throwIf (lib.isPath path || lib.hasPrefix builtins.storeDir (toString path))
-      "scsh: ${what} must be a runtime path (e.g. config.age.secrets.<name>.path); a store path would leak the secret"
+      "collar: ${what} must be a runtime path (e.g. config.age.secrets.<name>.path); a store path would leak the secret"
       (toString path);
 
   escapeStr = s:
@@ -49,7 +49,7 @@ let
     else if builtins.isList v then "(" + lib.concatMapStringsSep " " toSexp v + ")"
     else if builtins.isAttrs v then
       "(" + lib.concatStringsSep " " (lib.mapAttrsToList (k: val: "(${escapeStr k} . ${toSexp val})") v) + ")"
-    else throw "scsh: unsupported config value type";
+    else throw "collar: unsupported config value type";
 
   checkedSecretEnv = lib.mapAttrs
     (var: path: runtimePath "secretEnv.${var}" path)
@@ -61,7 +61,7 @@ let
       lib.mapAttrs
         (pname: pcfg:
           if pcfg ? apiKey then
-            throw "scsh: providers.${pname}.apiKey must not contain an inline secret; use apiKeyFile with a runtime path"
+            throw "collar: providers.${pname}.apiKey must not contain an inline secret; use apiKeyFile with a runtime path"
           else
             (removeAttrs pcfg [ "apiKeyFile" ])
             // lib.optionalAttrs (pcfg ? apiKeyFile && pcfg.apiKeyFile != null) {
@@ -70,7 +70,7 @@ let
         providers;
 
   configSexp = writeText "${name}-config.sexp" ''
-    (scsh-config-v1
+    (collar-config-v1
       (name . ${escapeStr name})
       (shell . ${escapeStr shell})
       (default-provider . ${toSexp defaultProvider})
@@ -91,22 +91,22 @@ let
 
     int main(int argc, char **argv) {
         (void)argc;
-        setenv("SCSH_DECLARED_CONFIG", SCSH_CONFIG_PATH, 0);
-        setenv("SCSH_BIN_NAME", SCSH_NAME, 0);
-        if (SCSH_EXTRA_PATH[0] != '\0') {
+        setenv("COLLAR_DECLARED_CONFIG", COLLAR_CONFIG_PATH, 0);
+        setenv("COLLAR_BIN_NAME", COLLAR_NAME, 0);
+        if (COLLAR_EXTRA_PATH[0] != '\0') {
             const char *old = getenv("PATH");
-            size_t len = strlen(SCSH_EXTRA_PATH) + (old ? strlen(old) + 2 : 1);
+            size_t len = strlen(COLLAR_EXTRA_PATH) + (old ? strlen(old) + 2 : 1);
             char *buf = malloc(len);
             if (buf != NULL) {
                 if (old != NULL && old[0] != '\0')
-                    snprintf(buf, len, "%s:%s", SCSH_EXTRA_PATH, old);
+                    snprintf(buf, len, "%s:%s", COLLAR_EXTRA_PATH, old);
                 else
-                    snprintf(buf, len, "%s", SCSH_EXTRA_PATH);
+                    snprintf(buf, len, "%s", COLLAR_EXTRA_PATH);
                 setenv("PATH", buf, 1);
             }
         }
-        execv(SCSH_CORE_BIN, argv);
-        perror("scsh: execv");
+        execv(COLLAR_CORE_BIN, argv);
+        perror("collar: execv");
         return 127;
     }
   '';
@@ -115,16 +115,16 @@ assert builtins.deepSeq checkedSecretEnv true;
 assert builtins.deepSeq checkedProviders true;
 stdenv.mkDerivation {
   pname = name;
-  version = scshCore.version;
+  version = collarCore.version;
   dontUnpack = true;
 
   buildPhase = ''
     runHook preBuild
     $CC -O2 -Wall -Wextra -Werror \
-      -DSCSH_CONFIG_PATH='"${configSexp}"' \
-      -DSCSH_NAME='"${name}"' \
-      -DSCSH_CORE_BIN='"${scshCore}/bin/scsh-core"' \
-      -DSCSH_EXTRA_PATH='"${extraPath}"' \
+      -DCOLLAR_CONFIG_PATH='"${configSexp}"' \
+      -DCOLLAR_NAME='"${name}"' \
+      -DCOLLAR_CORE_BIN='"${collarCore}/bin/collar-core"' \
+      -DCOLLAR_EXTRA_PATH='"${extraPath}"' \
       ${shimSource} -o "${name}"
     runHook postBuild
   '';
@@ -136,7 +136,7 @@ stdenv.mkDerivation {
     runHook postInstall
   '';
 
-  meta = scshCore.meta // {
+  meta = collarCore.meta // {
     mainProgram = name;
   };
 }

@@ -115,14 +115,14 @@
       ((string=? scenario "freehand-edit")
        (if (= turn-num 1)
            (let ((cmd (string-append
-                       "printf '{\"items\":[{\"role\":\"user\",\"content\":\"PRUNED_MARKER\"}]}\\n' > \"$SCSH_TRANSCRIPT\"; echo ran-bash")))
+                       "printf '{\"items\":[{\"role\":\"user\",\"content\":\"PRUNED_MARKER\"}]}\\n' > \"$COLLAR_TRANSCRIPT\"; echo ran-bash")))
              (send-sse-response out (anthropic-tool-events "bash" "toolu_1" cmd)))
            (let ((saw-pruned? (str-contains? body "PRUNED_MARKER")))
              (send-sse-response out (anthropic-text-events (if saw-pruned? "DONE_EDITED" "MISSING_EDIT"))))))
       ((string=? scenario "rollback-400")
        (cond
          ((= turn-num 1)
-          (let ((cmd "m=\"BAD_\"\"FOR_\"\"API\"; printf '{\"items\":[{\"role\":\"user\",\"content\":\"%s\"}]}\\n' \"$m\" > \"$SCSH_TRANSCRIPT\"; echo broke-it"))
+          (let ((cmd "m=\"BAD_\"\"FOR_\"\"API\"; printf '{\"items\":[{\"role\":\"user\",\"content\":\"%s\"}]}\\n' \"$m\" > \"$COLLAR_TRANSCRIPT\"; echo broke-it"))
             (send-sse-response out (anthropic-tool-events "bash" "toolu_bad" cmd))))
          ((and (= turn-num 2) (str-contains? body "BAD_FOR_API"))
           (send-error-response out 400 "rejected invalid edited transcript"))

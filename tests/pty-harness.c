@@ -160,8 +160,8 @@ static int run_smoke(char **argv) {
         fprintf(stderr, "smoke FAIL: missing rail glyph ┃ in initial frame\n");
         goto fail;
     }
-    if (!strstr(buf, "\xe2\x96\x88")) { /* █ ANSI Shadow logo */
-        fprintf(stderr, "smoke FAIL: missing ANSI Shadow logo in initial frame\n");
+    if (strstr(buf, "\xe2\x96\x88")) { /* the mark is braille; no block glyphs */
+        fprintf(stderr, "smoke FAIL: ornament in the initial frame\n");
         goto fail;
     }
 
@@ -178,7 +178,7 @@ static int run_smoke(char **argv) {
     /* Send /help to populate transcript with copyable Markdown text */
     len = 0; buf[0] = '\0';
     write_all(master, "/help\r");
-    if (!read_until(master, buf, 262144, &len, "scsh commands", 2000)) {
+    if (!read_until(master, buf, 262144, &len, "alt+enter", 2000)) {
         fprintf(stderr, "smoke FAIL: /help output not rendered (got %zu bytes)\n", len);
         for (size_t i = 0; i < len && i < 600; i++) {
             unsigned char c = (unsigned char)buf[i];
@@ -189,9 +189,9 @@ static int run_smoke(char **argv) {
         goto fail;
     }
 
-    /* Synthetic SGR mouse drag across row 11 cols 4..20, then release -> auto-copy OSC 52 + Copied! */
+    /* Synthetic SGR mouse drag across row 14 cols 4..20 (help text), then release -> auto-copy OSC 52 + Copied! */
     len = 0; buf[0] = '\0';
-    write_all(master, "\x1b[<0;4;11M\x1b[<32;20;11M\x1b[<0;20;11m");
+    write_all(master, "\x1b[<0;4;14M\x1b[<32;20;14M\x1b[<0;20;14m");
     if (!read_until(master, buf, 262144, &len, "Copied!", 2000)) {
         fprintf(stderr, "smoke FAIL: mouse selection auto-copy did not flash Copied!\n");
         goto fail;
@@ -211,11 +211,11 @@ static int run_smoke(char **argv) {
     write_all(master, "\x1b");
     usleep(80000);
 
-    /* Open /models picker via Ctrl+L (\x0c), verify slider + Ctrl+S hint, close with Esc */
+    /* Open /models picker via Alt+M, verify slider + Ctrl+S hint, close with Esc */
     len = 0; buf[0] = '\0';
-    write_all(master, "\x0c");
+    write_all(master, "\x1bm");
     if (!read_until(master, buf, 262144, &len, "Ctrl+S save as default", 2000)) {
-        fprintf(stderr, "smoke FAIL: Ctrl+L did not open /models picker\n");
+        fprintf(stderr, "smoke FAIL: Alt+M did not open /models picker\n");
         goto fail;
     }
     write_all(master, "\x1b");
@@ -236,20 +236,6 @@ static int run_smoke(char **argv) {
     write_all(master, "/model\r");
     if (!read_until(master, buf, 262144, &len, "Unknown command", 2000)) {
         fprintf(stderr, "smoke FAIL: /model should be removed\n");
-        goto fail;
-    }
-
-    /* Verify Ctrl+T toggles thinking independently of Ctrl+O */
-    len = 0; buf[0] = '\0';
-    write_all(master, "\x14");
-    if (!read_until(master, buf, 262144, &len, "Thinking hidden", 2000)) {
-        fprintf(stderr, "smoke FAIL: Ctrl+T did not toggle thinking (default uncollapsed)\n");
-        goto fail;
-    }
-    len = 0; buf[0] = '\0';
-    write_all(master, "\x0f");
-    if (!read_until(master, buf, 262144, &len, "Tools expanded", 2000)) {
-        fprintf(stderr, "smoke FAIL: Ctrl+O did not toggle tools (default collapsed)\n");
         goto fail;
     }
 

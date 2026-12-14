@@ -3,7 +3,7 @@
 ;;;; Inspired by Zhang et al. (arXiv:2512.24601) and Autolith's docs/agent-reference/rlm.org:
 ;;;; keeps massive files/logs outside transcript.json via slice, search, bounded
 ;;;; stateless `infer`, and multiplexed `poll(2)` concurrent `map` with strict
-;;;; shared call/token/depth budgets and automatic rollup into $SCSH_SESSION/meter.json.
+;;;; shared call/token/depth budgets and automatic rollup into $COLLAR_SESSION/meter.json.
 
 (import (chicken base)
         (chicken file)
@@ -21,13 +21,13 @@
 
 (define (rlm-session-dir cfg)
   (or (cfg-session-dir cfg)
-      (get-environment-variable "SCSH_SESSION")
-      (let ((d (make-pathname (list (scsh-state-dir) "rlm") (number->string (sys-getpid)))))
+      (get-environment-variable "COLLAR_SESSION")
+      (let ((d (make-pathname (list (collar-state-dir) "rlm") (number->string (sys-getpid)))))
         (mkdir-p-mode! d #o700)
         d)))
 
 (define (rlm-rollup-meter! session-dir model in-tok cached-tok out-tok)
-  (let* ((mpath (or (get-environment-variable "SCSH_METER")
+  (let* ((mpath (or (get-environment-variable "COLLAR_METER")
                     (make-pathname session-dir "meter.json")))
          (existing (let ((s (read-file-string mpath)))
                      (and s (json-parse-safe s))))
@@ -71,7 +71,7 @@
        (vector `(("role" . "user") ("content" . ,user-msg)))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; `scsh rlm slice` and `scsh rlm search` (zero-LLM external context inspection)
+;;; `collar rlm slice` and `collar rlm search` (zero-LLM external context inspection)
 ;;; ---------------------------------------------------------------------------
 
 (define (rlm-cmd-slice args)
@@ -150,7 +150,7 @@
                        (loop (+ i 1) found))))))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; `scsh rlm infer` (single bounded stateless sub-inference)
+;;; `collar rlm infer` (single bounded stateless sub-inference)
 ;;; ---------------------------------------------------------------------------
 
 (define (parse-slice-spec spec)
@@ -181,8 +181,8 @@
           ((and (string=? (car xs) "--max-depth") (pair? (cdr xs)))
            (set! max-depth (max 1 (min 8 (or (string->number (cadr xs)) 4)))) (loop (cddr xs)))
           (else (loop (cdr xs))))))
-    (let ((depth (or (and (get-environment-variable "SCSH_RLM_DEPTH")
-                          (string->number (get-environment-variable "SCSH_RLM_DEPTH")))
+    (let ((depth (or (and (get-environment-variable "COLLAR_RLM_DEPTH")
+                          (string->number (get-environment-variable "COLLAR_RLM_DEPTH")))
                      0)))
       (cond
         ((not prompt)
@@ -224,7 +224,7 @@
                      0))))))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; `scsh rlm map` — concurrent multiplexed poll(2) fan-out with shared budget
+;;; `collar rlm map` — concurrent multiplexed poll(2) fan-out with shared budget
 ;;; ---------------------------------------------------------------------------
 
 (define (rlm-cmd-map cfg args)
@@ -382,11 +382,11 @@
   (display
    (string-append
     "Usage:\n"
-    "  scsh rlm slice  --file PATH [--start N --len M | --lines A:B]\n"
-    "  scsh rlm search --file PATH --pattern REGEX [--max-matches N] [--context K]\n"
-    "  scsh rlm infer  --prompt '...' [--file PATH] [--slice S:L] [--stdin] [--model M] [--max-tokens N]\n"
-    "  scsh rlm map    --prompt '...' [--concurrency N] [--max-calls K] [--max-tokens T] [--jsonl] [files...]\n"
-    "  scsh rlm trace  <trace-id>\n")))
+    "  collar rlm slice  --file PATH [--start N --len M | --lines A:B]\n"
+    "  collar rlm search --file PATH --pattern REGEX [--max-matches N] [--context K]\n"
+    "  collar rlm infer  --prompt '...' [--file PATH] [--slice S:L] [--stdin] [--model M] [--max-tokens N]\n"
+    "  collar rlm map    --prompt '...' [--concurrency N] [--max-calls K] [--max-tokens T] [--jsonl] [files...]\n"
+    "  collar rlm trace  <trace-id>\n")))
 
 (define (rlm-main cfg args)
   (if (null? args)

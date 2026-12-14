@@ -1,4 +1,4 @@
-;;;; main.scm — scsh whole-program entry point & fast subcommand router.
+;;;; main.scm — collar whole-program entry point & fast subcommand router.
 ;;;;
 ;;;; Compiles all 11 flat modules into a single optimized CHICKEN 5 native ELF
 ;;;; binary with zero external egg dependencies and minimal cold-start overhead.
@@ -16,43 +16,44 @@
 (include "agent.scm")
 (include "tui.scm")
 
-(define (scsh-usage)
+(define (collar-usage)
   (display
    (string-append
-    "scsh " *scsh-version* " — minimal single-shell Scheme TUI agent harness\n\n"
-    "Usage:\n"
-    "  scsh [options]                 Launch fullscreen TUI\n"
-    "  scsh -p '<prompt>' [options]   Headless single-shell Freehand run\n"
-    "  scsh kb <subcmd> ...           Symbolic S-exp KB (assert/retract/rule/query/why/conflicts/note/dump)\n"
-    "  scsh rlm <subcmd> ...          Recursive Language Model (slice/search/infer/map/trace)\n"
-    "  scsh plan <subcmd> ...         Durable workspace plan (add/start/done/show/clear)\n"
-    "  scsh goal <subcmd> ...         Verification-gated autonomous goal (set/status/clear)\n\n"
-    "Options:\n"
-    "  -s, --shell <name>             Singular shell tool (default: bash; e.g. nu, zsh, sh)\n"
-    "  -m, --model <id>               Model identifier\n"
-    "      --provider <name>          anthropic | openrouter | codex | claude-code | openai | <custom>\n"
-    "      --thinking <level>         off | minimal | low | medium | high | xhigh | max\n"
-    "      --base-url <url>           Override API base URL\n"
-    "      --spinner <name|random>    Working spinner (all 109 pi-agent spinners)\n"
-    "      --label <text|random>      Working label\n"
-    "      --no-nsfw                  Restrict thinking labels to SFW pool\n"
-    "      --session <dir>            Explicit session directory\n"
-    "  -p, --print <prompt>           Run headlessly and print final response\n"
-    "  -v, --version                  Print version\n"
-    "  -h, --help                     Show this help\n")))
+    "collar " *collar-version* " - one shell, the model's own memory, and a meter\n\n"
+    "usage: collar [options]                  fullscreen, when stdin and stdout are a terminal\n"
+    "       collar [options] -p <prompt>      run once: the answer on stdout, nothing else\n"
+    "       <command> | collar [-p <prompt>]  stdin is the prompt, or is appended to it\n"
+    "       collar sessions [--json]          id, age, turns, name, cwd; newest first\n"
+    "       collar kb | rlm | plan | goal     programs the model reaches through its one shell\n\n"
+    "  -p, --print <prompt>     run headless\n"
+    "      --json               with a prompt: one JSON object per event (pipe it to jq)\n"
+    "  -c, --continue [id]      continue the latest session of this directory, or <id>\n"
+    "      --resume [id]        the same; fullscreen and without an id it asks which\n"
+    "  -m, --model <id>\n"
+    "      --provider <name>    anthropic | openrouter | codex | claude-code | openai | <custom>\n"
+    "      --thinking <level>   off | minimal | low | medium | high | xhigh | max\n"
+    "      --base-url <url>\n"
+    "  -s, --shell <name>       the one tool (default bash)\n"
+    "      --session <dir>      use this directory as the session\n"
+    "      --spinner <name|random>, --label <text|random>, --no-nsfw\n"
+    "  -v, --version\n"
+    "  -h, --help\n\n"
+    "exit status: 0 answered, 1 failed.  See collar(1).\n")))
 
-(define (scsh-main args)
+(define (collar-main args)
   (cond
     ((and (pair? args) (or (string=? (car args) "-v") (string=? (car args) "--version")))
-     (display (string-append "scsh " *scsh-version* "\n"))
+     (display (string-append "collar " *collar-version* "\n"))
      0)
     ((and (pair? args) (or (string=? (car args) "-h") (string=? (car args) "--help")))
-     (scsh-usage)
+     (collar-usage)
      0)
     ((and (pair? args) (string=? (car args) "_inert-tool"))
      (claude-inert-tool-main (cdr args)))
     ((and (pair? args) (string=? (car args) "_claude-relay"))
      (claude-relay-main (cdr args)))
+    ((and (pair? args) (string=? (car args) "sessions"))
+     (sessions-main (cdr args)))
     ((and (pair? args) (string=? (car args) "kb"))
      (kb-main (cdr args)))
     ((and (pair? args) (string=? (car args) "plan"))
@@ -63,9 +64,17 @@
      (let ((cfg (load-config '())))
        (rlm-main cfg (cdr args))))
     (else
-     (let ((cfg (load-config args)))
-       (if (cfg-print-prompt cfg)
-           (agent-run-headless! cfg (cfg-print-prompt cfg))
+     ;; A prompt can come from -p, from stdin, or both (stdin is appended: `git diff | h -p review`).
+     ;; With a prompt we run once and print the answer; without one we need a terminal.
+     (let* ((cfg (load-config args))
+            (piped (and (stdin-piped?) (read-all-stdin)))
+            (piped (and piped (> (string-length (str-trim piped)) 0) piped))
+            (p (cfg-print-prompt cfg))
+            (prompt (cond ((and p piped) (string-append p "\n\n" piped))
+                          (p p)
+                          (else piped))))
+       (if prompt
+           (agent-run-headless! cfg prompt)
            (tui-main cfg))))))
 
-(exit (scsh-main (command-line-arguments)))
+(exit (collar-main (command-line-arguments)))

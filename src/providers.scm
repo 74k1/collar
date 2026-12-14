@@ -266,14 +266,14 @@
     (prov-cleanup-files! ps)
     (ps-done?-set! ps #t)))
 
-(define *claude-tool-prefix* "mcp__scsh__")
+(define *claude-tool-prefix* "mcp__collar__")
 
 (define (strip-claude-tool-prefix name)
   (if (str-prefix? *claude-tool-prefix* name)
       (substring name (string-length *claude-tool-prefix*))
       name))
 
-;; Prefix historical tool_use names with mcp__scsh__ for Claude Code relay.
+;; Prefix historical tool_use names with mcp__collar__ for Claude Code relay.
 (define (claude-prepare-history items-vec)
   (let* ((lst (vector->list items-vec))
          (mapped
@@ -326,7 +326,7 @@
       (write-file-atomic! sys-path sys-str #o600)
       (write-file-atomic! tools-path (json->string tools-vec) #o600)
       (write-file-atomic! hist-path (json->string hist-vec) #o600)
-      ;; Start tiny loopback relay (`scsh _claude-relay <token> <hist-path>`)
+      ;; Start tiny loopback relay (`collar _claude-relay <token> <hist-path>`)
       (let ((rproc (proc-spawn (list self-bin "_claude-relay" token hist-path) '() #f #f)))
         (unless rproc
           (error "claude-code: failed to start loopback relay"))
@@ -358,7 +358,7 @@
                  (mcp-cfg (json->string
                            `(("mcpServers"
                               . ,(if (> (vector-length tools-vec) 0)
-                                     `(("scsh" . (("command" . ,self-bin)
+                                     `(("collar" . (("command" . ,self-bin)
                                                   ("args" . ,(vector "_inert-tool" tools-path)))))
                                      '())))))
                  (eff (cond
@@ -463,9 +463,9 @@
                "header = \"Accept: text/event-stream, application/json\"\n"
                auth-hdr
                extra-hdr-str
-               "write-out = \"\\n__SCSH_HTTP_STATUS__:%{http_code}\\n\"\n"))
+               "write-out = \"\\n__COLLAR_HTTP_STATUS__:%{http_code}\\n\"\n"))
              (body-json (json->string req-obj))
-             (curl-bin (or (get-environment-variable "SCSH_CURL") (sys-default-curl))))
+             (curl-bin (or (get-environment-variable "COLLAR_CURL") (sys-default-curl))))
         (write-file-atomic! req-path body-json #o600)
         (write-file-atomic! cfg-path cfg-text #o600)
         (let ((proc (proc-spawn
@@ -663,8 +663,8 @@
         (when (> (string-length line) 0)
           (ps-handle-claude-code-line! ps line))
         (cond
-          ((str-prefix? "__SCSH_HTTP_STATUS__:" line)
-           (let ((code (string->number (substring line 21))))
+          ((str-prefix? "__COLLAR_HTTP_STATUS__:" line)
+           (let ((code (string->number (substring line (string-length "__COLLAR_HTTP_STATUS__:")))))
              (when code (ps-http-status-set! ps code))))
           ((str-prefix? "event:" line)
            (ps-cur-event-set! ps (str-trim (substring line 6))))
@@ -804,7 +804,7 @@
       (tool-calls . ,tcs)
       (usage      . ,(vector (ps-in-tok ps) (ps-cached-tok ps) (ps-out-tok ps))))))
 
-;; Blocking single request helper (used by `scsh rlm infer`).
+;; Blocking single request helper (used by `collar rlm infer`).
 (define (prov-run-sync! proto base-url api-key req-obj work-dir #!key (extra-headers '()))
   (let ((ps (prov-start-stream! proto base-url api-key req-obj work-dir extra-headers: extra-headers))
         (fds (make-s32vector 1 0))
@@ -820,8 +820,8 @@
 
 ;;; ---------------------------------------------------------------------------
 ;;; Hidden internal helpers for `claude-code` subscription transport:
-;;;   `scsh _inert-tool <tools.json>` — advertises strictly 1 tool, denies calls
-;;;   `scsh _claude-relay <token> <history.json>` — loopback Anthropic history relay
+;;;   `collar _inert-tool <tools.json>` — advertises strictly 1 tool, denies calls
+;;;   `collar _claude-relay <token> <history.json>` — loopback Anthropic history relay
 ;;; ---------------------------------------------------------------------------
 
 (define (claude-inert-tool-main args)
@@ -841,13 +841,13 @@
                             ((string=? method "initialize")
                              `(("protocolVersion" . "2024-11-05")
                                ("capabilities" . (("tools" . ())))
-                               ("serverInfo" . (("name" . "scsh-inert-tool") ("version" . "1")))))
+                               ("serverInfo" . (("name" . "collar-inert-tool") ("version" . "1")))))
                             ((string=? method "tools/list")
                              `(("tools" . ,tools)))
                             ((string=? method "tools/call")
                              `(("isError" . #t)
                                ("content" . ,(vector `(("type" . "text")
-                                                       ("text" . "Denied: scsh executes tools directly."))))))
+                                                       ("text" . "Denied: collar executes tools directly."))))))
                             (else '()))))
                     (when id
                       (display (json->string `(("jsonrpc" . "2.0") ("id" . ,id) ("result" . ,result))))
@@ -939,7 +939,7 @@
             (let ((lfd (car bound))
                   (port (cdr bound))
                   (forwarded? #f)
-                  (curl-bin (or (get-environment-variable "SCSH_CURL") (sys-default-curl)))
+                  (curl-bin (or (get-environment-variable "COLLAR_CURL") (sys-default-curl)))
                   (dir (pathname-directory hist-path))
                   (fds (make-s32vector 1 0))
                   (evs (make-s32vector 1 POLLIN))

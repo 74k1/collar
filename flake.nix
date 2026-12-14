@@ -1,5 +1,5 @@
 {
-  description = "scsh — minimal single-shell Scheme TUI agent harness (Freehand PoC)";
+  description = "collar — minimal single-shell Scheme TUI agent harness (Freehand PoC)";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -20,19 +20,19 @@
           pkgs = nixpkgs.legacyPackages.${system};
         in
         rec {
-          scsh-core = pkgs.callPackage ./nix/scsh.nix { source = self; };
-          scsh = self.lib.mkScsh { inherit pkgs; };
-          default = scsh;
+          collar-core = pkgs.callPackage ./nix/collar.nix { source = self; };
+          collar = self.lib.mkCollar { inherit pkgs; };
+          default = collar;
         });
 
-      lib.mkScsh = { pkgs, ... }@args:
-        pkgs.callPackage ./nix/mk-scsh.nix ({
-          scshCore = self.packages.${pkgs.stdenv.hostPlatform.system}.scsh-core;
+      lib.mkCollar = { pkgs, ... }@args:
+        pkgs.callPackage ./nix/mk-collar.nix ({
+          collarCore = self.packages.${pkgs.stdenv.hostPlatform.system}.collar-core;
         } // removeAttrs args [ "pkgs" ]);
 
       templates.default = {
-        path = ./templates/scsh;
-        description = "A config flake that builds your own configured scsh";
+        path = ./templates/collar;
+        description = "A config flake that builds your own configured collar";
       };
 
       devShells = forAllSystems (system:
@@ -54,10 +54,10 @@
       checks = forAllSystems (system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          core = self.packages.${system}.scsh-core;
+          core = self.packages.${system}.collar-core;
         in
         {
-          scsh-package-configured = self.lib.mkScsh {
+          collar-package-configured = self.lib.mkCollar {
             inherit pkgs;
             name = "fh";
             shell = "nu";
@@ -79,13 +79,13 @@
             };
           };
 
-          scsh-runtime-path-guards =
+          collar-runtime-path-guards =
             let
-              secretStore = builtins.tryEval (self.lib.mkScsh {
+              secretStore = builtins.tryEval (self.lib.mkCollar {
                 inherit pkgs;
                 secretEnv.LEAK = "${self}/Makefile";
               });
-              providerStore = builtins.tryEval (self.lib.mkScsh {
+              providerStore = builtins.tryEval (self.lib.mkCollar {
                 inherit pkgs;
                 providers.bad = {
                   baseUrl = "http://localhost";
@@ -93,7 +93,7 @@
                   apiKeyFile = "${self}/Makefile";
                 };
               });
-              inlineKey = builtins.tryEval (self.lib.mkScsh {
+              inlineKey = builtins.tryEval (self.lib.mkCollar {
                 inherit pkgs;
                 providers.bad = {
                   baseUrl = "http://localhost";
@@ -103,15 +103,15 @@
               });
             in
             if secretStore.success then
-              throw "scsh: mkScsh accepted a store path for secretEnv"
+              throw "collar: mkCollar accepted a store path for secretEnv"
             else if providerStore.success then
-              throw "scsh: mkScsh accepted a store path for providers.*.apiKeyFile"
+              throw "collar: mkCollar accepted a store path for providers.*.apiKeyFile"
             else if inlineKey.success then
-              throw "scsh: mkScsh accepted an inline providers.*.apiKey"
+              throw "collar: mkCollar accepted an inline providers.*.apiKey"
             else
-              pkgs.runCommand "scsh-runtime-path-guards" { } "mkdir -p $out";
+              pkgs.runCommand "collar-runtime-path-guards" { } "mkdir -p $out";
 
-          scsh-unit-tests = pkgs.runCommand "scsh-unit-tests"
+          collar-unit-tests = pkgs.runCommand "collar-unit-tests"
             {
               nativeBuildInputs = [
                 pkgs.chicken pkgs.gcc pkgs.gnumake pkgs.bash pkgs.curl pkgs.coreutils
@@ -121,43 +121,43 @@
             cp -r ${self} src
             chmod -R u+w src
             cd src
-            rm -rf scsh scsh-core build
+            rm -rf collar collar-core build
             make test \
               CSC="${pkgs.chicken}/bin/csc" \
-              SCSH_DEFAULT_CURL="${pkgs.curl}/bin/curl" \
-              SCSH_DEFAULT_BASH="${pkgs.bash}/bin/bash"
+              COLLAR_DEFAULT_CURL="${pkgs.curl}/bin/curl" \
+              COLLAR_DEFAULT_BASH="${pkgs.bash}/bin/bash"
             mkdir -p "$out"
           '';
 
-          scsh-tui-smoke = pkgs.runCommand "scsh-tui-smoke"
+          collar-tui-smoke = pkgs.runCommand "collar-tui-smoke"
             {
               nativeBuildInputs = [
                 pkgs.bash pkgs.coreutils pkgs.util-linux pkgs.chicken pkgs.gcc
-                core self.packages.${system}.scsh
+                core self.packages.${system}.collar
               ];
             } ''
             export HOME="$TMPDIR"
             cp -r ${self} src
             chmod -R u+w src
             cd src
-            bash ./tests/tui-smoke.sh "${core}/bin/scsh"
-            bash ./tests/tui-smoke.sh "${self.packages.${system}.scsh}/bin/scsh"
+            bash ./tests/tui-smoke.sh "${core}/bin/collar"
+            bash ./tests/tui-smoke.sh "${self.packages.${system}.collar}/bin/collar"
             mkdir -p "$out"
           '';
 
-          scsh-startup-bench = pkgs.runCommand "scsh-startup-bench"
+          collar-startup-bench = pkgs.runCommand "collar-startup-bench"
             {
               nativeBuildInputs = [
                 pkgs.bash pkgs.coreutils pkgs.gcc
-                core self.packages.${system}.scsh
+                core self.packages.${system}.collar
               ];
             } ''
             export HOME="$TMPDIR"
             cp -r ${self} src
             chmod -R u+w src
             cd src
-            bash ./tests/startup-bench.sh "${core}/bin/scsh"
-            bash ./tests/startup-bench.sh "${self.packages.${system}.scsh}/bin/scsh"
+            bash ./tests/startup-bench.sh "${core}/bin/collar"
+            bash ./tests/startup-bench.sh "${self.packages.${system}.collar}/bin/collar"
             mkdir -p "$out"
           '';
         });

@@ -1,4 +1,4 @@
-;;;; run-tests.scm — Comprehensive unit & mock-API integration tests for scsh.
+;;;; run-tests.scm — Comprehensive unit & mock-API integration tests for collar.
 
 (include "sys.scm")
 (include "text.scm")
@@ -341,9 +341,9 @@
          "Here's the comparison of the three mechanisms:\n\n"
          "| Mechanism | Command / Location | Scope & lifetime | Best for | Provenance / Notes |\n"
          "| :--- | :--- | :---: | ---: | --- |\n"
-         "| **KB** | `scsh kb` | workspace + global | facts & rules | `why` proof trees |\n"
-         "| **RLM** | `scsh rlm` | session traces | large files | pipe \\| escaped |\n"
-         "| **Plan** | `scsh plan` | `.scsh/plan.sexp` | multi-step | `:receipt` |\n\n"
+         "| **KB** | `collar kb` | workspace + global | facts & rules | `why` proof trees |\n"
+         "| **RLM** | `collar rlm` | session traces | large files | pipe \\| escaped |\n"
+         "| **Plan** | `collar plan` | `.collar/plan.sexp` | multi-step | `:receipt` |\n\n"
          "> quoted | pipe\n> ---\n\n"
          "```scheme\n(display \"streaming\")\n```\n"))
        (n (string-length stream-doc))
@@ -421,7 +421,7 @@
 (let ((cfg (load-config '())))
   (apply-config-sexp!
    cfg
-   '(scsh-config-v1
+   '(collar-config-v1
       (default-provider . "example-provider")
       (default-model . "DeepSeek-V4.1-Flash-TF")
       (providers . (("example-provider" . (("baseUrl" . "https://llm.example.com/v1")
@@ -439,7 +439,7 @@
   (set-environment-variable! "TEST_EXAMPLE_KEY" "sk-from-env")
   (apply-config-sexp!
    cfg
-   '(scsh-config-v1
+   '(collar-config-v1
       (default-provider . "example-provider")
       (providers . (("example-provider" . (("baseUrl" . "https://llm.example.com/v1")
                                    ("api" . "openai-chat")
@@ -454,12 +454,12 @@
 ;;; ---------------------------------------------------------------------------
 
 (let* ((tmp-root (or (get-environment-variable "TMPDIR") "/tmp"))
-       (tmp (make-pathname tmp-root (string-append "scsh-test-" (number->string (sys-getpid)))))
+       (tmp (make-pathname tmp-root (string-append "collar-test-" (number->string (sys-getpid)))))
        (kb-path (make-pathname tmp "kb.sexp"))
        (plan-path (make-pathname tmp "plan.sexp")))
   (mkdir-p-mode! tmp #o700)
-  (set-environment-variable! "SCSH_KB" kb-path)
-  (set-environment-variable! "SCSH_PLAN" plan-path)
+  (set-environment-variable! "COLLAR_KB" kb-path)
+  (set-environment-variable! "COLLAR_PLAN" plan-path)
   (set-environment-variable! "XDG_DATA_HOME" (make-pathname tmp "xdg-data"))
   (set-environment-variable! "XDG_CONFIG_HOME" (make-pathname tmp "xdg-config"))
   (set-environment-variable! "XDG_STATE_HOME" (make-pathname tmp "xdg-state"))
@@ -479,7 +479,7 @@
     (check-equal "saved default model" (vector-ref defs 1) "gpt-5.3-codex")
     (check-equal "saved default thinking" (vector-ref defs 2) "high"))
 
-  ;; Lazy AGENTS.md discovery (root -> subdir order + SCSH_NO_AGENTS_MD)
+  ;; Lazy AGENTS.md discovery (root -> subdir order + COLLAR_NO_AGENTS_MD)
   (let* ((repo (make-pathname tmp "agents-repo"))
          (sub (make-pathname repo "sub")))
     (mkdir-p-mode! (make-pathname repo ".git") #o700)
@@ -491,9 +491,9 @@
                   (and (str-contains? sec "ROOT_RULE") (str-contains? sec "SUB_RULE")))
       (check-true "AGENTS.md orders root before subdir"
                   (< (str-index-of sec "ROOT_RULE") (str-index-of sec "SUB_RULE"))))
-    (set-environment-variable! "SCSH_NO_AGENTS_MD" "1")
-    (check-equal "SCSH_NO_AGENTS_MD disables discovery" (load-agents-md-section sub) "")
-    (unset-environment-variable! "SCSH_NO_AGENTS_MD"))
+    (set-environment-variable! "COLLAR_NO_AGENTS_MD" "1")
+    (check-equal "COLLAR_NO_AGENTS_MD disables discovery" (load-agents-md-section sub) "")
+    (unset-environment-variable! "COLLAR_NO_AGENTS_MD"))
 
   ;; Assert facts & transitive rule
   (with-output-to-string (lambda () (kb-main '("assert" "(depends web api)" "--id" "f1" "--source" "arch.md:4"))))
@@ -514,7 +514,7 @@
   (let ((rc (with-output-to-string
               (lambda ()
                 (kb-main '("rule" "r-bad1" "(p ?x)" ":-" "(not (q ?x))"))))))
-    (check-true "stratified single negation allowed" (str-contains? rc "defined rule")))
+    (check-true "stratified single negation allowed" (str-contains? rc "r-bad1")))
   (let ((rc (kb-main '("rule" "r-bad2" "(q ?x)" ":-" "(p ?x)"))))
     (check-equal "negative dependency cycle rejected" rc 1))
 
@@ -540,9 +540,9 @@
   (check-equal "plan summary pill shows 1/1" (plan-summary-pill) "plan 1/1")
 
   ;;; 8. End-to-End Mock API Integration Tests (Freehand edit, HTTP 400 rollback, RLM, Goal)
-  (let ((scsh-bin (if (file-exists? "./scsh") "./scsh" "scsh"))
+  (let ((collar-bin (if (file-exists? "./collar") "./collar" "collar"))
         (mock-bin "./build/mock-server"))
-    (when (and (file-exists? scsh-bin) (file-exists? mock-bin))
+    (when (and (file-exists? collar-bin) (file-exists? mock-bin))
       (let ((run-with-mock
              (lambda (port scenario max-reqs fn)
                (let* ((cap (make-pathname tmp (string-append "cap-" scenario)))
@@ -592,7 +592,7 @@
        (lambda (cap)
          (let* ((sdir (make-pathname tmp "sess-edit"))
                 (res (capture-cmd
-                      (list scsh-bin "-p" "edit my transcript"
+                      (list collar-bin "-p" "edit my transcript"
                             "--provider" "anthropic"
                             "--base-url" "http://127.0.0.1:18921"
                             "--session" sdir)
@@ -610,7 +610,7 @@
        (lambda (cap)
          (let* ((sdir (make-pathname tmp "sess-rollback"))
                 (res (capture-cmd
-                      (list scsh-bin "-p" "break transcript"
+                      (list collar-bin "-p" "break transcript"
                             "--provider" "anthropic"
                             "--base-url" "http://127.0.0.1:18922"
                             "--session" sdir)
@@ -627,19 +627,19 @@
         (write-file-atomic! f1 "line1\nALPHA_DATA needle here\nline3\n" #o644)
         (write-file-atomic! f2 "BETA_DATA payload\n" #o644)
         (write-file-atomic! f3 "GAMMA_DATA payload\n" #o644)
-        (let ((sl (capture-cmd (list scsh-bin "rlm" "slice" "--file" f1 "--lines" "2:2") '()))
-              (sr (capture-cmd (list scsh-bin "rlm" "search" "--file" f1 "--pattern" "needle") '())))
+        (let ((sl (capture-cmd (list collar-bin "rlm" "slice" "--file" f1 "--lines" "2:2") '()))
+              (sr (capture-cmd (list collar-bin "rlm" "search" "--file" f1 "--pattern" "needle") '())))
           (check-true "rlm slice extracts line 2" (str-contains? (cdr sl) "ALPHA_DATA"))
           (check-true "rlm search matches pattern" (str-contains? (cdr sr) "2: ALPHA_DATA")))
         (run-with-mock
          18923 "rlm" 6
          (lambda (cap)
-           (let* ((env `(("SCSH_SESSION" . ,sdir)
-                         ("SCSH_PROVIDER" . "openai")
-                         ("SCSH_BASE_URL" . "http://127.0.0.1:18923/v1")
+           (let* ((env `(("COLLAR_SESSION" . ,sdir)
+                         ("COLLAR_PROVIDER" . "openai")
+                         ("COLLAR_BASE_URL" . "http://127.0.0.1:18923/v1")
                          ("OPENAI_API_KEY" . "test-key")))
-                  (inf (capture-cmd (list scsh-bin "rlm" "infer" "--prompt" "summarize" "--file" f1) env))
-                  (mp  (capture-cmd (list scsh-bin "rlm" "map" "--prompt" "classify" "--concurrency" "2" "--max-calls" "2" f1 f2 f3) env))
+                  (inf (capture-cmd (list collar-bin "rlm" "infer" "--prompt" "summarize" "--file" f1) env))
+                  (mp  (capture-cmd (list collar-bin "rlm" "map" "--prompt" "classify" "--concurrency" "2" "--max-calls" "2" f1 f2 f3) env))
                   (meter (json-parse-safe (or (read-file-string (make-pathname sdir "meter.json")) ""))))
              (check-equal "rlm infer exit 0" (car inf) 0)
              (check-true "rlm infer returned answer + trace"
@@ -659,18 +659,18 @@
          (let* ((sdir (make-pathname tmp "sess-goal"))
                 (flag (make-pathname (current-directory) "goal-passed.flag")))
            (when (file-exists? flag) (delete-file flag))
-           (capture-cmd (list scsh-bin "goal" "set"
+           (capture-cmd (list collar-bin "goal" "set"
                               "--objective" "create goal-passed.flag"
                               "--verify" "test -f goal-passed.flag"
                               "--max-turns" "4")
-                        `(("SCSH_SESSION" . ,sdir)))
+                        `(("COLLAR_SESSION" . ,sdir)))
            (let* ((res (capture-cmd
-                        (list scsh-bin "-p" "finish the goal"
+                        (list collar-bin "-p" "finish the goal"
                               "--provider" "anthropic"
                               "--base-url" "http://127.0.0.1:18924"
                               "--session" sdir)
                         '(("ANTHROPIC_API_KEY" . "test-key"))))
-                  (gst (capture-cmd (list scsh-bin "goal" "status") `(("SCSH_SESSION" . ,sdir)))))
+                  (gst (capture-cmd (list collar-bin "goal" "status") `(("COLLAR_SESSION" . ,sdir)))))
              (check-equal "e2e goal-loop exit 0" (car res) 0)
              (check-true "e2e goal-loop finished after creating flag" (str-contains? (cdr res) "GOAL_DONE"))
              (check-true "e2e goal marked verified" (str-contains? (cdr gst) "status: verified"))
@@ -679,7 +679,7 @@
       ;; 8e. Claude Code _inert-tool JSON-RPC responder, OAuth callback parser & loopback bind
       (let* ((tpath (make-pathname tmp "inert-tools.json"))
              (_ (write-file-atomic! tpath (json->string (vector (prov-tool-schema 'claude-code "bash"))) #o600))
-             (proc (proc-spawn (list scsh-bin "_inert-tool" tpath) '() #f #t)))
+             (proc (proc-spawn (list collar-bin "_inert-tool" tpath) '() #f #t)))
         (check-true "_inert-tool spawned" (and proc #t))
         (when proc
           (let ((pid (vector-ref proc 0))
@@ -699,7 +699,7 @@
                      (fd-close! rfd)
                      (proc-wait-nb pid)
                      (let ((out (apply string-append (reverse chunks))))
-                       (check-true "_inert-tool initialize responds" (str-contains? out "scsh-inert-tool"))
+                       (check-true "_inert-tool initialize responds" (str-contains? out "collar-inert-tool"))
                        (check-true "_inert-tool tools/list advertises bash" (str-contains? out "\"name\":\"bash\""))
                        (check-true "_inert-tool tools/call denies execution" (str-contains? out "\"isError\":true"))))
                     ((string=? c "") (sys-poll fds evs revs 1 50) (rloop chunks))
@@ -750,7 +750,7 @@
                   (str-contains? (strip-terminal-sequences (list-ref dock 1)) "check tests"))
       (check-equal "tui dock queued separates queued rail and prompt" (list-ref dock 2) "")
       (check-true "tui dock queued shows prompt on line 3"
-                  (str-contains? (strip-terminal-sequences (list-ref dock 3)) "Steer"))
+                  (str-contains? (strip-terminal-sequences (list-ref dock 3)) "enter steers"))
       (check-equal "tui dock queued ends with blank line" (list-ref dock 4) "")
       (check-equal "tui dock queued cursor row offset points to prompt" cur-r 3))))
 

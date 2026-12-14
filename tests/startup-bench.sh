@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BIN="${1:-./scsh}"
+BIN="${1:-./collar}"
 RUNS="${2:-20}"
 mkdir -p build
 if [ ! -x build/pty-harness ] || [ tests/pty-harness.c -nt build/pty-harness ]; then

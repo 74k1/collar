@@ -1,24 +1,24 @@
 {
-  description = "My scsh, configured here";
+  description = "My collar, configured here";
 
-  inputs.scsh.url = "path:../..";
+  inputs.collar.url = "path:../..";
 
   # Install: nix profile add .
-  outputs = { scsh, ... }:
+  outputs = { collar, ... }:
     let
       systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
     in
     {
-      packages = scsh.inputs.nixpkgs.lib.genAttrs systems (system:
+      packages = collar.inputs.nixpkgs.lib.genAttrs systems (system:
         let
-          pkgs = scsh.inputs.nixpkgs.legacyPackages.${system};
+          pkgs = collar.inputs.nixpkgs.legacyPackages.${system};
         in
         {
-          default = scsh.lib.mkScsh {
+          default = collar.lib.mkCollar {
             inherit pkgs;
 
             # Every argument is optional; these are the defaults.
-            name = "scsh"; # binary name + ANSI Shadow logo
+            name = "collar"; # binary name + ANSI Shadow logo
             shell = "bash"; # single shell tool: "bash", "nu", "zsh", "sh"
 
             settings = {

@@ -13,39 +13,39 @@
 (define *min-spinner-interval-ms* 40)
 
 (define spinner-count
-  (foreign-lambda* int () "C_return(scsh_spinner_count);"))
+  (foreign-lambda* int () "C_return(collar_spinner_count);"))
 
 (define spinner-name-at
   (foreign-lambda* c-string ((int idx))
-    "C_return((idx >= 0 && idx < scsh_spinner_count) ? scsh_spinners[idx].name : NULL);"))
+    "C_return((idx >= 0 && idx < collar_spinner_count) ? collar_spinners[idx].name : NULL);"))
 
 (define spinner-interval-at
   (foreign-lambda* int ((int idx))
-    "C_return((idx >= 0 && idx < scsh_spinner_count) ? scsh_spinners[idx].interval_ms : 80);"))
+    "C_return((idx >= 0 && idx < collar_spinner_count) ? collar_spinners[idx].interval_ms : 80);"))
 
 (define spinner-frame-count-at
   (foreign-lambda* int ((int idx))
-    "C_return((idx >= 0 && idx < scsh_spinner_count) ? scsh_spinners[idx].frame_count : 0);"))
+    "C_return((idx >= 0 && idx < collar_spinner_count) ? collar_spinners[idx].frame_count : 0);"))
 
 (define spinner-frame-at
   (foreign-lambda* c-string ((int idx) (int f))
-    "if (idx >= 0 && idx < scsh_spinner_count && f >= 0 && f < scsh_spinners[idx].frame_count)
-         C_return(scsh_spinners[idx].frames[f]);
+    "if (idx >= 0 && idx < collar_spinner_count && f >= 0 && f < collar_spinners[idx].frame_count)
+         C_return(collar_spinners[idx].frames[f]);
      C_return(NULL);"))
 
 (define sfw-label-count
-  (foreign-lambda* int () "C_return(scsh_sfw_label_count);"))
+  (foreign-lambda* int () "C_return(collar_sfw_label_count);"))
 
 (define nsfw-label-count
-  (foreign-lambda* int () "C_return(scsh_nsfw_label_count);"))
+  (foreign-lambda* int () "C_return(collar_nsfw_label_count);"))
 
 (define sfw-label-at
   (foreign-lambda* c-string ((int idx))
-    "C_return((idx >= 0 && idx < scsh_sfw_label_count) ? scsh_sfw_labels[idx] : NULL);"))
+    "C_return((idx >= 0 && idx < collar_sfw_label_count) ? collar_sfw_labels[idx] : NULL);"))
 
 (define nsfw-label-at
   (foreign-lambda* c-string ((int idx))
-    "C_return((idx >= 0 && idx < scsh_nsfw_label_count) ? scsh_nsfw_labels[idx] : NULL);"))
+    "C_return((idx >= 0 && idx < collar_nsfw_label_count) ? collar_nsfw_labels[idx] : NULL);"))
 
 ;; Seed PRNG once lazily (only when picking random spinner/label)
 (define *spinner-prng-seeded?* #f)

@@ -1,6 +1,6 @@
-# AGENTS.md — scsh
+# AGENTS.md — collar
 
-`scsh` is a minimal, native-compiled **CHICKEN Scheme 5** fullscreen TUI coding agent harness implementing the Freehand single-shell architecture (strictly one shell tool, mutable native `transcript.json`, per-turn resource meter) with Autolith-inspired CLI subcommands (`kb`, `rlm`, `plan`, `goal`).
+`collar` is a minimal, native-compiled **CHICKEN Scheme 5** fullscreen TUI coding agent harness implementing the Freehand single-shell architecture (strictly one shell tool, mutable native `transcript.json`, per-turn resource meter) with Autolith-inspired CLI subcommands (`kb`, `rlm`, `plan`, `goal`).
 
 ## Architecture & Module Layout
 
@@ -8,29 +8,32 @@ All modules are whole-program `include`d from [src/main.scm](src/main.scm) into 
 
 - `src/sys.scm` — Audited POSIX/TTY/poll(2)/process-group/`SIGWINCH`/wcwidth/SHA-256/loopback-socket C FFI.
 - `src/text.scm` — Zero-egg list/hash helpers, UTF-8, `visible-width`, ANSI/SGR slicing & wrapping, Base64/Base64url, URL encoding, RFC 8259 JSON parser/encoder.
-- `src/config.scm` — Layered S-expression config (Nix `SCSH_DECLARED_CONFIG` → `~/.config/scsh/config.sexp` → env → CLI), lazy secret loading, lazy `AGENTS.md` discovery, Freehand system prompt.
-- `src/auth.scm` — `/login` & `/logout` credential store (`0600` `~/.local/state/scsh/auth.sexp`), PKCE OAuth (`openrouter`, `codex`), `claude` CLI auth (`claude-code`), token refresh, and live model catalog discovery.
+- `src/config.scm` — Layered S-expression config (Nix `COLLAR_DECLARED_CONFIG` → `~/.config/collar/config.sexp` → env → CLI), lazy secret loading, lazy `AGENTS.md` discovery, Freehand system prompt.
+- `src/auth.scm` — `/login` & `/logout` credential store (`0600` `~/.local/state/collar/auth.sexp`), PKCE OAuth (`openrouter`, `codex`), `claude` CLI auth (`claude-code`), token refresh, and live model catalog discovery.
 - `src/spinners_data.h` / `src/spinners.scm` — Read-only C static tables for all 109 spinners and 573 thinking labels (0ms boot cost).
-- `src/render.scm` — `snqn` truecolor palette, ANSI Shadow logo, animated thinking slider, Markdown renderer (`lines` fenced code blocks, aligned box tables), OSC-8 clean-copy markers & cell-aware table selection.
+- `src/render.scm` — `snqn` truecolor palette, thinking slider, Markdown renderer (`lines` fenced code blocks, aligned box tables), OSC-8 clean-copy markers & cell-aware table selection.
 - `src/providers.scm` — Lazy non-blocking `curl -sS -N` SSE client (`0600` `-K` headers, zero keys in `argv`) for Anthropic Messages, OpenAI Chat/OpenRouter, OpenAI Responses, Codex Responses, and Claude Code CLI relay; strictly 1 tool schema.
-- `src/kb.scm` — `scsh kb` stratified Horn/Datalog symbolic KB (`.scsh/kb.sexp`).
-- `src/plan.scm` — `scsh plan` / `scsh goal` durable workspace plans and verification-gated goals.
-- `src/rlm.scm` — `scsh rlm` bounded recursive `slice`/`search`/`infer`/`map`/`trace`.
-- `src/agent.scm` — Singular shell executor, mutable native `transcript.json` with atomic write & HTTP 400 rollback, `[harness]` meter, headless `-p` loop.
-- `src/tui.scm` — Fullscreen alt-screen `poll(2)` TUI, synchronized row-diff painter, SGR mouse auto-copy, rail editor, steering/follow-up queues, `/models` & `/thinking` panels, `/login`.
+- `src/kb.scm` — `collar kb` stratified Horn/Datalog symbolic KB (`.collar/kb.sexp`).
+- `src/plan.scm` — `collar plan` / `collar goal` durable workspace plans and verification-gated goals.
+- `src/rlm.scm` — `collar rlm` bounded recursive `slice`/`search`/`infer`/`map`/`trace`.
+- `src/agent.scm` — Singular shell executor, mutable native `transcript.json` with atomic write & HTTP 400 rollback, `[harness]` meter, sessions (`meta.json`, `collar sessions`, `-c`), headless `-p` loop with `--json` events.
+- `src/tui.scm` — Fullscreen alt-screen `poll(2)` TUI, synchronized row-diff painter, SGR mouse auto-copy, rail editor, steering/follow-up queues, `!` shell mode, `/models` & `/thinking` panels, `/login`, `/resume`.
 
 ## Hard Invariants
 
-1. **Zero external CHICKEN eggs**: Use only CHICKEN 5 core units and standard POSIX C FFI. Keep `Makefile` and `nix/scsh.nix` dependency-free.
+1. **Zero external CHICKEN eggs**: Use only CHICKEN 5 core units and standard POSIX C FFI. Keep `Makefile` and `nix/collar.nix` dependency-free.
 2. **Cold startup (~3–5ms)**: Never spawn subprocesses, make network calls, read secret files, read `auth.sexp`, or scan `AGENTS.md` before frame 0 paints.
 3. **Freehand purity**: Expose strictly **one** shell tool (`bash` by default, swappable via `--shell`) to the LLM. Do not add MCP client machinery, a skill framework, or harness mode states.
 4. **OpenBSD/IBM engineering discipline**: Check every syscall return value, bound buffers, fail closed on malformed inputs, never pass secrets on command lines or into the Nix store, write state/secrets atomically with `0600` inside `0700` dirs, prefer flat simple code (YAGNI).
 5. **TTY safety**: Any fatal path in interactive mode must restore raw termios and leave alt-screen before printing diagnostics.
 
+6. **Unix behaviour**: with a prompt (`-p` or stdin) `collar` is a filter: the answer on stdout, diagnostics on stderr, a meaningful exit status, `--json` for one object per line. Subcommands are quiet on success and print only what a pipe needs. `man/collar.1` documents the whole interface; change it with the code.
+7. **Purpose**: every cell on screen answers a question the operator has. No frames, no logo, no flash for a state that is already visible. The spinners and labels are the one deliberate exception.
+
 ## Build, Test & Verify
 
 ```bash
-make build                                  # build native ./scsh
+make build                                  # build native ./collar
 make test                                   # run unit + mock-API integration tests
 make smoke                                  # PTY smoke test (alt-screen, resize, mouse copy, quit)
 make bench                                  # PTY startup latency benchmark

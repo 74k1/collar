@@ -12,7 +12,7 @@
         (chicken process-context)
         (chicken string))
 
-(define *scsh-version* "0.2.0")
+(define *collar-version* "0.3.0")
 
 (define *thinking-levels* '("off" "minimal" "low" "medium" "high" "xhigh" "max"))
 
@@ -20,13 +20,13 @@
   (and (string? s) (if (member s *thinking-levels*) #t #f)))
 
 ;;; Runtime configuration record (plain vector/defstruct style)
-(define-record-type scsh-config
-  (make-scsh-config name shell provider model base-url thinking
+(define-record-type collar-config
+  (make-collar-config name shell provider model base-url thinking
                     spinner spinner-label nsfw copy-on-select
                     show-hardware-cursor default-timeout-s
                     providers secret-env session-dir print-prompt
-                    api-key-cache secrets-loaded?)
-  scsh-config?
+                    api-key-cache secrets-loaded? json? resume)
+  collar-config?
   (name                 cfg-name                 cfg-name-set!)
   (shell                cfg-shell                cfg-shell-set!)
   (provider             cfg-provider             cfg-provider-set!)
@@ -44,7 +44,9 @@
   (session-dir          cfg-session-dir          cfg-session-dir-set!)
   (print-prompt         cfg-print-prompt         cfg-print-prompt-set!)
   (api-key-cache        cfg-api-key-cache        cfg-api-key-cache-set!)
-  (secrets-loaded?      cfg-secrets-loaded?      cfg-secrets-loaded?-set!))
+  (secrets-loaded?      cfg-secrets-loaded?      cfg-secrets-loaded?-set!)
+  (json?                cfg-json?                cfg-json?-set!)
+  (resume               cfg-resume               cfg-resume-set!))
 
 (define (xdg-dir env-var fallback-rel)
   (let ((v (get-environment-variable env-var)))
@@ -53,14 +55,14 @@
         (let ((home (or (get-environment-variable "HOME") "/tmp")))
           (make-pathname home fallback-rel)))))
 
-(define (scsh-user-config-path)
-  (make-pathname (list (xdg-dir "XDG_CONFIG_HOME" ".config") "scsh") "config.sexp"))
+(define (collar-user-config-path)
+  (make-pathname (list (xdg-dir "XDG_CONFIG_HOME" ".config") "collar") "config.sexp"))
 
-(define (scsh-state-dir)
-  (make-pathname (xdg-dir "XDG_STATE_HOME" ".local/state") "scsh"))
+(define (collar-state-dir)
+  (make-pathname (xdg-dir "XDG_STATE_HOME" ".local/state") "collar"))
 
-(define (scsh-data-dir)
-  (make-pathname (xdg-dir "XDG_DATA_HOME" ".local/share") "scsh"))
+(define (collar-data-dir)
+  (make-pathname (xdg-dir "XDG_DATA_HOME" ".local/share") "collar"))
 
 (define (read-sexp-file path)
   (if (or (not path) (not (file-exists? path)))
@@ -78,7 +80,7 @@
         (if p (cdr p) default))))
 
 (define (apply-config-sexp! cfg form)
-  (when (and (pair? form) (eq? (car form) 'scsh-config-v1))
+  (when (and (pair? form) (eq? (car form) 'collar-config-v1))
     (let ((body (cdr form)))
       (let ((v (sexp-ref body 'name #f)))
         (when (string? v) (cfg-name-set! cfg v)))
@@ -115,11 +117,11 @@
         (when (list? se) (cfg-secret-env-set! cfg se))))))
 
 (define (write-user-config-body! body)
-  (let* ((path (scsh-user-config-path))
+  (let* ((path (collar-user-config-path))
          (dir (pathname-directory path))
          (out-str (call-with-output-string
                     (lambda (p)
-                      (display "(scsh-config-v1" p)
+                      (display "(collar-config-v1" p)
                       (for-each (lambda (entry)
                                   (display "\n  " p)
                                   (write entry p))
@@ -129,8 +131,8 @@
     (write-file-atomic! path out-str #o600)))
 
 (define (read-user-config-body)
-  (let ((existing (read-sexp-file (scsh-user-config-path))))
-    (if (and (pair? existing) (eq? (car existing) 'scsh-config-v1))
+  (let ((existing (read-sexp-file (collar-user-config-path))))
+    (if (and (pair? existing) (eq? (car existing) 'collar-config-v1))
         (cdr existing)
         '())))
 
@@ -179,33 +181,33 @@
 
 ;; Fast boot config loader (reads at most 2 tiny sexp files, zero secret I/O).
 (define (load-config cli-args)
-  (let ((cfg (make-scsh-config
-              (or (get-environment-variable "SCSH_BIN_NAME") "scsh")
+  (let ((cfg (make-collar-config
+              (or (get-environment-variable "COLLAR_BIN_NAME") "collar")
               "bash"
               #f #f #f "off"
               "random" "random"
               #t #t #f 120
-              '() '() #f #f '() #f)))
+              '() '() #f #f '() #f #f #f)))
     ;; 1. Nix declared defaults
-    (let ((decl (get-environment-variable "SCSH_DECLARED_CONFIG")))
+    (let ((decl (get-environment-variable "COLLAR_DECLARED_CONFIG")))
       (when (and decl (> (string-length decl) 0))
         (let ((form (read-sexp-file decl)))
           (when form (apply-config-sexp! cfg form)))))
     ;; 2. User XDG config
-    (let ((user-form (read-sexp-file (scsh-user-config-path))))
+    (let ((user-form (read-sexp-file (collar-user-config-path))))
       (when user-form (apply-config-sexp! cfg user-form)))
     ;; 3. Environment overrides
-    (let ((sh (get-environment-variable "SCSH_SHELL")))
+    (let ((sh (get-environment-variable "COLLAR_SHELL")))
       (when (and sh (> (string-length sh) 0)) (cfg-shell-set! cfg sh)))
-    (let ((pr (get-environment-variable "SCSH_PROVIDER")))
+    (let ((pr (get-environment-variable "COLLAR_PROVIDER")))
       (when (and pr (> (string-length pr) 0)) (cfg-provider-set! cfg pr)))
-    (let ((mo (get-environment-variable "SCSH_MODEL")))
+    (let ((mo (get-environment-variable "COLLAR_MODEL")))
       (when (and mo (> (string-length mo) 0)) (cfg-model-set! cfg mo)))
-    (let ((bu (get-environment-variable "SCSH_BASE_URL")))
+    (let ((bu (get-environment-variable "COLLAR_BASE_URL")))
       (when (and bu (> (string-length bu) 0)) (cfg-base-url-set! cfg bu)))
-    (let ((th (get-environment-variable "SCSH_THINKING")))
+    (let ((th (get-environment-variable "COLLAR_THINKING")))
       (when (valid-thinking-level? th) (cfg-thinking-set! cfg th)))
-    (let ((sd (get-environment-variable "SCSH_SESSION")))
+    (let ((sd (get-environment-variable "COLLAR_SESSION")))
       (when (and sd (> (string-length sd) 0)) (cfg-session-dir-set! cfg sd)))
     ;; 4. CLI flags
     (let loop ((xs cli-args))
@@ -224,6 +226,12 @@
              (when (valid-thinking-level? (cadr xs))
                (cfg-thinking-set! cfg (cadr xs)))
              (loop (cddr xs)))
+            ((string=? a "--json")
+             (cfg-json?-set! cfg #t) (loop (cdr xs)))
+            ((or (string=? a "-c") (string=? a "--continue") (string=? a "--resume"))
+             (if (and (pair? (cdr xs)) (not (str-prefix? "-" (cadr xs))))
+                 (begin (cfg-resume-set! cfg (cadr xs)) (loop (cddr xs)))
+                 (begin (cfg-resume-set! cfg (if (string=? a "--resume") 'pick #t)) (loop (cdr xs)))))
             ((and (string=? a "--spinner") (pair? (cdr xs)))
              (cfg-spinner-set! cfg (cadr xs)) (loop (cddr xs)))
             ((and (string=? a "--label") (pair? (cdr xs)))
@@ -268,7 +276,7 @@
     (or k-inline-val
         (and kf (read-secret-file kf))
         (and (string? ke) (get-environment-variable ke))
-        (get-environment-variable "SCSH_API_KEY")
+        (get-environment-variable "COLLAR_API_KEY")
         "")))
 
 ;; Resolve active (values api-protocol base-url model api-key provider-name extra-headers).
@@ -340,8 +348,8 @@
                      (or (cfg-model cfg) "anthropic/claude-sonnet-4.5")
                      (or ork "")
                      "openrouter"
-                     '(("HTTP-Referer" . "https://github.com/scsh")
-                       ("X-Title" . "scsh"))))
+                     '(("HTTP-Referer" . "https://github.com/collar")
+                       ("X-Title" . "collar"))))
             ((string=? chosen "openai-responses")
              (values 'openai-responses
                      (or (cfg-base-url cfg) "https://api.openai.com/v1")
@@ -397,10 +405,10 @@
     (if (or (not p) (string=? p d)) #f p)))
 
 (define (discover-agents-md-paths #!optional (cwd (current-directory)))
-  (let ((disabled (get-environment-variable "SCSH_NO_AGENTS_MD")))
+  (let ((disabled (get-environment-variable "COLLAR_NO_AGENTS_MD")))
     (if (and disabled (or (string=? disabled "1") (string=? disabled "true")))
         '()
-        (let* ((global-path (make-pathname (list (xdg-dir "XDG_CONFIG_HOME" ".config") "scsh") "AGENTS.md"))
+        (let* ((global-path (make-pathname (list (xdg-dir "XDG_CONFIG_HOME" ".config") "collar") "AGENTS.md"))
                (home (or (get-environment-variable "HOME") ""))
                ;; Walk upward from cwd to repo root (.git / .jj) or HOME or /
                (ancestors
@@ -463,7 +471,7 @@
            "Tool: " shell-name ".\n"
            "Your editable context is stored in " transcript-path ". The framework writes it after every turn. You can edit it to remove, shorten or reorganize anything; if the file changes, your version is what gets sent next. Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work. To view an image, add it as " img-part " to " transcript-path "; you will see it on the next turn.\n"
            "After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, and elapsed time. When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.\n"
-           "Optional local utilities on $SCSH_BIN (callable via " shell-name "): `scsh kb` (persistent S-expression facts, Horn/Datalog rules, `why` proofs, conflict checks), `scsh rlm` (bounded recursive `infer`/`map`/`slice`/`search` over large external files without bloating context), and `scsh plan` / `scsh goal` (durable workspace plans and verification-gated goals)."))
+           "Optional local utilities on $COLLAR_BIN (callable via " shell-name "): `collar kb` (persistent S-expression facts, Horn/Datalog rules, `why` proofs, conflict checks), `collar rlm` (bounded recursive `infer`/`map`/`slice`/`search` over large external files without bloating context), and `collar plan` / `collar goal` (durable workspace plans and verification-gated goals)."))
          (base
           (if interactive?
               (string-append

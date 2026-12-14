@@ -2,8 +2,8 @@
 ;;;; stratified forward-chaining Horn/Datalog inference engine.
 ;;;;
 ;;;; Storage:
-;;;;   Workspace: .scsh/kb.sexp (override via SCSH_KB)
-;;;;   Global:    ${XDG_DATA_HOME:-~/.local/share}/scsh/kb.sexp
+;;;;   Workspace: .collar/kb.sexp (override via COLLAR_KB)
+;;;;   Global:    ${XDG_DATA_HOME:-~/.local/share}/collar/kb.sexp
 ;;;; All files are parsed via data-only `read` (never `eval`) and validated.
 
 (import (chicken base)
@@ -18,11 +18,11 @@
 (define *kb-max-derived-facts*  2048)
 
 (define (kb-workspace-path)
-  (or (get-environment-variable "SCSH_KB")
-      (make-pathname (list (current-directory) ".scsh") "kb.sexp")))
+  (or (get-environment-variable "COLLAR_KB")
+      (make-pathname (list (current-directory) ".collar") "kb.sexp")))
 
 (define (kb-global-path)
-  (make-pathname (scsh-data-dir) "kb.sexp"))
+  (make-pathname (collar-data-dir) "kb.sexp"))
 
 ;;; Data structures:
 ;;;   (kb-v1 (facts . (...)) (rules . (...)) (notes . (...)))
@@ -276,21 +276,21 @@
                    prems))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; CLI entry point: `scsh kb <subcmd> ...`
+;;; CLI entry point: `collar kb <subcmd> ...`
 ;;; ---------------------------------------------------------------------------
 
 (define (kb-usage)
   (display
    (string-append
     "Usage:\n"
-    "  scsh kb assert '<sexp>' [--id ID] [--source SRC] [--basis observation|user|proposal] [--premise ID] [--global]\n"
-    "  scsh kb retract <id> [--global]\n"
-    "  scsh kb rule <id> '<head-sexp>' :- '<body1>' ['<body2>' ...] [--global]\n"
-    "  scsh kb query '<pattern-sexp>'\n"
-    "  scsh kb why <id>\n"
-    "  scsh kb conflicts\n"
-    "  scsh kb note '<text>' [--ref ID] [--global]\n"
-    "  scsh kb dump\n")))
+    "  collar kb assert '<sexp>' [--id ID] [--source SRC] [--basis observation|user|proposal] [--premise ID] [--global]\n"
+    "  collar kb retract <id> [--global]\n"
+    "  collar kb rule <id> '<head-sexp>' :- '<body1>' ['<body2>' ...] [--global]\n"
+    "  collar kb query '<pattern-sexp>'\n"
+    "  collar kb why <id>\n"
+    "  collar kb conflicts\n"
+    "  collar kb note '<text>' [--ref ID] [--global]\n"
+    "  collar kb dump\n")))
 
 (define (kb-main args)
   (if (null? args)
@@ -333,10 +333,10 @@
                                (rules . ,(sexp-ref kb 'rules '()))
                                (notes . ,(sexp-ref kb 'notes '())))))
                    (kb-save-file! path kb2)
-                   (printf "asserted ~A: ~S\n" fid prop)
+                   (printf "~A\n" fid)
                    (let ((conflicts (kb-detect-conflicts (kb-closure (kb-load-merged)))))
                      (when (pair? conflicts)
-                       (printf "WARNING: ~A conflict(s) detected; run `scsh kb conflicts`\n" (length conflicts))))
+                       (fprintf (current-error-port) "kb: ~A conflict(s); see: collar kb conflicts\n" (length conflicts))))
                    0))))
           ((string=? cmd "retract")
            (if (null? rest)
@@ -353,7 +353,6 @@
                        (kb-save-file! path `((facts . ,facts2)
                                              (rules . ,(sexp-ref kb 'rules '()))
                                              (notes . ,(sexp-ref kb 'notes '()))))
-                       (printf "retracted ~A\n" fid)
                        0)))))
           ((string=? cmd "rule")
            (if (< (length rest) 4)
@@ -382,7 +381,7 @@
                             (kb-save-file! path `((facts . ,(sexp-ref kb 'facts '()))
                                                   (rules . ,rules2)
                                                   (notes . ,(sexp-ref kb 'notes '()))))
-                            (printf "defined rule ~A: ~S :- ~S\n" rid head body)
+                            (printf "~A\n" rid)
                             0))))))))
           ((string=? cmd "query")
            (if (null? rest)

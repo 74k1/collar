@@ -1,5 +1,5 @@
-/scsh
-/scsh-core
+/collar
+/collar-core
 /build/
 /result
 /result-*
@@ -10,4 +10,4 @@
 *.c
 !nix/*.c
 !tests/*.c
-.scsh/
+.collar/

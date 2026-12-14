@@ -1,0 +1,313 @@
+.Dd December 14, 2026
+.Dt COLLAR 1
+.Os
+.Sh NAME
+.Nm collar
+.Nd one shell, the model's own memory, and a meter
+.Sh SYNOPSIS
+.Nm
+.Op Fl c Op Ar id
+.Op Fl m Ar model
+.Op Fl s Ar shell
+.Op Fl -provider Ar name
+.Op Fl -thinking Ar level
+.Nm
+.Fl p Ar prompt
+.Op Fl -json
+.Op Fl c Op Ar id
+.Op Ar options
+.Nm
+.Cm sessions
+.Op Fl -json
+.Nm
+.Cm kb | rlm | plan | goal
+.Ar ...
+.Sh DESCRIPTION
+.Nm
+is a harness for a language model.
+It gives the model exactly one tool, a shell; it keeps the conversation in a
+file the model may edit; and after every turn it reports what the run has cost.
+It decides nothing else.
+.Pp
+With a prompt,
+.Nm
+is a filter: it runs once, writes the answer to standard output and exits.
+The prompt comes from
+.Fl p ,
+from standard input, or from both, in which case standard input is appended to
+the prompt.
+Without a prompt, and with a terminal on standard input and output,
+.Nm
+is a fullscreen interface.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl p , -print Ar prompt
+Run once with
+.Ar prompt
+and print the answer.
+.It Fl -json
+With a prompt: write one JSON object per event instead of the answer.
+See
+.Sx JSON EVENTS .
+.It Fl c , -continue Op Ar id
+Continue a session instead of starting one.
+Without
+.Ar id ,
+the latest session started in the current directory, or failing that the latest
+anywhere.
+.Ar id
+is a session id, the tail of one, or a session name.
+.It Fl -resume Op Ar id
+As
+.Fl c ,
+except that fullscreen and without
+.Ar id
+it asks which session.
+.It Fl m , -model Ar id
+The model.
+.It Fl -provider Ar name
+One of
+.Cm anthropic ,
+.Cm openrouter ,
+.Cm openai ,
+.Cm codex ,
+.Cm claude-code ,
+or a provider defined in the configuration file.
+.It Fl -thinking Ar level
+One of
+.Cm off , minimal , low , medium , high , xhigh , max .
+.It Fl -base-url Ar url
+Override the API base URL.
+.It Fl s , -shell Ar name
+The one tool.
+The default is
+.Xr bash 1 .
+.It Fl -session Ar dir
+Use
+.Ar dir
+as the session directory.
+.It Fl -spinner Ar name , Fl -label Ar text , Fl -no-nsfw
+The working spinner and its label.
+Either may be
+.Cm random .
+.It Fl v , -version
+Print the version.
+.It Fl h , -help
+Print a summary of the above.
+.El
+.Sh COMMANDS
+These are ordinary programs.
+The model reaches them through its shell, which is why it needs no second tool.
+.Bl -tag -width Ds
+.It Cm sessions Op Fl -json
+List sessions, newest first, one per line: id, age, turns, name and directory,
+separated by tabs.
+With
+.Fl -json ,
+one object per line.
+.It Cm kb Ar subcommand
+Symbolic memory: facts, Horn rules, and the proofs that connect them.
+.Cm assert
+prints the id of the new fact and nothing else.
+Facts live in
+.Pa .collar/kb.sexp .
+.It Cm rlm Ar subcommand
+Recursive calls over data that stays on disk:
+.Cm slice , search , infer , map , trace .
+.It Cm plan Ar subcommand , Cm goal Ar subcommand
+Durable plans and verification-gated goals.
+.El
+.Sh INTERACTIVE USE
+The screen is one column.
+A rail marks what you said and where you type.
+A command the model ran is one row: a mark and the command.
+A failed command also shows the last line it printed.
+The last line shows the directory, the session, the context size, tokens in and
+out, the cost, and the model that is answering.
+.Ss Keys
+.Bl -tag -width "Alt+Enter" -compact
+.It Enter
+Send.
+While the model works: steer.
+The message is delivered after the command that is running.
+.It Alt+Enter
+Queue the message for when the run is over.
+.It Up
+In an empty prompt: take queued messages back.
+.It Esc
+Cancel the run.
+.It Ctrl+O
+Unfold commands and their output.
+.It Ctrl+T
+Unfold thinking.
+.It Alt+M
+Choose a model.
+In the list, Ctrl+S saves the default and Alt+R fetches the list again.
+.It Alt+T
+Cycle the thinking level.
+.It Ctrl+L
+Redraw, and return to the live line.
+.It Ctrl+C
+Clear the prompt; twice to leave.
+.It Ctrl+D
+Leave.
+.El
+.Ss Commands
+.Bl -tag -width "/thinking [level]" -compact
+.It /models Op Ar filter
+Choose a model.
+.It /thinking Op Ar level
+Choose a thinking level.
+.It /login Op Ar provider
+Sign in.
+.It /logout Op Ar provider
+Sign out.
+.It /resume Op Ar id
+Open another session.
+.It /name Op Ar text
+Name this session, or print its id and name.
+.It /clear
+Start a new session.
+.It /transcript
+Print the path of the transcript and the meter.
+.It /spinner , /label
+Choose the working spinner and its label.
+.It /shell Ar name
+Change the one tool.
+.It /kb , /plan , /goal
+Run the command of that name and show its output.
+.It /quit
+Leave.
+.El
+.Ss Shell mode
+A line that starts with
+.Sq \&!
+is a command, not a message.
+.Pp
+.Dl !git status
+.Pp
+runs it in the session's shell and shows the output.
+The model receives the command and its output together with your next message.
+.Pp
+.Dl !!cat .env
+.Pp
+runs it and keeps the output to yourself.
+Neither form starts a turn.
+.Sh JSON EVENTS
+With
+.Fl -json ,
+each line on standard output is one object with a
+.Li type :
+.Bl -tag -width "thinking" -compact
+.It Li thinking
+.Li text .
+.It Li text
+.Li text ;
+what the model said before it ran a command.
+.It Li sh
+.Li command , timeout_s , exit , result .
+.It Li error
+.Li message .
+.It Li done
+.Li text , turns , context , in , cached , out , usd , session .
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width "COLLAR_TRANSCRIPT"
+.It Ev ANTHROPIC_API_KEY , OPENROUTER_API_KEY , OPENAI_API_KEY
+Credentials, when not signed in with
+.Cm /login .
+.It Ev COLLAR_PROVIDER , COLLAR_MODEL , COLLAR_BASE_URL , COLLAR_THINKING , COLLAR_SHELL
+Defaults for the options of the same names.
+.It Ev XDG_CONFIG_HOME , XDG_STATE_HOME
+Where configuration and state are kept.
+.El
+.Pp
+Every command the model runs sees
+.Ev COLLAR_SESSION ,
+.Ev COLLAR_TRANSCRIPT ,
+.Ev COLLAR_METER ,
+.Ev COLLAR_SHELL ,
+.Ev COLLAR_PROVIDER ,
+.Ev COLLAR_MODEL ,
+.Ev COLLAR_BASE_URL
+and
+.Ev COLLAR_BIN .
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa ~/.config/collar/config.sexp
+Configuration.
+.It Pa ~/.local/state/collar/auth.sexp
+Credentials, mode 0600.
+.It Pa ~/.local/state/collar/models-cache.sexp
+The model lists.
+They are fetched at most once every five minutes, and only while the model
+list is open.
+.It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /transcript.json
+The conversation.
+The model may edit it, and so may you.
+.It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /meta.json
+The session's name, directory, model and totals.
+.It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /meter.json
+Tokens and cost of recursive calls.
+.It Pa .collar/kb.sexp
+The knowledge base of the current directory.
+.El
+.Sh EXIT STATUS
+.Nm
+exits 0 when the model answered and 1 when the run failed.
+.Cm sessions
+exits 1 when there are none.
+.Sh EXAMPLES
+Ask once:
+.Pp
+.Dl $ collar -p 'why does the build fail'
+.Pp
+Give it something to read:
+.Pp
+.Dl $ git diff | collar -p 'review this'
+.Pp
+List the commands a run executed and how they ended:
+.Bd -literal -offset indent
+$ collar -p 'fix the tests' --json |
+    jq -c 'select(.type == "sh") | {command, exit}'
+.Ed
+.Pp
+Keep going until a condition holds.
+The loop belongs to the shell, not to the harness:
+.Bd -literal -offset indent
+$ collar -p 'make the tests pass'
+$ until make test; do
+    collar -c -p "still failing: $(make test 2>&1 | tail -20)"
+  done
+.Ed
+.Pp
+Find the sessions that cost more than a dollar:
+.Pp
+.Dl $ collar sessions --json | jq -r 'select(.usd > 1) | .id'
+.Sh SEE ALSO
+.Xr bash 1 ,
+.Xr jq 1
+.Rs
+.%A Zezi Zeng
+.%A et al.
+.%T Freehand: The Bitter Lesson Comes to Agent Harnesses
+.%D 2026
+.%O arXiv:2612.02442
+.Re
+.Rs
+.%A Alex L. Zhang
+.%A Tim Kraska
+.%A Omar Khattab
+.%T Recursive Language Models
+.%D 2025
+.%O arXiv:2512.24601
+.Re
+.Sh HISTORY
+.Nm
+was first written as
+.Nm scsh .
+.Sh CAVEATS
+The model runs commands with your permissions.
+.Nm
+is not a sandbox.

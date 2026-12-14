@@ -19,7 +19,7 @@
 (define (shell-command-argv shell-name command)
   (cond
     ((string=? shell-name "bash")
-     (list (or (get-environment-variable "SCSH_BASH_BIN") (sys-default-bash))
+     (list (or (get-environment-variable "COLLAR_BASH_BIN") (sys-default-bash))
            "-lc" command))
     ((string=? shell-name "nu")
      (list "nu" "--no-config-file" "-c" command))
@@ -55,7 +55,7 @@
          (proc (proc-spawn argv env-alist #t #f)))
     (if (not proc)
         (make-shell-job call-id command clamped-s -1 -1 now now
-                        (list (string-append "scsh: failed to exec " shell-name))
+                        (list (string-append "collar: failed to exec " shell-name))
                         0 #f 127 #f #f #t)
         (make-shell-job call-id command clamped-s
                         (vector-ref proc 0) (vector-ref proc 1)
@@ -124,7 +124,7 @@
     (sj-done?-set! sj #t)))
 
 ;; Format completed shell output for the model, tail-truncating cleanly if >50KB
-;; and persisting full output to $SCSH_SESSION/logs/ when truncated.
+;; and persisting full output to $COLLAR_SESSION/logs/ when truncated.
 (define (shell-job-format-result sj session-dir cmd-seq)
   (let* ((raw (shell-job-output-string sj))
          (len (string-length raw))
@@ -157,7 +157,7 @@
                       prev-items-vec
                       context-tokens total-in total-cached total-out total-cost
                       rlm-seen-in rlm-seen-out rlm-seen-cost
-                      cmd-seq interactive?)
+                      cmd-seq interactive? name created)
   session-state?
   (dir             ss-dir)
   (transcript-path ss-transcript-path)
@@ -185,7 +185,9 @@
   (rlm-seen-out    ss-rlm-seen-out    ss-rlm-seen-out-set!)
   (rlm-seen-cost   ss-rlm-seen-cost   ss-rlm-seen-cost-set!)
   (cmd-seq         ss-cmd-seq         ss-cmd-seq-set!)
-  (interactive?    ss-interactive?))
+  (interactive?    ss-interactive?)
+  (name            ss-name            ss-name-set!)
+  (created         ss-created))
 
 ;; Estimate USD cost from model family (list prices per 1M tokens).
 (define (estimate-cost-usd model in-tok cached-tok out-tok)
@@ -260,7 +262,7 @@
   (receive (proto base-url model api-key provider extra-hdrs) (cfg-resolve-endpoint cfg)
     (let* ((sdir (or (cfg-session-dir cfg)
                      (make-pathname
-                      (list (scsh-state-dir) "sessions")
+                      (list (collar-state-dir) "sessions")
                       (string-append "s-" (number->string (now-epoch)) "-" (number->string (sys-getpid))))))
            (tpath (make-pathname sdir "transcript.json"))
            (mpath (make-pathname sdir "meter.json")))
@@ -270,7 +272,7 @@
                           (cfg-shell cfg) (now-ms) 0 (vector) #f #f (vector)
                           0 0 0 0 0.0
                           0 0 0.0
-                          0 interactive?))))
+                          0 interactive? "" (now-epoch)))))
 
 ;; Refresh session endpoint/auth/thinking from cfg (e.g. after /models, /thinking, or Codex refresh).
 (define (session-refresh-endpoint! ss cfg)
@@ -317,7 +319,124 @@
          (json-str (string-append (json->pretty-string doc) "\n")))
     (write-file-atomic! (ss-transcript-path ss) json-str #o600)
     (ss-last-hash-set! ss (fnv1a-hash json-str))
-    (ss-last-mtime-set! ss (file-mtime-ms (ss-transcript-path ss)))))
+    (ss-last-mtime-set! ss (file-mtime-ms (ss-transcript-path ss)))
+    (session-write-meta! ss)))
+
+;;; ---------------------------------------------------------------------------
+;;; Sessions are directories. transcript.json is the memory; meta.json is small
+;;; and flat so that ls, jq and `collar sessions` can answer "which one was that".
+;;; ---------------------------------------------------------------------------
+
+(define (sessions-root) (make-pathname (collar-state-dir) "sessions"))
+(define (session-id ss) (pathname-strip-directory (ss-dir ss)))
+
+(define (meta-int m k d)
+  (let ((v (json-alist-ref m k d)))
+    (if (number? v) (inexact->exact (truncate v)) d)))
+(define (meta-str m k)
+  (let ((v (json-alist-ref m k ""))) (if (string? v) v "")))
+
+(define (session-write-meta! ss)
+  (handle-exceptions _ #f
+    (write-file-atomic!
+     (make-pathname (ss-dir ss) "meta.json")
+     (string-append
+      (json->string
+       `(("id" . ,(session-id ss)) ("name" . ,(ss-name ss)) ("cwd" . ,(current-directory))
+         ("provider" . ,(or (ss-provider ss) "")) ("model" . ,(or (ss-model ss) ""))
+         ("proto" . ,(symbol->string (ss-proto ss)))
+         ("created" . ,(ss-created ss)) ("updated" . ,(now-epoch)) ("turns" . ,(ss-turn-count ss))
+         ("context" . ,(ss-context-tokens ss)) ("in" . ,(ss-total-in ss)) ("cached" . ,(ss-total-cached ss))
+         ("out" . ,(ss-total-out ss)) ("usd" . ,(ss-total-cost ss))))
+      "\n")
+     #o600)))
+
+(define (session-read-meta dir)
+  (let* ((raw (read-file-string (make-pathname dir "meta.json")))
+         (m (and raw (json-parse-safe raw))))
+    (and (json-object? m) m)))
+
+;; -> list of (dir . meta), newest first.
+(define (sessions-list)
+  (let ((root (sessions-root)))
+    (if (not (directory-exists? root))
+        '()
+        (sort (filter-map (lambda (d)
+                            (let* ((dir (make-pathname root d)) (m (session-read-meta dir)))
+                              (and m (cons dir m))))
+                          (directory root))
+              (lambda (a b) (> (meta-int (cdr a) "updated" 0) (meta-int (cdr b) "updated" 0)))))))
+
+;; which: #t is the latest session of this directory (else the latest anywhere);
+;; a string is an id, the tail of an id, or a name.
+(define (session-find which)
+  (let ((all (sessions-list)) (cwd (current-directory)))
+    (cond
+      ((null? all) #f)
+      ((string? which)
+       (let ((hit (find (lambda (e)
+                          (let ((id (meta-str (cdr e) "id")) (nm (meta-str (cdr e) "name")))
+                            (or (string=? id which) (string=? nm which) (str-suffix? which id))))
+                        all)))
+         (and hit (car hit))))
+      (else
+       (car (or (find (lambda (e) (string=? (meta-str (cdr e) "cwd") cwd)) all) (car all)))))))
+
+;; Open a stored session against today's configuration. If the wire format changed
+;; since (another provider), the transcript is converted the way a model switch does it.
+(define (session-load! cfg dir interactive?)
+  (let* ((meta (session-read-meta dir))
+         (tpath (make-pathname dir "transcript.json"))
+         (raw (read-file-string tpath))
+         (parsed (and raw (json-parse-safe raw)))
+         (items (cond ((vector? parsed) parsed)
+                      ((and (json-object? parsed) (vector? (json-alist-ref parsed "items" #f)))
+                       (json-alist-ref parsed "items" #f))
+                      (else #f))))
+    (and meta items
+         (receive (proto base-url model api-key provider extra-hdrs) (cfg-resolve-endpoint cfg)
+           (let* ((stored (meta-str meta "proto"))
+                  (old-proto (if (string=? stored "") proto (string->symbol stored)))
+                  (ss (make-session-state dir tpath (make-pathname dir "meter.json") old-proto model provider base-url api-key
+                                          extra-hdrs (or (cfg-thinking cfg) "off")
+                                          (cfg-shell cfg) (now-ms) (meta-int meta "turns" 0) items #f #f (vector)
+                                          0 0 0 0 0.0
+                                          0 0 0.0
+                                          0 interactive? (meta-str meta "name") (meta-int meta "created" (now-epoch)))))
+             (session-sync-rlm-meter! ss)                       ; mark earlier child usage as seen
+             (ss-context-tokens-set! ss (meta-int meta "context" 0))
+             (ss-total-in-set! ss (meta-int meta "in" 0))
+             (ss-total-cached-set! ss (meta-int meta "cached" 0))
+             (ss-total-out-set! ss (meta-int meta "out" 0))
+             (ss-total-cost-set! ss (let ((v (json-alist-ref meta "usd" 0.0))) (if (number? v) (exact->inexact v) 0.0)))
+             (session-refresh-endpoint! ss cfg)
+             (session-write-transcript! ss)
+             ss)))))
+
+(define (age-string secs)
+  (cond ((< secs 60) (string-append (number->string (max 0 secs)) "s"))
+        ((< secs 3600) (string-append (number->string (quotient secs 60)) "m"))
+        ((< secs 86400) (string-append (number->string (quotient secs 3600)) "h"))
+        (else (string-append (number->string (quotient secs 86400)) "d"))))
+
+;; h sessions [--json]: one per line, newest first: id, age, turns, name, cwd.
+;; Exit 1 when there are none, as grep does.
+(define (sessions-main args)
+  (let ((all (sessions-list)) (json? (member "--json" args)) (now (now-epoch)))
+    (for-each
+     (lambda (e)
+       (let ((m (cdr e)))
+         (display (if json?
+                      (json->string m)
+                      (str-join (list (meta-str m "id")
+                                      (age-string (- now (meta-int m "updated" now)))
+                                      (number->string (meta-int m "turns" 0))
+                                      (meta-str m "name")
+                                      (meta-str m "cwd"))
+                                "\t")))
+         (newline)))
+     all)
+    (if (null? all) 1 0)))
 
 ;; Check if the model edited transcript.json during its bash call.
 ;; Accepts either `{"items": [...]}` or a bare JSON array `[...]`.
@@ -349,7 +468,7 @@
                         (session-write-transcript! ss)
                         "transcript.json edit rejected (malformed JSON or invalid native message schema); reverted to previous valid transcript.")))))))))
 
-;; Fold external RLM token/cost usage from $SCSH_SESSION/meter.json into session totals.
+;; Fold external RLM token/cost usage from $COLLAR_SESSION/meter.json into session totals.
 (define (session-sync-rlm-meter! ss)
   (let ((raw (read-file-string (ss-meter-path ss))))
     (when raw
@@ -399,6 +518,9 @@
 
 (define (session-append-user! ss text)
   (ss-prev-items-vec-set! ss (ss-items-vec ss))
+  (when (string=? (ss-name ss) "")
+    (let ((ls (str-split-lines (str-trim text))))
+      (when (pair? ls) (ss-name-set! ss (truncate-to-width (car ls) 60 "")))))
   (let ((item
          (case (ss-proto ss)
            ((anthropic claude-code)
@@ -537,21 +659,31 @@
     (ss-total-cost-set! ss (+ (ss-total-cost ss) cost))))
 
 (define (session-child-env ss)
-  `(("SCSH_SESSION"    . ,(ss-dir ss))
-    ("SCSH_TRANSCRIPT" . ,(ss-transcript-path ss))
-    ("SCSH_METER"      . ,(ss-meter-path ss))
-    ("SCSH_SHELL"      . ,(ss-shell-name ss))
-    ("SCSH_PROVIDER"   . ,(ss-provider ss))
-    ("SCSH_MODEL"      . ,(ss-model ss))
-    ("SCSH_BASE_URL"   . ,(ss-base-url ss))
-    ("SCSH_BIN"        . ,(self-exe-path))))
+  `(("COLLAR_SESSION"    . ,(ss-dir ss))
+    ("COLLAR_TRANSCRIPT" . ,(ss-transcript-path ss))
+    ("COLLAR_METER"      . ,(ss-meter-path ss))
+    ("COLLAR_SHELL"      . ,(ss-shell-name ss))
+    ("COLLAR_PROVIDER"   . ,(ss-provider ss))
+    ("COLLAR_MODEL"      . ,(ss-model ss))
+    ("COLLAR_BASE_URL"   . ,(ss-base-url ss))
+    ("COLLAR_BIN"        . ,(self-exe-path))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Headless (-p / --print) Freehand agent loop
 ;;; ---------------------------------------------------------------------------
 
+;; --json: one object per line, so `collar -p ... --json | jq` works.
+(define (emit-json! alist)
+  (display (json->string alist))
+  (newline)
+  (flush-output))
+
 (define (agent-run-headless! cfg prompt)
-  (let ((ss (session-create! cfg #f)))
+  (let ((ss (if (cfg-resume cfg)
+                (let ((dir (session-find (if (string? (cfg-resume cfg)) (cfg-resume cfg) #t))))
+                  (or (and dir (session-load! cfg dir #f))
+                      (begin (fprintf (current-error-port) "collar: no session to continue\n") (exit 1))))
+                (session-create! cfg #f))))
     (session-append-user! ss prompt)
     (let turn-loop ((reverted-once? #f))
       (let* ((sys-prompt (build-system-prompt (ss-shell-name ss)
@@ -576,7 +708,9 @@
            (session-write-transcript! ss)
            (turn-loop #t))
           ((not (cdr (assoc 'ok? res)))
-           (fprintf (current-error-port) "scsh: ~A\n" (cdr (assoc 'error res)))
+           (when (cfg-json? cfg)
+             (emit-json! `(("type" . "error") ("message" . ,(format "~A" (cdr (assoc 'error res)))))))
+           (fprintf (current-error-port) "collar: ~A\n" (cdr (assoc 'error res)))
            1)
           (else
            (let ((text (cdr (assoc 'text res)))
@@ -585,6 +719,11 @@
                  (usage (cdr (assoc 'usage res))))
              (session-record-usage! ss usage)
              (session-append-assistant! ss text thinking tcs)
+             (when (cfg-json? cfg)
+               (when (and (string? thinking) (> (string-length thinking) 0))
+                 (emit-json! `(("type" . "thinking") ("text" . ,thinking))))
+               (when (and (pair? tcs) (string? text) (> (string-length text) 0))
+                 (emit-json! `(("type" . "text") ("text" . ,text)))))
              (if (pair? tcs)
                  ;; Execute each shell tool call sequentially
                  (let* ((env (session-child-env ss))
@@ -601,7 +740,11 @@
                                         (revs (make-s32vector 1 0)))
                                     (let wait-loop ()
                                       (if (shell-job-pump! sj)
-                                          (cons cid (shell-job-format-result sj (ss-dir ss) (ss-cmd-seq ss)))
+                                          (let ((r (shell-job-format-result sj (ss-dir ss) (ss-cmd-seq ss))))
+                                            (when (cfg-json? cfg)
+                                              (emit-json! `(("type" . "sh") ("command" . ,cmd) ("timeout_s" . ,to)
+                                                            ("exit" . ,(or (sj-exit-code sj) -1)) ("result" . ,r))))
+                                            (cons cid r))
                                           (begin
                                             (if (>= (sj-fd sj) 0)
                                                 (begin
@@ -629,7 +772,12 @@
                         (session-append-user! ss prompt-msg)
                         (turn-loop #f)))
                      (else
-                      (when (> (string-length text) 0)
-                        (display text)
-                        (unless (str-suffix? "\n" text) (newline)))
+                      (if (cfg-json? cfg)
+                          (emit-json! `(("type" . "done") ("text" . ,text) ("turns" . ,(ss-turn-count ss))
+                                        ("context" . ,(ss-context-tokens ss)) ("in" . ,(ss-total-in ss))
+                                        ("cached" . ,(ss-total-cached ss)) ("out" . ,(ss-total-out ss))
+                                        ("usd" . ,(ss-total-cost ss)) ("session" . ,(ss-dir ss))))
+                          (when (> (string-length text) 0)
+                            (display text)
+                            (unless (str-suffix? "\n" text) (newline))))
                       0)))))))))))
