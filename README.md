@@ -80,7 +80,9 @@ After [lazydsh](https://github.com/nuskey8/lazydsh): one column of at most 100 c
 | `Alt+Enter` | queue for when the run is over |
 | `Up`, `Alt+Up` | take queued messages back into the prompt |
 | `Esc` | cancel the run |
-| `Tab` | complete the command being typed |
+| `Tab` | complete the command being typed; in shell mode, from the commands you ran before |
+| `Ctrl+G` | write the prompt in `$VISUAL` or `$EDITOR` |
+| `Down` | in an empty prompt: the session's jobs, and the end of the picked one's log |
 | `Ctrl+O` | unfold commands: the command in full and all of its output |
 | `Ctrl+T` | fold thinking |
 | `Ctrl+L` | model picker. `Ctrl+S` saves the default, `Alt+R` refetches the list |
@@ -102,6 +104,9 @@ model runs. A command that changed files shows them and their diff, drawn by
 [difftastic](https://difftastic.wilfred.me.uk/) when `difft` is on `PATH`. Nothing of this
 is sent to the model.
 
+**Pastes.** Ten lines or a thousand characters pasted at once stand in the prompt as one
+note, `[pasted #1 · 212 lines]`. The model gets the text.
+
 **Questions.** There is no ask-the-user tool. A reply without a command ends the run, so
 the model asks and stops, and you answer.
 
@@ -115,7 +120,8 @@ open; a provider that has no list yet is asked when the picker opens.
 and collar itself. There is no daemon and nothing is pushed to the model: a job is a
 directory, its output is a file, and waiting is a command the model runs with a timeout it
 chooses. The meter line states how many of the session's jobs run and which have just
-ended. The last line of the screen counts them, and leaving collar says what is still
+ended. The last line of the screen counts them, `Down` in an empty prompt (or `/jobs`)
+lists them with the end of the picked one's log, and leaving collar says what is still
 running.
 
 ## Sessions

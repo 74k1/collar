@@ -1083,7 +1083,9 @@
                   ;; Render cache
                   prev-screen prev-cols prev-rows dirty? quit?
                   ;; The prompt as a shell, command completion, the run in progress, jobs, change tracking
-                  shell-mode comp run jobs vcs snap)
+                  shell-mode comp run jobs vcs snap
+                  ;; The jobs panel, and long pastes standing folded in the prompt
+                  jobs-panel pastes)
   tui-state?
   (cfg                ts-cfg)
   (cols               ts-cols               ts-cols-set!)
@@ -1150,7 +1152,9 @@
   (run                ts-run                ts-run-set!)          ;; #f | #(start-ms up down stream-ms stream-chars stream-start)
   (jobs               ts-jobs               ts-jobs-set!)         ;; (checked-ms . running)
   (vcs                ts-vcs                ts-vcs-set!)          ;; 'unknown | #f | 'jj | 'git
-  (snap               ts-snap               ts-snap-set!))        ;; #(id job item deferred?) while changes are tracked
+  (snap               ts-snap               ts-snap-set!)         ;; #(base job kind item ids) while changes are tracked
+  (jobs-panel         ts-jobs-panel         ts-jobs-panel-set!)   ;; #f | #(index tall?)
+  (pastes             ts-pastes             ts-pastes-set!))      ;; ((note . text) ...), newest first
 
 (define (tui-state-new cfg cols rows branch)
   (make-tui-state cfg cols rows branch
@@ -1167,7 +1171,8 @@
                   "dots2" 80 #("⣾" "⣽" "⣻" "⢿" "⡿" "⣟" "⣯" "⣷") 0 0 "Thinking..." (now-ms)
                   "" #f "" #f
                   #f 0 0 #t #f
-                  #f #f #f (cons 0 0) 'unknown #f))
+                  #f #f #f (cons 0 0) 'unknown #f
+                  #f '()))
 
 (define (tui-flash! ts msg #!optional (dur-ms 1600))
   (ts-flash-msg-set! ts msg)
@@ -1361,13 +1366,14 @@
         ss)))
 
 (define (tui-any-panel-open? ts)
-  (or (ts-picker ts) (ts-model-panel ts) (ts-thinking-panel ts)))
+  (or (ts-picker ts) (ts-model-panel ts) (ts-thinking-panel ts) (ts-jobs-panel ts)))
 
 (define (tui-close-panels! ts)
   (when (ts-model-panel ts)
     (mp-dispose! (ts-model-panel ts))
     (ts-model-panel-set! ts #f))
   (ts-thinking-panel-set! ts #f)
+  (ts-jobs-panel-set! ts #f)
   (ts-picker-set! ts #f))
 
 (define (tui-has-queued? ts)
@@ -1570,6 +1576,174 @@
          (cdr st))))))
 
 ;;; ---------------------------------------------------------------------------
+;;; The jobs panel: the session's jobs, and the end of the picked one's log
+;;; ---------------------------------------------------------------------------
+
+(define (tui-jobs-list ts)
+  (handle-exceptions _ '() (jobs-list (tui-jobs-session ts))))
+
+(define (tui-open-jobs-panel! ts)
+  (let ((js (tui-jobs-list ts)))
+    (tui-close-panels! ts)
+    (if (null? js)
+        (tui-append-item! ts (vector 'notice "No jobs." #f))
+        (ts-jobs-panel-set! ts (vector (- (length js) 1) #f)))
+    (ts-dirty?-set! ts #t)))
+
+(define (jp-render ts width max-height)
+  (let* ((jp (ts-jobs-panel ts))
+         (js (tui-jobs-list ts))
+         (n (length js))
+         (idx (max 0 (min (vector-ref jp 0) (- n 1))))
+         (now (now-epoch))
+         (dim (lambda (s) (theme-fg 'dim s)))
+         (max-list (max 1 (min 6 n)))
+         (start (max 0 (min (- idx (quotient max-list 2)) (- n max-list))))
+         (rows
+          (let loop ((xs (take (drop js start) (min max-list (- n start)))) (i start) (acc '()))
+            (if (null? xs)
+                (reverse acc)
+                (let* ((j (car xs))
+                       (st (job-state j))
+                       (state (theme-fg (cond ((eq? st 'running) 'teal)
+                                              ((eqv? (job-rc j) 0) 'dim)
+                                              (else 'error))
+                                        (job-state-string j))))
+                  (loop (cdr xs) (+ i 1)
+                        (cons (truncate-to-width
+                               (string-append " " (if (= i idx) (theme-fg 'accent "›") " ") " "
+                                              (theme-fg 'strong (number->string (job-id j))) "  " state "  "
+                                              (theme-fg 'muted (age-string (job-seconds j now))) "  "
+                                              (one-line-summary (job-command j) (max 8 (- width 30))))
+                               width "…")
+                              acc))))))
+         (sel (and (> n 0) (list-ref js idx)))
+         (log-n (if (vector-ref jp 1) (max 6 (- max-height (+ (length rows) 7))) 6))
+         (text (and sel (file-tail (job-path (job-id sel) "log") 16384)))
+         (lines (if text
+                    (let ((ls (str-split-lines (drop-trailing-blank (display-safe-text text)))))
+                      (if (equal? ls '("")) '() ls))
+                    '()))
+         (shown (if (> (length lines) log-n) (drop lines (- (length lines) log-n)) lines))
+         (rail (string-append " " (dim "│") " ")))
+    (append
+     (list "" (string-append "   " (dim "Jobs")) "")
+     rows
+     (list "")
+     (if (null? shown)
+         (list (string-append rail (dim "(nothing printed yet)")))
+         (map (lambda (l) (truncate-to-width (string-append rail (theme-fg 'tool-out (close-sgr l))) width "…")) shown))
+     (list "" (truncate-to-width
+               (string-append "   " (dim "↑↓ move · enter more of the log · k kill · esc back"))
+               width "…")))))
+
+(define (tui-handle-jobs-panel-key! ts key)
+  (let* ((jp (ts-jobs-panel ts))
+         (js (tui-jobs-list ts))
+         (n (length js))
+         (idx (max 0 (min (vector-ref jp 0) (- n 1)))))
+    (cond
+      ((or (eq? key 'esc) (eq? key 'ctrl-c) (= n 0))
+       (ts-jobs-panel-set! ts #f))
+      ((eq? key 'up) (vector-set! jp 0 (max 0 (- idx 1))))
+      ((eq? key 'down) (vector-set! jp 0 (min (- n 1) (+ idx 1))))
+      ((eq? key 'enter) (vector-set! jp 1 (not (vector-ref jp 1))))
+      ((equal? key "k")
+       (let ((j (list-ref js idx)))
+         (when (and (eq? (job-state j) 'running) (job-pid j))
+           (proc-kill-group! (job-pid j) SIGTERM)))))
+    (ts-dirty?-set! ts #t)))
+
+;;; ---------------------------------------------------------------------------
+;;; A long paste is one row in the prompt
+;;; ---------------------------------------------------------------------------
+
+;; Ten lines or a thousand characters pasted at once become a note that stands for
+;; them. The prompt and the transcript show the note; the model gets the text.
+(define (tui-fold-paste! ts text)
+  (let ((lines (length (str-split-lines text))))
+    (if (or (ts-shell-mode ts) (ts-login-session ts)
+            (and (< lines 10) (< (string-length text) 1000)))
+        text
+        (let* ((seen (ts-pastes ts))
+               (note (string-append "[pasted #" (number->string (+ 1 (length seen))) " · "
+                                    (number->string lines) (if (= lines 1) " line]" " lines]"))))
+          (ts-pastes-set! ts (cons (cons note text) (if (> (length seen) 63) (take seen 63) seen)))
+          note))))
+
+(define (tui-unfold-pastes ts text)
+  (let loop ((ps (ts-pastes ts)) (t text))
+    (if (null? ps)
+        t
+        (loop (cdr ps) (str-replace-all t (caar ps) (cdar ps))))))
+
+;; Your message: shown as you see it, sent with its pastes in full.
+(define (tui-send-user! ts ss text)
+  (tui-append-item! ts (vector 'user text #f))
+  (session-append-user! ss (tui-unfold-pastes ts text)))
+
+;;; ---------------------------------------------------------------------------
+;;; The prompt in your editor
+;;; ---------------------------------------------------------------------------
+
+;; The screen steps aside for a program that needs the terminal, then takes it back.
+(define (tui-with-terminal-released ts thunk)
+  (tty-leave-raw!)
+  (let ((result (thunk)))
+    (tty-enter-raw!)
+    (tty-set-alt-active! #t)
+    (tty-write-all (string-append TERM-ENTER-ALT TERM-NO-AUTOWRAP TERM-BRACKET-ON
+                                  TERM-FOCUS-ON (tui-mouse-enable-seq)
+                                  "\x1b[2J\x1b[H" TERM-CURSOR-HIDE))
+    (let ((sz (tty-size)))
+      (ts-cols-set! ts (car sz))
+      (ts-rows-set! ts (cdr sz)))
+    (ts-prev-screen-set! ts #f)
+    (ts-in-buf-set! ts "")
+    (ts-dirty?-set! ts #t)
+    result))
+
+;; Ctrl+G: what is in the prompt goes to $VISUAL or $EDITOR, and what the editor leaves
+;; comes back. Not while a run is on: nothing would be read from the model meanwhile.
+(define (tui-edit-prompt-externally! ts)
+  (let* ((ed (ts-editor ts))
+         (dir (collar-state-dir))
+         (path (make-pathname dir (string-append "prompt-" (number->string (sys-getpid)) ".md"))))
+    (cond
+      ((not (eq? (ts-phase ts) 'idle))
+       (tui-flash! ts "the editor opens when this run is over" 1600))
+      ((not (and (mkdir-p-mode! dir #o700)
+                 (handle-exceptions _ #f (begin (write-file-atomic! path (ed-text ed) #o600) #t))))
+       (tui-append-item! ts (vector 'notice "Could not write the prompt to a file for the editor." #t)))
+      (else
+       (let* ((rc (tui-with-terminal-released
+                   ts
+                   (lambda ()
+                     (proc-run-fg (list "sh" "-c" "exec ${VISUAL:-${EDITOR:-vi}} \"$1\"" "collar" path) '()))))
+              (text (handle-exceptions _ #f (read-file-string path))))
+         (handle-exceptions _ #f (delete-file path))
+         (if (and (= rc 0) text)
+             (let ((t (drop-trailing-blank text)))
+               (ed-text-set! ed t)
+               (ed-cursor-set! ed (string-length t))
+               (tui-absorb-shell-prefix! ts))
+             (tui-append-item! ts (vector 'notice
+                                          (string-append "The editor exited " (number->string rc) "; the prompt is as it was.")
+                                          #t))))))))
+
+;; The newest command you ran with ! that starts with what is typed, for Tab.
+(define (tui-shell-history-match ts typed)
+  (let loop ((hs (ed-history (ts-editor ts))))
+    (cond
+      ((null? hs) #f)
+      ((str-prefix? "!" (car hs))
+       (let ((c (str-trim (substring (car hs) (if (str-prefix? "!!" (car hs)) 2 1)))))
+         (if (and (str-prefix? typed c) (not (string=? typed c)))
+             c
+             (loop (cdr hs)))))
+      (else (loop (cdr hs))))))
+
+;;; ---------------------------------------------------------------------------
 ;;; What a command changed (changes.scm builds the commands; this runs them)
 ;;; ---------------------------------------------------------------------------
 
@@ -1696,8 +1870,7 @@
         (sq (ts-steer-queue ts)))
     (ts-steer-queue-set! ts '())
     (for-each (lambda (msg)
-                (tui-append-item! ts (vector 'user msg #f))
-                (session-append-user! ss msg))
+                (tui-send-user! ts ss msg))
               sq)
     (tui-start-llm-turn! ts)))
 
@@ -2058,26 +2231,15 @@
                  "`alt+enter` queue for when it is done · `up` take queued messages back\n"
                  "`esc` cancel · `ctrl+c` twice to leave\n"
                  "`ctrl+o` commands and their output · `ctrl+t` thinking\n"
-                 "`ctrl+l` model · `alt+t` effort · `tab` complete a command\n\n"
+                 "`ctrl+l` model · `alt+t` effort · `tab` complete a command\n"
+                 "`ctrl+g` write the prompt in your editor · `down` in an empty prompt: jobs\n\n"
                  "`!` your shell: the model gets the command and its output with your next message\n"
                  "`!!` your shell, and the model sees none of it\n\n"
                  "`/` lists the commands and what each does: "
                  (str-join (map (lambda (e) (string-append "`" (car e) "`")) *slash-commands*) " "))
                 #f)))
       ((string=? cmd "/jobs")
-       (let ((js (jobs-list (tui-jobs-session ts))) (now (now-epoch)))
-         (tui-append-item!
-          ts
-          (vector 'notice
-                  (if (null? js)
-                      "No jobs."
-                      (str-join (map (lambda (j)
-                                       (string-append "job " (number->string (job-id j)) " · " (job-state-string j)
-                                                      " · " (age-string (job-seconds j now))
-                                                      " · `" (one-line-summary (job-command j) 80) "`"))
-                                     js)
-                                "\n"))
-                  #f))))
+       (tui-open-jobs-panel! ts))
       ((string=? cmd "/models")
        (tui-open-models-panel! ts arg))
       ((string=? cmd "/thinking")
@@ -2208,8 +2370,7 @@
           (ts-dirty?-set! ts #t))
          (else
           (let ((ss (tui-ensure-session! ts)))
-            (tui-append-item! ts (vector 'user text #f))
-            (session-append-user! ss text)
+            (tui-send-user! ts ss text)
             (tui-start-llm-turn! ts))))))))
 
 ;;; ---------------------------------------------------------------------------
@@ -2311,6 +2472,8 @@
      (values (mp-render (ts-model-panel ts) cols (max 8 (- rows 2)) now) #f #f))
     ((ts-thinking-panel ts)
      (values (tp-render (ts-thinking-panel ts) cols now) #f #f))
+    ((ts-jobs-panel ts)
+     (values (jp-render ts cols (max 8 (- rows 2))) #f #f))
     ((ts-picker ts)
      (values (picker-render (ts-picker ts) cols (max 5 (- rows 2)) now) #f #f))
     (else
@@ -2717,6 +2880,8 @@
      (tui-handle-model-panel-key! ts key))
     ((ts-thinking-panel ts)
      (tui-handle-thinking-panel-key! ts key))
+    ((ts-jobs-panel ts)
+     (tui-handle-jobs-panel-key! ts key))
     ((ts-picker ts)
      (tui-handle-picker-key! ts key))
     (else
@@ -2753,6 +2918,14 @@
              ((ts-sel-anchor ts) (tui-clear-selection! ts) (ts-dirty?-set! ts #t))))
           ((eq? key 'ctrl-l)
            (tui-open-models-panel! ts ""))
+          ((eq? key 'ctrl-g)
+           (tui-edit-prompt-externally! ts))
+          ((and (eq? key 'tab) (ts-shell-mode ts))
+           (let ((c (tui-shell-history-match ts (ed-text ed))))
+             (when c
+               (ed-text-set! ed c)
+               (ed-cursor-set! ed (string-length c))
+               (ts-dirty?-set! ts #t))))
           ((eq? key 'tab)
            (let ((matches (tui-completions ts)))
              (when (pair? matches)
@@ -2831,6 +3004,10 @@
              (else
               (ed-cursor-set! ed (max 0 (- (editor-line-start ed) 1)))
               (ts-dirty?-set! ts #t))))
+          ;; Down in an empty prompt that is not walking its history: the jobs, if there are any
+          ((and (eq? key 'down) (= (string-length (ed-text ed)) 0) (< (ed-hist-idx ed) 0)
+                (not (ts-shell-mode ts)) (pair? (tui-jobs-list ts)))
+           (tui-open-jobs-panel! ts))
           ((eq? key 'down)
            (let ((le (editor-line-end ed)))
              (if (= le (string-length (ed-text ed)))
@@ -2872,12 +3049,13 @@
                     (ts-in-buf-set! ts (substring buf (+ end-idx 6)))
                     (let ((norm (str-replace-all (str-replace-all pasted "\r\n" "\n") "\r" "\n")))
                       (cond
+                        ((ts-jobs-panel ts) #f)
                         ((ts-model-panel ts)
                          (tui-handle-model-panel-key! ts (str-replace-all norm "\n" " ")))
                         ((ts-picker ts)
                          (tui-handle-picker-key! ts (str-replace-all norm "\n" " ")))
                         (else
-                         (editor-insert! (ts-editor ts) norm)
+                         (editor-insert! (ts-editor ts) (tui-fold-paste! ts norm))
                          (tui-absorb-shell-prefix! ts)
                          (ts-dirty?-set! ts #t))))
                     (loop))
@@ -2970,6 +3148,7 @@
                 ((= b0 4)  (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-d) (loop))
                 ((= b0 1)  (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'home) (loop))
                 ((= b0 5)  (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'end) (loop))
+                ((= b0 7)  (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-g) (loop))
                 ((= b0 9)  (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'tab) (loop))
                 ((= b0 10) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'newline) (loop))
                 ((= b0 11) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-k) (loop))
@@ -3016,6 +3195,7 @@
       (add-deadline! (ts-sp-next-ms ts)))
     (when (ts-model-panel ts) (add-deadline! (+ now 10000)))
     (when (> (cdr (ts-jobs ts)) 0) (add-deadline! (+ now 1000)))
+    (when (ts-jobs-panel ts) (add-deadline! (+ now 500)))
     (when (tui-snap-busy? ts) (add-deadline! (+ now 50)))
     (when (or (mp-slider-moving? (ts-model-panel ts))
               (tp-slider-moving? (ts-thinking-panel ts)))
@@ -3132,8 +3312,7 @@
                        ((pair? (ts-followup-queue ts))
                         (let ((next-msg (car (ts-followup-queue ts))))
                           (ts-followup-queue-set! ts (cdr (ts-followup-queue ts)))
-                          (tui-append-item! ts (vector 'user next-msg #f))
-                          (session-append-user! ss next-msg)
+                          (tui-send-user! ts ss next-msg)
                           (tui-start-llm-turn! ts)))
                        (else
                         (ts-phase-set! ts 'idle)))))))))))
@@ -3187,6 +3366,7 @@
                                         #f))))
             (when (tui-has-queued? ts) (tui-dequeue-to-editor! ts))))))
     (tui-changes-tick! ts)
+    (when (ts-jobs-panel ts) (ts-dirty?-set! ts #t))
     ;; The model stopped: close the run with its line
     (when (and (ts-run ts) (eq? (ts-phase ts) 'idle))
       (tui-run-end! ts #f))

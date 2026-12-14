@@ -242,6 +242,18 @@ In an empty prompt: take queued messages back.
 Cancel the run.
 .It Tab
 Complete the command being typed.
+In shell mode: complete from the commands you ran with
+.Sq \&!
+before.
+.It Ctrl+G
+Write the prompt in
+.Ev VISUAL
+or
+.Ev EDITOR .
+What is in the prompt goes there, and what the editor leaves comes back.
+.It Down
+In an empty prompt: the session's jobs.
+In that list, Enter shows more of the picked job's log and k stops it.
 .It Ctrl+O
 Unfold commands: the command in full and all it printed.
 .It Ctrl+T
@@ -283,7 +295,7 @@ Name this session, or print its id and name.
 .It /clear
 Start a new session.
 .It /jobs
-List the session's background jobs.
+The session's background jobs, and the end of the picked one's log.
 .It /transcript
 Print the path of the transcript and the meter.
 .It /spinner , /label
@@ -297,6 +309,11 @@ Keys and commands.
 .It /quit
 Leave.
 .El
+.Ss Pastes
+Ten lines or a thousand characters pasted at once stand in the prompt as one
+note,
+.Li [pasted #1 \(md 212 lines] .
+The model receives the text; the prompt and the transcript show the note.
 .Ss Shell mode
 .Sq \&!
 at the start of the prompt turns the prompt into your shell: the line is a

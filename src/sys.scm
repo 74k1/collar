@@ -507,6 +507,26 @@ static int collar_self_exe(char *buf, int len) {
     return 0;
 }
 
+/* The last len bytes of a file, or all of it if it is shorter. Returns the count, or -1. */
+static int collar_file_tail(const char *path, char *buf, int len) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    off_t size = lseek(fd, 0, SEEK_END);
+    if (size < 0 || lseek(fd, size > (off_t)len ? size - (off_t)len : 0, SEEK_SET) < 0) {
+        close(fd);
+        return -1;
+    }
+    int got = 0;
+    while (got < len) {
+        ssize_t n = read(fd, buf + got, (size_t)(len - got));
+        if (n > 0) { got += (int)n; continue; }
+        if (n < 0 && errno == EINTR) continue;
+        break;
+    }
+    close(fd);
+    return got;
+}
+
 /* The executable of the process that started this one: the shell it was typed into. */
 static int collar_parent_exe(char *buf, int len) {
 #ifdef __linux__
@@ -1028,6 +1048,12 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
 
 (define char-wcwidth
   (foreign-lambda int "collar_wcwidth" int))
+
+;; The last max-bytes of a file as a string, or #f if it cannot be read.
+(define (file-tail path max-bytes)
+  (let* ((buf (make-string max-bytes))
+         (n ((foreign-lambda int "collar_file_tail" nonnull-c-string scheme-pointer int) path buf max-bytes)))
+    (and (>= n 0) (substring buf 0 n))))
 
 ;; The executable that started this process, or #f where that cannot be read.
 (define (parent-exe-path)
