@@ -160,8 +160,8 @@ static int run_smoke(char **argv) {
         fprintf(stderr, "smoke FAIL: missing rail glyph ┃ in initial frame\n");
         goto fail;
     }
-    if (strstr(buf, "\xe2\x96\x88")) { /* the mark is braille; no block glyphs */
-        fprintf(stderr, "smoke FAIL: ornament in the initial frame\n");
+    if (!strstr(buf, "on a leash")) { /* an empty session shows the mark, with its line */
+        fprintf(stderr, "smoke FAIL: the mark is missing from the initial frame\n");
         goto fail;
     }
 

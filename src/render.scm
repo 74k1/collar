@@ -291,21 +291,33 @@
           (list header rail (string-append (make-string start #\space) (theme-bold styled-name)))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; The mark: a collar in braille. A band seen from slightly above, a buckle at
-;;; the back, an O-ring in front. Classes: 1 leather, 2 the far side, 3 metal.
-;;; Drawn once and cached; it costs nothing per frame.
+;;; The mark, shown while a session is empty: a collar, its ring, and the leash that
+;;; runs from it under the name. A terminal too narrow for the leash gets the collar.
+;;; Each row is its characters and, cell for cell, what they are: 1 leather, 2 the far
+;;; side and the underside, 3 metal, 4 the name, 5 the line. Drawn once and cached.
 ;;; ---------------------------------------------------------------------------
 
-(define *collar-mark*
-  '(("    ⢀⢀⢄⢄⢔⢔⢔⢔⢔⢔⢔⢄⣏⢍⢉⢹    " . "000022222222222233330000")
-    (" ⢀⢔⢔⢕⢕⢕⢕⢕⢕⢕⢕⢕⢕⢕⢕⣗⣕⣕⣽⢕⢄  " . "022222222222222232232200")
-    (" ⢐⢕⢕⠕⠕⠑⠑⠁⠁⠁⠁⠁⠁⠁⠑⠑⠑⠕⢕⢕⢕⡅ " . "022222222222222222222220")
-    (" ⢸⣷⣧⣄⣀            ⣀⣠⠴⣿⡇ " . "011111000000000000111110")
-    (" ⠸⣿⣿⣶⣿⣭⣿⣓⣶⣒⣶⣒⣶⣒⣾⣛⣿⣭⣿⠿⣿⠇ " . "011111111111111111111110")
-    ("  ⠈⠙⠲⠿⣭⣿⣛⣿⣻⣿⣿⣿⣛⣿⣛⣿⠭⠟⠋⠁  " . "001111111111111111111100")
-    ("        ⠈⣽⠉⠛⠛⠉⣯⠁        " . "000000001331133100000000")
-    ("         ⠹⣆⣀⣀⣰⠏         " . "000000000333333000000000")
-    ("          ⠈⠉⠉⠁          " . "000000000033330000000000")))
+(define *collar-mark-wide*
+  '(("   ⢀⣀⣤⣤⣤⠤⠤⠤⠤⣤⣤⣤⣀⡀" . "00022222222222222")
+    (" ⢰⠟⢉⠅ ⠐⠂ ⠐⠂ ⠐⠂ ⠨⡉⠻⡆" . "0222202202202202222")
+    ("⣠⣾⣷⣦⣤⣄⣀⣀⢀⣀⣀⡀⣀⣀⣠⣤⣴⣾⣷⣄           █ █" . "1111111133331111111100000000000444")
+    ("⠈⢻⡁⢊⣿⢟⡻⣿⢸⡿⢿⡇⣿⢟⡻⣿⡑⢈⡟⠁   ▄▀▀ ▄▀▄ █ █ ▄▀█ █▀" . "11111331333313311111000444444444444444444")
+    (" ⠈⠻⢿⣿⣷⣾⣿⢸⣿⣿⡇⣿⣷⣾⣿⡿⠟⠁    ▀▄▄ ▀▄▀ █ █ ▀▄█ █" . "0111133133331331111000044444444444444444")
+    ("     ⠈⠉⢩⣾⠟⠻⣷⡍⠉⠁" . "000001133333311")
+    ("       ⢿⣇  ⣸⡿" . "0000000330033")
+    ("       ⠈⠻⢷⣾⡟⠁          put your agent on a leash. ⢠⡴⠖⠛⠳⢦⡄" . "000000033333300000000005555555555555555555555555501111111")
+    ("         ⠈⠉⠙⠛⠻⠶⠶⢶⣤⣤⣤⣤⣤⣄⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣤⣤⣤⣤⣤⣤⣤⣤⣤⣼⣦⣀⣀⣀⣤⠏" . "000000000333311111111111111111111111111111111111111111111")
+    ("                      ⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉          ⠉⠉⠉" . "0000000000000000000000222222222222222222220000000000222")))
+
+(define *collar-mark-narrow*
+  '(("   ⢀⣀⣤⣤⣤⠤⠤⠤⠤⣤⣤⣤⣀⡀" . "00022222222222222")
+    (" ⢰⠟⢉⠅ ⠐⠂ ⠐⠂ ⠐⠂ ⠨⡉⠻⡆" . "0222202202202202222")
+    ("⣠⣾⣷⣦⣤⣄⣀⣀⢀⣀⣀⡀⣀⣀⣠⣤⣴⣾⣷⣄" . "11111111333311111111")
+    ("⠈⢻⡁⢊⣿⢟⡻⣿⢸⡿⢿⡇⣿⢟⡻⣿⡑⢈⡟⠁" . "11111331333313311111")
+    (" ⠈⠻⢿⣿⣷⣾⣿⢸⣿⣿⡇⣿⣷⣾⣿⡿⠟⠁" . "0111133133331331111")
+    ("     ⠈⠉⢩⣾⠟⠻⣷⡍⠉⠁" . "000001133333311")
+    ("       ⢿⣇  ⣸⡿" . "0000000330033")
+    ("       ⠈⠻⠷⠾⠟⠁" . "0000000333333")))
 
 (define *startup-header-cache* #f)
 
@@ -315,7 +327,12 @@
       (define (flush)
         (cond ((string=? run "") acc)
               ((char=? cur #\0) (string-append acc run))
-              (else (string-append acc (theme-fg (case cur ((#\1) 'accent) ((#\2) 'dim) (else 'strong)) run)))))
+              (else (string-append acc (theme-fg (case cur
+                                                   ((#\1) 'accent)
+                                                   ((#\2) 'dim)
+                                                   ((#\5) 'muted)
+                                                   (else 'strong))
+                                                 run)))))
       (if (= i n)
           (flush)
           (receive (cp next) (utf8-decode-at s bi)
@@ -324,32 +341,21 @@
                   (loop (+ i 1) next (string-append run ch) cur acc)
                   (loop (+ i 1) next ch c (flush)))))))))
 
-;; Above an empty session, as lazydsh does it: the mark, the name, one line.
+(define (mark-width rows)
+  (apply max (map (lambda (r) (string-length (cdr r))) rows)))
+
 (define (render-startup-header name width)
-  (if (and *startup-header-cache*
-           (= (car *startup-header-cache*) width)
-           (string=? (cadr *startup-header-cache*) name))
-      (cddr *startup-header-cache*)
-      (let* ((mark-w 24)
-             (text? (>= width (+ 2 mark-w 4 26)))
-             (lines
-              (if (< width (+ mark-w 4))
-                  '()
-                  (append
-                   (list "")
-                   (let loop ((rows *collar-mark*) (i 0) (acc '()))
-                     (if (null? rows)
-                         (reverse acc)
-                         (loop (cdr rows) (+ i 1)
-                               (cons (string-append
-                                      "  " (render-mark-row (car rows))
-                                      (cond ((not text?) "")
-                                            ((= i 3) (string-append "    " (theme-fg 'strong name)))
-                                            ((= i 4) (string-append "    " (theme-fg 'muted "put your agent on a leash")))
-                                            (else "")))
-                                     acc))))
-                   (list "")))))
-        (set! *startup-header-cache* (cons width (cons name lines)))
+  (if (and *startup-header-cache* (= (car *startup-header-cache*) width))
+      (cdr *startup-header-cache*)
+      (let* ((rows (cond ((>= width (+ 2 (mark-width *collar-mark-wide*))) *collar-mark-wide*)
+                         ((>= width (+ 2 (mark-width *collar-mark-narrow*))) *collar-mark-narrow*)
+                         (else '())))
+             (lines (if (null? rows)
+                        '()
+                        (append (list "")
+                                (map (lambda (r) (string-append " " (render-mark-row r))) rows)
+                                (list "")))))
+        (set! *startup-header-cache* (cons width lines))
         lines)))
 
 ;;; ---------------------------------------------------------------------------
