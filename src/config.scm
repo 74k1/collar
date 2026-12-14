@@ -100,6 +100,12 @@
             (when (valid-thinking-level? th) (cfg-thinking-set! cfg th)))
           (let ((sv (sexp-ref st "style" #f)))
             (when (and (string? sv) (member sv '("tags" "rail"))) (set-style! (string->symbol sv))))
+          (let ((m (member (sexp-ref st "detail" #f) *detail-names*)))
+            (when m (set! *detail* (- (length *detail-names*) (length m)))))
+          (let ((tv (assoc "showThoughts" st)))
+            (when (and tv (boolean? (cdr tv))) (set! *show-thoughts?* (cdr tv))))
+          (let ((wv (sexp-ref st "width" #f)))
+            (when (integer? wv) (set! *measure* (and (>= wv 40) (<= wv 1000) wv))))
           (let ((sp (sexp-ref st "spinner" #f)))
             (when (string? sp) (cfg-spinner-set! cfg sp)))
           (let ((sl (sexp-ref st "spinnerLabel" #f)))
@@ -117,6 +123,12 @@
         (when (list? ps) (cfg-providers-set! cfg ps)))
       (let ((se (sexp-ref body 'secret-env #f)))
         (when (list? se) (cfg-secret-env-set! cfg se))))))
+
+;; Settings of the interface that belong to no session.
+(define *detail-names* '("quiet" "commands" "output"))
+(define *detail* 0)             ; of the work before an answer: 0 a count, 1 each command, 2 and its output
+(define *show-thoughts?* #f)    ; thoughts in full where they occur
+(define *measure* #f)           ; the widest a line of text may be; #f: as wide as the terminal
 
 (define (write-user-config-body! body)
   (let* ((path (collar-user-config-path))

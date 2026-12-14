@@ -5,7 +5,7 @@
  *       Measures execve -> first synchronized frame (\x1b[?2026l) over a real PTY.
  *   pty-harness smoke <bin> [args...]
  *       Launches <bin> in an 80x24 PTY, verifies alt-screen + sync frame + logo + rail,
- *       resizes to 100x30 (SIGWINCH), sends SGR mouse drag + release (verifies Copied! / OSC 52),
+ *       resizes to 100x30 (SIGWINCH), sends SGR mouse drag + release (verifies the note "copied" / OSC 52),
  *       sends /quit + Enter, and verifies clean alt-screen teardown and exit 0.
  */
 #define _GNU_SOURCE
@@ -190,11 +190,11 @@ static int run_smoke(char **argv) {
         goto fail;
     }
 
-    /* Synthetic SGR mouse drag across row 4 cols 4..20 (help text), then release -> auto-copy OSC 52 + Copied! */
+    /* Synthetic SGR mouse drag across row 4 cols 4..20 (help text), then release -> auto-copy OSC 52 + the note */
     len = 0; buf[0] = '\0';
     write_all(master, "\x1b[<0;4;4M\x1b[<32;20;4M\x1b[<0;20;4m");
-    if (!read_until(master, buf, 262144, &len, "Copied!", 2000)) {
-        fprintf(stderr, "smoke FAIL: mouse selection auto-copy did not flash Copied!\n");
+    if (!read_until(master, buf, 262144, &len, "copied", 2000)) {
+        fprintf(stderr, "smoke FAIL: mouse selection auto-copy did not say copied\n");
         goto fail;
     }
     if (!strstr(buf, "\x1b]52;c;")) {

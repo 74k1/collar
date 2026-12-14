@@ -208,8 +208,9 @@
 ;;; Transcript display items & tool rendering (../pi-agent/extensions/tui)
 ;;; ---------------------------------------------------------------------------
 
-;; The gutter. The first cells of a row say what the row is: in the tags style a word of
-;; three letters, in the rail style a glyph. Everything else starts in the column after.
+;; The gutter. The first cells of a row say what the row is: in the rail style a glyph, in
+;; the tags style a word of three letters. Everything else starts in the column after.
+;; ▸ stands before what a click unfolds, ▾ before what a click folds again.
 (define (gutter-width) (if (eq? *style* 'tags) 5 3))
 (define (gutter-pad) (make-string (gutter-width) #\space))
 
@@ -227,6 +228,8 @@
         ((note)     (string-append " " (theme-fg 'dim "SYS") " "))
         ((note-err) (string-append " " (theme-fg 'error "SYS") " "))
         ((body)     (string-append " " (theme-fg 'dim "│") "   "))
+        ((shut)     (string-append "  " (theme-fg 'dim "▸") "  "))
+        ((open)     (string-append "  " (theme-fg 'dim "▾") "  "))
         (else       "     "))
       (case kind
         ((you)      (string-append " " (theme-fg colour "┃") " "))
@@ -240,6 +243,8 @@
         ((note)     (string-append " " (theme-fg 'dim "┃") " "))
         ((note-err) (string-append " " (theme-fg 'error "┃") " "))
         ((body)     (string-append " " (theme-fg 'dim "│") " "))
+        ((shut)     (string-append " " (theme-fg 'dim "▸") " "))
+        ((open)     (string-append " " (theme-fg 'dim "▾") " "))
         (else       "   "))))
 
 ;; Item forms:
@@ -352,13 +357,22 @@
                 (list (theme-fg 'dim (string-append "… +" (number->string (- (length rows) 200)) " lines"))))
         rows)))
 
-;; Folded, a command still shows the end of what it printed: n rows at most, the first
-;; of them a count when there was more. The last line of a failure is the reason, in red.
+;; The lines a command printed, without the blank ones it leaves at the end.
+(define (tool-output-lines item)
+  (let ((text (drop-trailing-blank (vector-ref item 6))))
+    (if (string=? text "") '() (str-split-lines text))))
+
+;; "!" or "!!" when you ran the command yourself, else #f.
+(define (tool-mine item)
+  (let ((who (vector-ref item 2)))
+    (and (string? who) (or (string=? who "!") (string=? who "!!")) who)))
+
+;; The end of what a command printed: n rows at most, the first of them a count when
+;; there was more. The last line of a failure is the reason, in red.
 (define (tool-preview-rows item width n)
   (let* ((err? (or (vector-ref item 7) (eq? (vector-ref item 5) 'error)))
          (pad (gutter-pad))
-         (text (drop-trailing-blank (vector-ref item 6)))
-         (lines (if (string=? text "") '() (str-split-lines text)))
+         (lines (tool-output-lines item))
          (total (length lines))
          (shown (if (<= total n) lines (drop lines (- total (- n 1)))))
          (last-i (- (length shown) 1)))
@@ -377,9 +391,20 @@
                         width "…")
                        acc)))))))
 
-;; Under an unfolded command, on one dim rail: the command in full when its row had to
-;; cut it, then what it printed, then what it changed. A failure is at the end of the
-;; output and so is anything still running, so those show the tail.
+;; What a command changed, as rows of their own: the names, then the diff.
+(define (tool-edit-rows item width)
+  (let ((files (tool-files-line item))
+        (pad (gutter-pad)))
+    (if files
+        (cons (truncate-to-width (string-append (gutter 'changed) files) width "…")
+              (map (lambda (r) (truncate-to-width (string-append pad r) width ""))
+                   (tool-diff-rows item (max 8 (- width (gutter-width) 1)))))
+        '())))
+
+;; Under a command, on one dim rail: the command in full when its row had to cut it,
+;; then max-out lines of what it printed, then what it changed. A failure is at the end
+;; of the output and so is anything still running, so those show the tail.
+;; -> (values rows more), more: which of the rows counts the lines not shown, or #f
 (define (render-tool-body item width cut? max-out)
   (let* ((dim (lambda (s) (theme-fg 'dim s)))
          (rail (gutter 'body))
@@ -399,44 +424,46 @@
                                            (map (lambda (r) (string-append "  " r)) (cdr rows))))
                                     acc)))))
               '()))
-         (text (drop-trailing-blank (vector-ref item 6)))
-         (out-all (if (string=? text "")
-                      '()
-                      (drop-blank-tail
-                       (append-map (lambda (l) (wrap-text-with-ansi (theme-fg 'tool-out (close-sgr l)) inner))
-                                   (str-split-lines text)))))
-         (n (length out-all))
-         (out-rows
-          (cond
-            ((= n 0) (if (eq? st 'pending) '() (list (dim "(no output)"))))
-            ((<= n max-out) out-all)
-            ((or err? (eq? st 'pending))
-             (cons (dim (string-append "… " (number->string (- n max-out)) " lines above"))
-                   (drop out-all (- n max-out))))
-            (else (append (take out-all max-out)
-                          (list (dim (string-append "… +" (number->string (- n max-out)) " lines")))))))
+         (lines (tool-output-lines item))
+         (total (length lines))
+         (tail? (or err? (eq? st 'pending)))
+         (hidden (max 0 (- total max-out)))
+         (shown (cond ((= hidden 0) lines)
+                      (tail? (drop lines hidden))
+                      (else (take lines max-out))))
+         (wrapped (drop-blank-tail
+                   (append-map (lambda (l) (wrap-text-with-ansi (theme-fg 'tool-out (close-sgr l)) inner))
+                               shown)))
+         (count-row (and (> hidden 0)
+                         (dim (if tail?
+                                  (string-append "… " (number->string hidden) " lines above")
+                                  (string-append "… +" (number->string hidden) " lines")))))
+         (out-rows (cond ((= total 0) (if (eq? st 'pending) '() (list (dim "(no output)"))))
+                         ((not count-row) wrapped)
+                         (tail? (cons count-row wrapped))
+                         (else (append wrapped (list count-row)))))
          (files (tool-files-line item))
          (diff-rows (append (if files (list (string-append (theme-fg 'change "±") " " files)) '())
-                            (tool-diff-rows item inner))))
-    (map (lambda (r) (truncate-to-width (string-append rail r) width ""))
-         (append cmd-rows
-                 (if (and (pair? cmd-rows) (pair? out-rows)) (list "") '())
-                 out-rows
-                 (if (and (pair? diff-rows) (or (pair? cmd-rows) (pair? out-rows))) (list "") '())
-                 diff-rows))))
+                            (tool-diff-rows item inner)))
+         (before (+ (length cmd-rows) (if (and (pair? cmd-rows) (pair? out-rows)) 1 0))))
+    (values
+     (map (lambda (r) (truncate-to-width (string-append rail r) width ""))
+          (append cmd-rows
+                  (if (and (pair? cmd-rows) (pair? out-rows)) (list "") '())
+                  out-rows
+                  (if (and (pair? diff-rows) (or (pair? cmd-rows) (pair? out-rows))) (list "") '())
+                  diff-rows))
+     (and count-row (if tail? before (+ before (length wrapped)))))))
 
 ;; A command is a row: what it is in the gutter, the command, and at the right end how
-;; it went. There is one tool, so its name says nothing. Under it, folded: the last three
-;; lines it printed, the files it changed and their diff. Unfolded (Ctrl+O): the command
-;; in full and all of the output, on a rail. A command you ran yourself is always shown
-;; that way.
-(define (render-single-tool-item item expanded? width #!optional (now (now-ms)))
+;; it went. There is one tool, so its name says nothing.
+;; -> (values row cut?), cut? when the row could not hold the whole command
+(define (tool-head-row item width now)
   (let* ((cmd (vector-ref item 3))
          (st (vector-ref item 5))
          (err? (or (vector-ref item 7) (eq? st 'error)))
-         (who (vector-ref item 2))
-         (mine (and (string? who) (or (string=? who "!") (string=? who "!!")) who))
-         (mark (gutter (cond ((and mine (string=? mine "!!")) 'private)
+         (mine (tool-mine item))
+         (mark (gutter (cond ((equal? mine "!!") 'private)
                              (mine 'shared)
                              ((eq? st 'pending) 'run)
                              (err? 'err)
@@ -451,36 +478,27 @@
                    (string-append left
                                   (make-string (max 2 (- width 1 note-w (visible-width left))) #\space)
                                   note)
-                   left))
-         (head (truncate-to-width head width "…")))
-    (cond
-      (expanded?
-       (cons "" (cons head (render-tool-body item width cut? 40))))
-      (mine
-       (cons "" (cons head (render-tool-body item width cut? 12))))
-      (else
-       (let ((files (tool-files-line item))
-             (pad (gutter-pad)))
-         (cons "" (cons head
-                        (append (tool-preview-rows item width 3)
-                                (if files
-                                    (list (truncate-to-width (string-append (gutter 'changed) files) width "…"))
-                                    '())
-                                (map (lambda (r) (truncate-to-width (string-append pad r) width ""))
-                                     (tool-diff-rows item (max 8 (- width (gutter-width) 1))))))))))))
+                   left)))
+    (values (truncate-to-width head width "…") cut?)))
 
-;; Consecutive commands sit on consecutive rows: no header, no tree. A command that
-;; shows more than its row is set apart from the next by a blank one. `rows-of` gives
-;; the rows of one command without the blank that leads them.
-(define (render-tool-group items rows-of)
-  (let loop ((its items) (acc (list "")))
-    (if (null? its)
-        (reverse acc)
-        (let ((rows (rows-of (car its))))
-          (loop (cdr its)
-                (append (if (and (pair? (cdr its)) (pair? (cdr rows))) (list "") '())
-                        (reverse rows)
-                        acc))))))
+;; The rows of a command, and which of them are its handles: a click on a handle shows
+;; all the command printed, a second click what was shown before. Its own row is a
+;; handle, and so is the row that counts the lines not shown.
+;;   'preview  the last three lines, the files it changed and their diff
+;;   'open     the command in full and forty lines, on a rail
+;;   'all      the same, with every line
+;; A command you ran yourself has no preview: twelve lines on the rail, or all.
+;; -> (values rows handles)
+(define (tool-item-rows item mode width now)
+  (receive (head cut?) (tool-head-row item width now)
+    (let ((mine (tool-mine item)))
+      (if (and (eq? mode 'preview) (not mine))
+          (values (cons head (append (tool-preview-rows item width 3) (tool-edit-rows item width)))
+                  (if (> (length (tool-output-lines item)) 3) '(0 1) '(0)))
+          (receive (body more)
+              (render-tool-body item width cut? (cond ((eq? mode 'all) 1000000) (mine 12) (else 40)))
+            (values (cons head body)
+                    (if more (list 0 (+ 1 more)) '(0))))))))
 
 ;; The line that closes a run: 6s · ↑29.1K ↓623 · 48 tok/s
 (define (run-metrics-text secs up down tps)
@@ -509,36 +527,50 @@
          (body (render-markdown text inner 0)))
     (cons "" (map (lambda (l) (string-append prefix l)) body))))
 
-(define (render-assistant-item text thinking thinking-label thinking-expanded? width)
-  (let* ((trimmed-th (if (string? thinking) (str-trim thinking) ""))
-         (t-lines
-          (if (= (string-length trimmed-th) 0)
-              '()
-              (let ((raw-lines (str-split-lines trimmed-th)))
-                (if thinking-expanded?
-                    (let* ((inner-w (max 8 (- width (gutter-width) 1)))
-                           (wrapped (append-map (lambda (l)
-                                                  (if (= (string-length (str-trim l)) 0)
-                                                      (list "")
-                                                      (wrap-text-with-ansi l inner-w)))
-                                                raw-lines)))
-                      (map (lambda (l)
-                             (string-append (gutter-pad) (theme-fg 'thinking (theme-italic l))))
-                           wrapped))
-                    (let ((n (length raw-lines)))
-                      (list (string-append
-                             " "
-                             (theme-fg 'dim
-                                       (string-append "· thought, "
-                                                      (number->string n)
-                                                      (if (= n 1) " line" " lines"))))))))))
-         ;; in the column where commands start, so the gutter alone says what a row is
-         (m-lines (if (> (string-length text) 0)
-                      (render-markdown text width (gutter-width))
-                      '())))
-    (if (and (null? t-lines) (null? m-lines))
+;; A thought: in full, dim and slanted, under ▾; or one row that counts its lines, after
+;; ▸. Its first row is its handle. -> rows, none when nothing was thought
+(define (thought-rows thinking full? width)
+  (let ((t (if (string? thinking) (str-trim thinking) "")))
+    (if (string=? t "")
         '()
-        (cons "" (append t-lines (if (and (pair? t-lines) (pair? m-lines)) (list "") '()) m-lines)))))
+        (let ((raw (str-split-lines t)))
+          (if full?
+              (let* ((inner (max 8 (- width (gutter-width) 1)))
+                     (paint (lambda (l) (theme-fg 'thinking (theme-italic l))))
+                     (wrapped (append-map (lambda (l)
+                                            (if (string=? (str-trim l) "")
+                                                (list "")
+                                                (wrap-text-with-ansi l inner)))
+                                          raw)))
+                (cons (string-append (gutter 'open) (paint (car wrapped)))
+                      (map (lambda (l) (string-append (gutter-pad) (paint l))) (cdr wrapped))))
+              (let ((n (length raw)))
+                (list (string-append (gutter 'shut)
+                                     (theme-fg 'dim (string-append "thought, " (number->string n)
+                                                                   (if (= n 1) " line" " lines")))))))))))
+
+;; A run of commands and thoughts as one row: how many of each, and how many of the
+;; commands failed. parts: ((tool . item) | (thought . item) ...). The row is the run's handle.
+(define (block-row parts open? width)
+  (let* ((tools (filter (lambda (p) (eq? (car p) 'tool)) parts))
+         (nt (length tools))
+         (nf (length (filter (lambda (p) (or (vector-ref (cdr p) 7) (eq? (vector-ref (cdr p) 5) 'error))) tools)))
+         (nth (- (length parts) nt))
+         (count (lambda (n one many) (string-append (number->string n) " " (if (= n 1) one many))))
+         (muted (lambda (s) (theme-fg 'muted s))))
+    (truncate-to-width
+     (string-append
+      (gutter (if open? 'open 'shut))
+      (str-join
+       (filter identity
+               (list (and (> nt 0)
+                          (string-append (muted (count nt "command" "commands"))
+                                         (if (> nf 0)
+                                             (string-append (muted ", ") (theme-fg 'error (string-append (number->string nf) " failed")))
+                                             "")))
+                     (and (> nth 0) (muted (count nth "thought" "thoughts")))))
+       (theme-fg 'dim " · ")))
+     width "…")))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Fuzzy matcher & ChoicePanel picker (/spinner, /label)
@@ -1124,7 +1156,7 @@
 
 (define-record-type tui-state
   (make-tui-state cfg cols rows branch
-                  items tools-expanded? thinking-expanded?
+                  items flips
                   scroll-top follow-end? content-vec
                   sel-anchor sel-focus sel-gran sel-init-range
                   sel-press? sel-dragged? sel-autoscroll-dir sel-drag-x sel-drag-y
@@ -1153,8 +1185,7 @@
   (rows               ts-rows               ts-rows-set!)
   (branch             ts-branch             ts-branch-set!)
   (items              ts-items              ts-items-set!)
-  (tools-expanded?    ts-tools-expanded?    ts-tools-expanded?-set!)
-  (thinking-expanded? ts-thinking-expanded? ts-thinking-expanded?-set!)
+  (flips              ts-flips              ts-flips-set!)        ;; ((kind . item) ...): what a click has turned the other way
   (scroll-top         ts-scroll-top         ts-scroll-top-set!)
   (follow-end?        ts-follow-end?        ts-follow-end?-set!)
   (content-vec        ts-content-vec        ts-content-vec-set!)
@@ -1223,7 +1254,7 @@
 
 (define (tui-state-new cfg cols rows branch)
   (make-tui-state cfg cols rows branch
-                  '() #f #t
+                  '() '()
                   0 #t (vector)
                   #f #f 'char #f #f #f 0 0 0
                   #f 0 0 0
@@ -1239,10 +1270,31 @@
                   #f #f #f (cons 0 0) 'unknown #f
                   #f '() (cons 0 '()) #f #f #f))
 
-(define (tui-flash! ts msg #!optional (dur-ms 1600))
-  (ts-flash-msg-set! ts msg)
-  (ts-flash-until-ms-set! ts (+ (now-ms) dur-ms))
+;; Notes: a few words at the bottom right of the transcript, on no ground of their own,
+;; that go away by themselves. The newest is the lowest. flash-msg holds them as
+;; (#(until-ms text bad?) ...), newest first, or #f; flash-until-ms is when the next one goes.
+(define (tui-flash-settle! ts)
+  (let* ((now (now-ms))
+         (all (or (ts-flash-msg ts) '()))
+         (live (filter (lambda (n) (> (vector-ref n 0) now)) all)))
+    (unless (= (length live) (length all)) (ts-dirty?-set! ts #t))
+    (ts-flash-msg-set! ts (and (pair? live) live))
+    (ts-flash-until-ms-set! ts (and (pair? live) (apply min (map (lambda (n) (vector-ref n 0)) live))))))
+
+(define (tui-flash! ts msg #!optional (dur-ms 1600) (bad? #f))
+  (ts-flash-msg-set! ts (cons (vector (+ (now-ms) dur-ms) msg bad?)
+                              (filter (lambda (n) (not (string=? (vector-ref n 1) msg)))
+                                      (or (ts-flash-msg ts) '()))))
+  (tui-flash-settle! ts)
   (ts-dirty?-set! ts #t))
+
+;; What a note is about in the accent colour, the rest in green; a failure in red.
+(define (render-note text bad? max-w)
+  (let* ((t (truncate-to-width text max-w "…"))
+         (i (str-index-of t " · ")))
+    (cond (bad? (theme-fg 'error t))
+          (i (string-append (theme-fg 'accent (substring t 0 i)) " " (theme-fg 'success (substring t (+ i 4)))))
+          (else (theme-fg 'success t)))))
 
 (define (tui-clear-selection! ts)
   (ts-sel-anchor-set! ts #f)
@@ -1797,7 +1849,29 @@
                             (cond ((null? xs) 2) ((>= (car xs) cur) i) (else (loop (cdr xs) (+ i 1))))))
                       (next (list-ref *timeout-steps* (modulo (+ at (if (< dir 0) -1 1)) n))))
                  (cfg-default-timeout-s-set! cfg next)
-                 (handle-exceptions _ #f (save-user-setting! "defaultTimeoutS" next))))))))
+                 (handle-exceptions _ #f (save-user-setting! "defaultTimeoutS" next)))))
+     (vector "commands are"
+             (lambda (cfg) (vector-ref #("counted" "shown" "shown with their output") *detail*))
+             (lambda (ts dir)
+               (tui-set-detail! ts (+ *detail* (if (< dir 0) -1 1)))
+               (handle-exceptions _ #f (save-user-setting! "detail" (list-ref *detail-names* *detail*)))))
+     (vector "thoughts are"
+             (lambda (cfg) (if *show-thoughts?* "shown" "folded"))
+             (lambda (ts dir)
+               (tui-set-show-thoughts! ts (not *show-thoughts?*))
+               (handle-exceptions _ #f (save-user-setting! "showThoughts" *show-thoughts?*))))
+     (vector "text is"
+             (lambda (cfg) (if *measure*
+                               (string-append "at most " (number->string *measure*) " columns wide")
+                               "as wide as the terminal"))
+             (lambda (ts dir)
+               (let* ((steps '(#f 80 100 120))
+                      (at (let loop ((xs steps) (i 0))
+                            (cond ((null? xs) 0) ((eqv? (car xs) *measure*) i) (else (loop (cdr xs) (+ i 1))))))
+                      (next (list-ref steps (modulo (+ at (if (< dir 0) -1 1)) (length steps)))))
+                 (set! *measure* next)
+                 (ts-prev-screen-set! ts #f)
+                 (handle-exceptions _ #f (save-user-setting! "width" (or next 0)))))))))
 
 (define (tui-open-settings! ts)
   (tui-close-panels! ts)
@@ -2259,7 +2333,7 @@
          (ts-pending-tcs-set! ts '()))
        (let ((edit-st (session-check-transcript-edit! ss)))
          (when (eq? edit-st 'adopted)
-           (tui-flash! ts "transcript.json updated by agent" 1500))
+           (tui-flash! ts "transcript · edited by the model" 1500))
          (when (string? edit-st)
            (tui-append-item! ts (vector 'notice edit-st #t)))
          (when (pair? (ts-tool-results ts))
@@ -2272,7 +2346,7 @@
        ;; All tool calls in turn finished: check transcript edit & dispatch next LLM turn
        (let ((edit-st (session-check-transcript-edit! ss)))
          (when (eq? edit-st 'adopted)
-           (tui-flash! ts "transcript.json updated by agent" 1500))
+           (tui-flash! ts "transcript · edited by the model" 1500))
          (when (string? edit-st)
            (tui-append-item! ts (vector 'notice edit-st #t)))
          (session-append-tool-results! ss (reverse (ts-tool-results ts))
@@ -2346,8 +2420,8 @@
                        "")))
       (tui-flash! ts
                   (if save?
-                      (string-append "Default: " prov "/" id lvl-str)
-                      (string-append "Model: " id lvl-str))
+                      (string-append "default · " prov "/" id lvl-str)
+                      (string-append "model · " id lvl-str))
                   2000))))
 
 (define (tui-apply-thinking! ts level save?)
@@ -2358,8 +2432,8 @@
     (when save?
       (handle-exceptions _ #f (save-user-defaults! #f #f level)))
     (tui-flash! ts (if save?
-                       (string-append "Default thinking · " level)
-                       (string-append "Thinking · " level))
+                       (string-append "default thinking · " level)
+                       (string-append "thinking · " level))
                 1600)))
 
 (define (tui-cycle-thinking! ts)
@@ -2443,7 +2517,7 @@
                 (tui-append-item! ts (vector 'notice
                                              (string-append "Logged in to `claude-code` (" (or who "claude.ai") "). Open `/models` (`Alt+M`) to select a Claude model.")
                                              #f))
-                (tui-flash! ts "Logged in · claude-code"))
+                (tui-flash! ts "logged in · claude-code"))
               ;; Suspend alt-screen & raw TTY cleanly, run `claude auth login` interactively, then restore TUI.
               (begin
                 (tty-leave-raw!)
@@ -2462,7 +2536,7 @@
                           (tui-append-item! ts (vector 'notice
                                                        (string-append "Logged in to `claude-code` (" (or who2 "claude.ai") "). Open `/models` (`Alt+M`) to select a Claude model.")
                                                        #f))
-                          (tui-flash! ts "Logged in · claude-code"))
+                          (tui-flash! ts "logged in · claude-code"))
                         (tui-append-item! ts (vector 'notice
                                                      (string-append "`claude auth login` exited " (number->string rc)
                                                                     " (" detail2 ").")
@@ -2496,7 +2570,7 @@
                        "Waiting for OAuth callback… (or paste callback URL / `sk-or-...` API key, `Esc` to cancel)"
                        "Waiting for OAuth callback… (or paste callback URL / code, `Esc` to cancel)"))
                   #f))
-         (tui-flash! ts (string-append "Waiting for " prov " login…") 2500))))
+         (tui-flash! ts (string-append "waiting for " prov " login…") 2500))))
     (else
      (tui-append-item! ts (vector 'notice
                                   (string-append "Unknown login provider: `" prov "` (supported: `openrouter`, `claude-code`, `codex`)")
@@ -2531,7 +2605,7 @@
                           (ts-picker-set! ts #f)
                           (when val
                             (auth-delete! val)
-                            (tui-flash! ts (string-append "Logged out · " val)))
+                            (tui-flash! ts (string-append "logged out · " val)))
                           (ts-dirty?-set! ts #t))))))))
 
 (define (tui-open-spinner-picker! ts)
@@ -2593,7 +2667,8 @@
                  "`enter` send. while it works: steer, lands after the running command\n"
                  "`alt+enter` queue for when it is done · `up` take queued messages back\n"
                  "`esc` cancel · `ctrl+c` twice to leave\n"
-                 "`ctrl+o` commands and their output · `ctrl+t` thinking\n"
+                 "`ctrl+o` more of the work: each command, then its output · `ctrl+t` thoughts\n"
+                 "a click on a row that starts with ▸ or with a command unfolds it, and folds it again\n"
                  "`ctrl+l` model · `alt+t` effort · `tab` complete a command\n"
                  "`ctrl+g` write the prompt in your editor · `down` in an empty prompt: jobs\n"
                  "`alt+o` all the last command printed, in your pager\n"
@@ -2626,7 +2701,7 @@
            (tui-open-logout-picker! ts)
            (begin
              (auth-delete! arg)
-             (tui-flash! ts (string-append "Logged out · " arg)))))
+             (tui-flash! ts (string-append "logged out · " arg)))))
       ((string=? cmd "/spinner")
        (if (> (string-length arg) 0)
            (if (or (string=? arg "random") (spinner-find-index arg))
@@ -2674,6 +2749,7 @@
        (ts-session-set! ts #f)
        (ts-images-set! ts (cons 0 '()))
        (ts-items-set! ts '())
+       (ts-flips-set! ts '())
        (tui-clear-selection! ts)
        (ts-scroll-top-set! ts 0)
        (ts-follow-end?-set! ts #t)
@@ -2730,7 +2806,7 @@
             (ts-login-session-set! ts #f)
             (tui-append-item! ts (vector 'notice (cdr res) (eq? (car res) 'error)))
             (when (eq? (car res) 'ok)
-              (tui-flash! ts (string-append "Logged in · " (ls-provider ls)) 2200))))
+              (tui-flash! ts (string-append "logged in · " (ls-provider ls)) 2200))))
          ((not (eq? (ts-phase ts) 'idle))
           (if (eq? queue-mode 'followup)
               (ts-followup-queue-set! ts (append (ts-followup-queue ts) (list text)))
@@ -2745,79 +2821,180 @@
 ;;; Frame layout & diffed synchronized rendering
 ;;; ---------------------------------------------------------------------------
 
-;; The rows of an item are drawn once and kept until what they are drawn from changes:
-;; the width, the style, what is folded, or the item itself. A frame then costs what
-;; changed, not the length of the session.
-(define *row-cache* '())                 ; (#(item key rows) ...), in the order of the items
+;; How much of the work before an answer is shown (*detail*, Ctrl+O):
+;;   0  a run of commands and thoughts is one row that counts them; under it only what
+;;      the commands changed, and the command that runs now
+;;   1  each command with the end of its output, as under a run you have unfolded
+;;   2  each command in full with forty lines of its output
+;; A thought is shown in full where it occurs when thoughts are shown (*show-thoughts?*,
+;; Ctrl+T); else it is counted with the commands at 0, and is one row at 1 and 2.
+;; A click on a first row turns that one thing the other way (ts-flips).
+;;
+;; Rows are drawn part by part and kept until what a part is drawn from changes: the
+;; width, the style, how it is folded, the item itself. A frame then costs what changed,
+;; not the length of the session.
+(define *row-cache* '())      ; (#(item part key rows handles) ...), in the order drawn
+(define *row-handles* '())    ; ((row kind . item) ...): the rows a click acts on
 
-(define (item-key it width tools-exp? think-exp? now)
-  (case (vector-ref it 0)
-    ((tool)
-     (list width *style* tools-exp?
-           (vector-ref it 5) (vector-ref it 6) (vector-ref it 9) (vector-ref it 10)
-           (vector-ref it 11) (vector-ref it 12)
-           (and (eq? (vector-ref it 5) 'pending) (quotient now 1000))))
-    ((assistant) (list width *style* think-exp? (vector-ref it 1) (vector-ref it 2)))
-    (else (list width *style*))))
-
-(define (item-key=? a b)
+(define (key=? a b)
   (cond ((and (null? a) (null? b)) #t)
         ((or (null? a) (null? b)) #f)
-        ((eqv? (car a) (car b)) (item-key=? (cdr a) (cdr b)))
+        ((eqv? (car a) (car b)) (key=? (cdr a) (cdr b)))
         (else #f)))
 
+(define (flipped? flips kind it)
+  (let loop ((fs flips))
+    (and (pair? fs)
+         (or (and (eq? (caar fs) kind) (eq? (cdar fs) it))
+             (loop (cdr fs))))))
+
 (define (tui-build-transcript-lines ts width)
-  (let* ((tools-exp? (ts-tools-expanded? ts))
-         (think-exp? (ts-thinking-expanded? ts))
-         (now (now-ms))
-         (kept '())
-         (old *row-cache*))
-    ;; The rows of one item, from the cache when nothing they depend on has changed.
-    (define (rows-of it)
-      (let* ((key (item-key it width tools-exp? think-exp? now))
-             (hit (and (pair? old) (eq? (vector-ref (car old) 0) it) (item-key=? (vector-ref (car old) 1) key)))
-             (rows (if hit
-                       (vector-ref (car old) 2)
-                       (case (vector-ref it 0)
-                         ((user) (render-user-item (vector-ref it 1) (vector-ref it 2) width))
-                         ((notice) (render-notice-item (vector-ref it 1) (vector-ref it 2) width))
-                         ((metrics) (render-metrics-item it width))
-                         ((assistant) (render-assistant-item (vector-ref it 1) (vector-ref it 2)
-                                                             (vector-ref it 3) think-exp? width))
-                         ((tool) (cdr (render-single-tool-item it tools-exp? width now)))
-                         (else '())))))
-        (when (pair? old) (set! old (cdr old)))
-        (set! kept (cons (vector it key rows) kept))
-        rows))
-    (let* ((hdr (if (null? (ts-items ts)) (render-startup-header (cfg-name (ts-cfg ts)) width) '()))
-           (chunks
-            (let loop ((xs (ts-items ts)) (acc '()))
-              (cond
-                ((null? xs) (reverse acc))
-                ((eq? (vector-ref (car xs) 0) 'tool)
-                 ;; consecutive commands are one group
-                 (let gather ((ys xs) (grp '()))
-                   (if (and (pair? ys) (eq? (vector-ref (car ys) 0) 'tool))
-                       (gather (cdr ys) (cons (car ys) grp))
-                       (loop ys (cons (render-tool-group (reverse grp) rows-of) acc)))))
-                (else (loop (cdr xs) (cons (rows-of (car xs)) acc))))))
-           (working
-            (if (memq (ts-phase ts) '(streaming tool shell))
-                (let* ((frames (ts-sp-frames ts))
-                       (fr (if (and (vector? frames) (> (vector-length frames) 0))
-                               (vector-ref frames (modulo (ts-sp-frame-idx ts) (vector-length frames)))
-                               "⠋"))
-                       (lbl (or (ts-sp-label ts) "Thinking...")))
-                  (list ""
-                        (truncate-to-width
-                         (string-append " " (theme-fg 'accent fr)
-                                        (make-string (max 1 (- (gutter-width) 1 (visible-width fr))) #\space)
-                                        (theme-fg 'muted lbl)
-                                        (theme-fg 'dim (string-append " (" (tui-run-live-text ts now) ")")))
-                         width "…")))
-                '())))
-      (set! *row-cache* (reverse kept))
-      (list->vector (append hdr (apply append chunks) working)))))
+  (let ((flips (ts-flips ts))
+        (now (now-ms))
+        (old *row-cache*)
+        (kept '())
+        (rows '())                ; the rows so far, the last one first
+        (n 0)                     ; how many
+        (handles '())
+        (block '()))              ; the run of work that is open, newest first: ((kind . item) ...)
+    (define (row! r) (set! rows (cons r rows)) (set! n (+ n 1)))
+    ;; The rows of one part of an item: kept ones when nothing they are drawn from has
+    ;; changed, else what `draw` gives (rows, or rows and which of them are handles).
+    ;; `kind` is what a click on a handle flips.
+    (define (part! it part kind key draw)
+      (let* ((key (cons width (cons *style* key)))
+             (hit (let scan ((o old))
+                    (cond ((null? o) #f)
+                          ((and (eq? (vector-ref (car o) 0) it) (eq? (vector-ref (car o) 1) part))
+                           (set! old (cdr o))
+                           (and (key=? (vector-ref (car o) 2) key) (car o)))
+                          (else (scan (cdr o))))))
+             (e (or hit
+                    (receive (rs . hs) (draw)
+                      (vector it part key rs (if (pair? hs) (car hs) '()))))))
+        (set! kept (cons e kept))
+        (for-each (lambda (i) (set! handles (cons (cons (+ n i) (cons kind it)) handles)))
+                  (vector-ref e 4))
+        (for-each row! (vector-ref e 3))
+        (vector-ref e 3)))
+    (define (tool-part! it)
+      (let ((mode (cond ((flipped? flips 'tool it) 'all) ((= *detail* 2) 'open) (else 'preview))))
+        (part! it 'tool 'tool
+               (list mode (vector-ref it 5) (vector-ref it 6) (vector-ref it 9) (vector-ref it 10)
+                     (vector-ref it 11) (vector-ref it 12)
+                     (and (eq? (vector-ref it 5) 'pending) (quotient now 1000)))
+               (lambda () (tool-item-rows it mode width now)))))
+    (define (thought-part! it)
+      (let ((full? (if (flipped? flips 'thought it) (not *show-thoughts?*) *show-thoughts?*)))
+        (part! it 'thought 'thought (list full? (vector-ref it 2))
+               (lambda () (values (thought-rows (vector-ref it 2) full? width) '(0))))))
+    ;; A part that stands by itself, after a blank row.
+    (define (alone! it part key draw)
+      (row! "")
+      (part! it part #f key draw))
+    (define (close-block!)
+      (when (pair? block)
+        (let* ((parts (reverse block))
+               (head (cdar parts))
+               (counted? (= *detail* 0))
+               (open? (or (not counted?) (flipped? flips 'block head))))
+          (set! block '())
+          (row! "")
+          (when counted?
+            (set! handles (cons (cons n (cons 'block head)) handles))
+            (row! (block-row parts open? width)))
+          (if open?
+              ;; one part under the other; one that shows more than its row is set apart from the next
+              (let loop ((ps parts) (apart? #f))
+                (when (pair? ps)
+                  (when apart? (row! ""))
+                  (let ((rs (if (eq? (caar ps) 'tool) (tool-part! (cdar ps)) (thought-part! (cdar ps)))))
+                    (loop (cdr ps) (and (pair? rs) (pair? (cdr rs)))))))
+              ;; counted: only what the commands changed, and the command that runs now
+              (for-each
+               (lambda (p)
+                 (when (eq? (car p) 'tool)
+                   (let ((it (cdr p)))
+                     (when (pair? (vector-ref it 11))
+                       (part! it 'edits #f (list (vector-ref it 11) (vector-ref it 12))
+                              (lambda () (tool-edit-rows it width))))
+                     (when (eq? (vector-ref it 5) 'pending)
+                       (part! it 'now #f (list (quotient now 1000))
+                              (lambda () (receive (head cut?) (tool-head-row it width now) (list head))))))))
+               parts)))))
+    (if (null? (ts-items ts))
+        (for-each row! (render-startup-header (cfg-name (ts-cfg ts)) width))
+        (for-each
+         (lambda (it)
+           (case (vector-ref it 0)
+             ((tool)
+              (if (tool-mine it)
+                  (begin (close-block!) (row! "") (tool-part! it))
+                  (set! block (cons (cons 'tool it) block))))
+             ((assistant)
+              (let ((text (vector-ref it 1))
+                    (th (vector-ref it 2)))
+                (when (and (string? th) (not (string=? (str-trim th) "")))
+                  (if *show-thoughts?*
+                      (begin (close-block!) (row! "") (thought-part! it))
+                      (set! block (cons (cons 'thought it) block))))
+                (when (> (string-length text) 0)
+                  (close-block!)
+                  ;; in the column where commands start, so the gutter alone says what a row is
+                  (alone! it 'answer (list text) (lambda () (render-markdown text width (gutter-width)))))))
+             ((user)
+              (close-block!)
+              (alone! it 'user '() (lambda () (cdr (render-user-item (vector-ref it 1) (vector-ref it 2) width)))))
+             ((notice)
+              (close-block!)
+              (alone! it 'notice '() (lambda () (cdr (render-notice-item (vector-ref it 1) (vector-ref it 2) width)))))
+             ((metrics)
+              (close-block!)
+              (alone! it 'metrics '() (lambda () (cdr (render-metrics-item it width)))))))
+         (ts-items ts)))
+    (close-block!)
+    (when (memq (ts-phase ts) '(streaming tool shell))
+      (let* ((frames (ts-sp-frames ts))
+             (fr (if (and (vector? frames) (> (vector-length frames) 0))
+                     (vector-ref frames (modulo (ts-sp-frame-idx ts) (vector-length frames)))
+                     "⠋"))
+             (lbl (or (ts-sp-label ts) "Thinking...")))
+        (row! "")
+        (row! (truncate-to-width
+               (string-append " " (theme-fg 'accent fr)
+                              (make-string (max 1 (- (gutter-width) 1 (visible-width fr))) #\space)
+                              (theme-fg 'muted lbl)
+                              (theme-fg 'dim (string-append " (" (tui-run-live-text ts now) ")")))
+               width "…"))))
+    (set! *row-cache* (reverse kept))
+    (set! *row-handles* handles)
+    (list->vector (reverse rows))))
+
+;; A click on the first row of a run, a command or a thought turns it the other way. The
+;; row stays where it is on the screen and what follows it moves, so the view stops
+;; following the end until you are back there.
+(define (tui-click-row! ts row)
+  (let ((h (assv row *row-handles*)))
+    (and h
+         (let* ((f (cdr h))
+                (same? (lambda (x) (and (eq? (car x) (car f)) (eq? (cdr x) (cdr f))))))
+           (ts-flips-set! ts (if (flipped? (ts-flips ts) (car f) (cdr f))
+                                 (filter (lambda (x) (not (same? x))) (ts-flips ts))
+                                 (cons f (ts-flips ts))))
+           (ts-follow-end?-set! ts #f)
+           (ts-dirty?-set! ts #t)
+           #t))))
+
+;; Ctrl+O and Ctrl+T set how everything is shown, so what a click had turned is forgotten.
+(define (tui-set-detail! ts level)
+  (set! *detail* (modulo level 3))
+  (ts-flips-set! ts (filter (lambda (f) (eq? (car f) 'thought)) (ts-flips ts)))
+  (ts-dirty?-set! ts #t))
+
+(define (tui-set-show-thoughts! ts on?)
+  (set! *show-thoughts?* on?)
+  (ts-flips-set! ts (filter (lambda (f) (not (eq? (car f) 'thought))) (ts-flips ts)))
+  (ts-dirty?-set! ts #t))
 
 ;; One dim line, and only what you act on. Left: where you are, the session, how full the
 ;; context is, what it has cost, what still runs. Right: who is answering, and how hard.
@@ -2906,27 +3083,30 @@
                  (and cur-r (+ 1 (length qrows) (length crows) cur-r))
                  cur-c))))))
 
-;; Text is at most this wide, however wide the terminal: a line you can read. Measures
-;; sit at this edge; the scroll bar stays at the terminal's.
-(define *measure* 100)
+;; Text is as wide as the terminal, or as the measure you set if that is less. The scroll
+;; bar stays at the terminal's edge.
+(define (tui-text-width cols) (if *measure* (min cols *measure*) cols))
 
 (define (tui-render-frame! ts)
   (let* ((cols (max 10 (ts-cols ts)))
          (rows (max 5 (ts-rows ts)))
          (now (now-ms))
-         (text-w (min cols *measure*))
+         (text-w (tui-text-width cols))
          (footer-line (tui-render-footer ts text-w)))
     (receive (dock-lines ed-cur-r ed-cur-c)
         (tui-render-dock ts text-w rows now)
       (let* ((dock-h (length dock-lines))
              (vp-h (max 1 (- rows dock-h 1)))
-             (content-vec (tui-build-transcript-lines ts (max 4 (min *measure* (- cols 1)))))
+             (content-vec (tui-build-transcript-lines ts (max 4 (min text-w (- cols 1)))))
              (tot (vector-length content-vec))
              (max-st (max 0 (- tot vp-h))))
     (ts-content-vec-set! ts content-vec)
     (if (ts-follow-end? ts)
         (ts-scroll-top-set! ts max-st)
-        (ts-scroll-top-set! ts (max 0 (min (ts-scroll-top ts) max-st))))
+        (begin
+          (ts-scroll-top-set! ts (max 0 (min (ts-scroll-top ts) max-st)))
+          ;; at the end again, whatever brought you there: follow it
+          (when (>= (ts-scroll-top ts) max-st) (ts-follow-end?-set! ts #t))))
     (let* ((st (ts-scroll-top ts))
            (sb (tui-scrollbar-geom tot vp-h st))
            (screen (make-vector rows "")))
@@ -2949,6 +3129,21 @@
             (set! screen
                   (apply-selection-to-screen screen content-vec ss se
                                              st 0 0 0 (- vp-h 1) 0 (- cols 1))))))
+      ;; Notes, at the bottom right of the transcript: the newest lowest, and all of them
+      ;; above the jump-to-bottom mark when that is shown
+      (let loop ((ns (or (ts-flash-msg ts) '()))
+                 (r (- vp-h (if (and (not (ts-follow-end? ts)) (< st max-st) (>= vp-h 2)) 2 1))))
+        (when (and (pair? ns) (>= r 0))
+          (if (<= (vector-ref (car ns) 0) now)
+              (loop (cdr ns) r)
+              (let* ((note (render-note (vector-ref (car ns) 1) (vector-ref (car ns) 2) (max 4 (- cols 4))))
+                     (at (max 0 (- cols 1 (visible-width note))))
+                     (left-part (slice-by-column (vector-ref screen r) 0 (max 0 (- at 1)) #t)))
+                (vector-set! screen r
+                             (string-append left-part "\x1b[0m"
+                                            (make-string (max 0 (- at (visible-width left-part))) #\space)
+                                            note))
+                (loop (cdr ns) (- r 1))))))
       ;; Draw right-edge scrollbar if overflowing
       (when sb
         (let ((ttop (vector-ref sb 0))
@@ -2980,18 +3175,6 @@
           (loop (cdr dl) (+ r 1))))
       ;; Footer on bottom row
       (vector-set! screen (- rows 1) footer-line)
-      ;; Transient top-right flash ("Copied!", etc.)
-      (when (and (ts-flash-msg ts) (< now (ts-flash-until-ms ts)))
-        (let* ((badge (theme-bg 'sel-bg (theme-fg 'bright (string-append " " (ts-flash-msg ts) " "))))
-               (bw (visible-width badge))
-               (base (vector-ref screen 0))
-               (cut (max 0 (- cols bw)))
-               (left-part (slice-by-column base 0 cut #t))
-               (pad (make-string (max 0 (- cut (visible-width left-part))) #\space)))
-          (vector-set! screen 0 (string-append left-part pad badge))))
-      ;; Clear expired flash
-      (when (and (ts-flash-msg ts) (>= now (ts-flash-until-ms ts)))
-        (ts-flash-msg-set! ts #f))
       ;; Diff against previous screen and emit inside one synchronized write(2)
       (let* ((prev (ts-prev-screen ts))
              (full? (or (not prev) (not (= (ts-prev-cols ts) cols)) (not (= (ts-prev-rows ts) rows))))
@@ -3032,7 +3215,7 @@
 (define (tui-viewport-height ts)
   (let* ((rows (max 5 (ts-rows ts)))
          (cols (max 10 (ts-cols ts))))
-    (receive (dock-lines _ _) (tui-render-dock ts cols rows (now-ms))
+    (receive (dock-lines _ _) (tui-render-dock ts (tui-text-width cols) rows (now-ms))
       (max 1 (- rows (length dock-lines) 1)))))
 
 (define (tui-scroll-by! ts delta)
@@ -3131,14 +3314,20 @@
                  (tui-clear-selection! ts)
                  (ts-follow-end?-set! ts #t)
                  (ts-dirty?-set! ts #t))
+               ;; A click, not a drag, on a first row: fold or unfold what it heads
+               (if (and (not (ts-sel-dragged? ts))
+                        (= (ts-last-click-count ts) 1)
+                        (>= y 0) (< y vp-h) (< (+ (ts-scroll-top ts) y) tot)
+                        (tui-click-row! ts (+ (ts-scroll-top ts) y)))
+                   (tui-clear-selection! ts)
                (begin
                  (when (cfg-copy-on-select (ts-cfg ts))
                    (let* ((norm (sel-normalize (ts-sel-anchor ts) (ts-sel-focus ts)))
                           (txt (extract-clean-selection (ts-content-vec ts) (car norm) (cdr norm))))
                      (when txt
                        (let ((ok? (clipboard-copy! txt)))
-                         (tui-flash! ts (if ok? "Copied!" "Copy failed") (if ok? 1500 3500))))))
-                 (ts-dirty?-set! ts #t))))))
+                         (tui-flash! ts (if ok? "copied" "copy failed") (if ok? 1500 3500) (not ok?))))))
+                 (ts-dirty?-set! ts #t)))))))
       ;; Drag motion while selecting
       ((and motion? (ts-sel-press? ts) (ts-sel-anchor ts))
        (ts-sel-dragged?-set! ts #t)
@@ -3157,7 +3346,11 @@
                            (<= (- now (ts-last-click-ms ts)) 500)
                            (= (ts-last-click-row ts) crow)
                            (<= (abs (- (ts-last-click-col ts) ccol)) 2)))
-              (clicks (if multi? (+ (modulo (ts-last-click-count ts) 3) 1) 1)))
+              ;; a row that folds and unfolds is a button: every click on it is a click, never
+              ;; the second half of a double click that would select a word
+              (clicks (if (and multi? (not (assv crow *row-handles*)))
+                          (+ (modulo (ts-last-click-count ts) 3) 1)
+                          1)))
          (ts-last-click-ms-set! ts now)
          (ts-last-click-row-set! ts crow)
          (ts-last-click-col-set! ts ccol)
@@ -3319,7 +3512,7 @@
               (ts-quit?-set! ts #t))
              (else
               (ts-ctrl-c-ms-set! ts (now-ms))
-              (tui-flash! ts "Press Ctrl+C again to exit" 1500))))
+              (tui-flash! ts "ctrl+c again to quit" 1500))))
           ((eq? key 'ctrl-d)
            (when (= (string-length (ed-text ed)) 0)
              (ts-quit?-set! ts #t)))
@@ -3355,13 +3548,12 @@
                  (ts-comp-set! ts #f)
                  (ts-dirty?-set! ts #t)))))
           ((eq? key 'ctrl-o)
-           (let ((next (not (ts-tools-expanded? ts))))
-             (ts-tools-expanded?-set! ts next)
-             (ts-dirty?-set! ts #t)))
+           ;; more of the work: each command, then its output too, then the count again
+           (tui-set-detail! ts (+ *detail* 1))
+           (tui-flash! ts (string-append "commands · " (vector-ref #("counted" "shown" "with their output") *detail*)) 1200))
           ((eq? key 'ctrl-t)
-           (let ((next (not (ts-thinking-expanded? ts))))
-             (ts-thinking-expanded?-set! ts next)
-             (ts-dirty?-set! ts #t)))
+           (tui-set-show-thoughts! ts (not *show-thoughts?*))
+           (tui-flash! ts (if *show-thoughts?* "thoughts · shown" "thoughts · folded") 1200))
           ((eq? key 'alt-t)
            (tui-cycle-thinking! ts))
           ((eq? key 'page-up)
@@ -3645,10 +3837,9 @@
       (when (string=? (ts-in-buf ts) "\x1b")
         (ts-in-buf-set! ts "")
         (tui-handle-key! ts 'esc)))
-    ;; Flash expiration
+    ;; Notes that have had their time
     (when (and (ts-flash-msg ts) (>= now (ts-flash-until-ms ts)))
-      (ts-flash-msg-set! ts #f)
-      (ts-dirty?-set! ts #t))
+      (tui-flash-settle! ts))
     ;; Selection drag edge auto-scroll
     (when (and (ts-sel-press? ts) (not (= (ts-sel-autoscroll-dir ts) 0)))
       (tui-scroll-by! ts (ts-sel-autoscroll-dir ts))
@@ -3698,7 +3889,7 @@
           (ts-login-session-set! ts #f)
           (tui-append-item! ts (vector 'notice (cdr res) (eq? (car res) 'error)))
           (when (eq? (car res) 'ok)
-            (tui-flash! ts (string-append "Logged in · " (ls-provider ls)) 2200)))))
+            (tui-flash! ts (string-append "logged in · " (ls-provider ls)) 2200)))))
     ;; Active LLM stream
     (when (and (eq? (ts-phase ts) 'streaming) (ts-stream ts))
       (let ((ps (ts-stream ts)))

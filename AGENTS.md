@@ -11,7 +11,7 @@ All modules are whole-program `include`d from [src/main.scm](src/main.scm) into 
 - `src/config.scm` — Layered S-expression config (Nix `COLLAR_DECLARED_CONFIG` → `~/.config/collar/config.sexp` → env → CLI), lazy secret loading, lazy `AGENTS.md` discovery, the shell collar was started from, the system prompt (Freehand's runtime description, then voice and craft).
 - `src/auth.scm` — `/login` & `/logout` credential store (`0600` `~/.local/state/collar/auth.sexp`), PKCE OAuth (`openrouter`, `codex`), `claude` CLI auth (`claude-code`), token refresh, and live model catalog discovery.
 - `src/spinners_data.h` / `src/spinners.scm` — Read-only C static tables for all 109 spinners and 573 thinking labels (0ms boot cost).
-- `src/render.scm` — `snqn` truecolor palette, thinking slider, Markdown renderer (`lines` fenced code blocks, aligned box tables), OSC-8 clean-copy markers & cell-aware table selection.
+- `src/render.scm` — the `snqn` (rail) and tags palettes, thinking slider, Markdown renderer (`lines` fenced code blocks, aligned box tables), OSC-8 clean-copy markers & cell-aware table selection.
 - `src/providers.scm` — Lazy non-blocking `curl -sS -N` SSE client (`0600` `-K` headers, zero keys in `argv`) for Anthropic Messages, OpenAI Chat/OpenRouter, OpenAI Responses, Codex Responses, and Claude Code CLI relay; strictly 1 tool schema.
 - `src/kb.scm` — `collar kb` stratified Horn/Datalog symbolic KB (`.collar/kb.sexp`).
 - `src/goal.scm` — `collar goal`: runs collar until a check command passes, as a loop around the harness and not a mode inside it.
@@ -21,7 +21,7 @@ All modules are whole-program `include`d from [src/main.scm](src/main.scm) into 
 - `src/images.scm` — which files are images, their dimensions, and the image block each provider wants.
 - `src/changes.scm` — the `jj` / `git` commands that snapshot the working copy and diff two snapshots (what a command changed).
 - `src/agent.scm` — Singular shell executor, mutable native `transcript.json` with atomic write & HTTP 400 rollback, `[harness]` meter, sessions (`meta.json`, `collar sessions`, `-c`), headless `-p` loop with `--json` events.
-- `src/tui.scm` — Fullscreen alt-screen `poll(2)` TUI, synchronized row-diff painter, SGR mouse auto-copy, rail editor, steering/follow-up queues, `!` / `!!` shell mode, `/` command completion, run metrics, `/models` & `/thinking` panels, `/login`, `/resume`.
+- `src/tui.scm` — Fullscreen alt-screen `poll(2)` TUI, synchronized row-diff painter, the transcript (work counted in one row, unfolded by a click; rows drawn once and kept), SGR mouse auto-copy, notes at the bottom right, rail editor, steering/follow-up queues, `!` / `!!` shell mode, `/` command completion, run metrics, `/models` & `/thinking` panels, `/settings`, `/login`, `/resume`.
 
 ## Hard Invariants
 

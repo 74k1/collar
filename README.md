@@ -58,22 +58,26 @@ collar kill $n                                 # the job and everything it start
 
 ## On screen
 
-After [lazydsh](https://github.com/nuskey8/lazydsh): one column of at most 100 characters, no frames. The first character of a row says what the row is. An empty session shows the mark, a collar in braille, and nothing else; your first message takes its place.
+After [lazydsh](https://github.com/nuskey8/lazydsh): one column, no frames. The first character of a row says what the row is. An empty session shows the mark, a collar in braille, and nothing else; your first message takes its place.
+
+What the model does before it answers is counted, not shown: a run of commands and thoughts is one row, and under it only what those commands changed. A click on a row that can show more unfolds it; a second click folds it again.
 
 | you see | it answers |
 |---|---|
-| `USR text` | what you said, and where you type |
-| `OK command`, and a time at the right | what it ran, that it worked, and how long it took if that was long |
-| `ERR command`, `exit 2` | what failed, and how |
-| `RUN command`, `12s / 120s` | what runs now, for how long, against its timeout |
-| three lines under a command | the end of what it printed; the reason, in red, if it failed |
-| `MOD file` and a diff under a command | what that command changed in the working copy |
+| `┃ text` | what you said, and where you type |
+| `▸ 7 commands, 1 failed · 2 thoughts` | what it did to get to its answer; click it, or `Ctrl+O`, to see |
+| `± file` and a diff | what a command changed in the working copy; always in view |
+| `· command`, `12s / 120s` | what runs now, for how long, against its timeout |
+| `✓ command`, and a time at the right | in an unfolded run: what it ran, that it worked, how long it took if that was long |
+| `✗ command`, `exit 2` | what failed, and how |
+| three lines under a command | the end of what it printed; the reason, in red, if it failed. Click the command for all of it |
+| `▸ thought, 12 lines` | its reasoning; click it, or `Ctrl+T` for all thoughts |
 | `! command` and its output | what you ran yourself, and the model will see |
 | `!! command` and its output | what you ran yourself, and the model will not |
-| `SYS text` | a note from collar itself |
-| dim italics | its reasoning (`Ctrl+T` folds it) |
+| a dim `┃ text` | a note from collar itself |
 | a spinner, a label, `(12s · ↑14.2K ↓40 · ~85 tok/s)` | that it is working: for how long, on how many tokens, how fast |
 | `6s · ↑29.1K ↓623 · 48 tok/s` | that the run is over, and what it took |
+| a few words at the bottom right | that a key or the mouse did something (`copied`); they go away by themselves |
 | the last line | where you are, the session, context, cost, jobs that run; and who answers |
 
 | key | does |
@@ -86,9 +90,10 @@ After [lazydsh](https://github.com/nuskey8/lazydsh): one column of at most 100 c
 | `Ctrl+G` | write the prompt in `$VISUAL` or `$EDITOR` |
 | `Ctrl+V` | attach the image on the clipboard |
 | `Down` | in an empty prompt: the session's jobs, and the end of the picked one's log |
-| `Ctrl+O` | unfold commands: the command in full and forty lines of its output |
+| `Ctrl+O` | more of the work: each command with the end of its output, then with forty lines of it, then the count again |
 | `Alt+O` | all that the last command printed, in `$PAGER`; the run goes on behind it |
-| `Ctrl+T` | fold thinking |
+| `Ctrl+T` | show thoughts in full where they occur, or fold them again |
+| a click | on the row of a count, a command or a thought: unfold it, or fold it again |
 | `Ctrl+L` | model picker. `Ctrl+S` saves the default, `Alt+R` refetches the list |
 | `Alt+T` | cycle effort |
 | `Ctrl+C` | clear the prompt; twice to leave. `Ctrl+D` leaves |
@@ -124,9 +129,14 @@ note, `[pasted #1 · 212 lines]`. The model gets the text.
 **Questions.** There is no ask-the-user tool. A reply without a command ends the run, so
 the model asks and stops, and you answer.
 
-**Style.** The tags above are the default style: black, white and four signal colours.
-`/settings` switches to the rail style, which marks the same rows with glyphs (`┃ ✓ ✗ ±`)
-in the snqn palette. A style is a palette and one table of what stands in the gutter.
+**Style.** The glyphs above are the rail style in the snqn palette, the default. `/settings`
+switches to the tags style, which marks the same rows with words of three letters (`USR`,
+`OK`, `ERR`, `RUN`, `MOD`, `SYS`) in black, white and four signal colours. A style is a
+palette and one table of what stands in the gutter.
+
+**Settings.** `/settings` also keeps how collar starts: commands counted, shown, or shown
+with their output; thoughts folded or shown; text as wide as the terminal or at most 80,
+100 or 120 columns.
 
 All 109 spinners and 573 labels are here (`/spinner`, `/label`).
 A model list is refetched at most once every five minutes and only while the picker is
@@ -164,3 +174,5 @@ build it again.
 ## Not here yet
 
 Favourite models with an order of your own, a bell when a run ends, a cost budget.
+Mermaid diagrams drawn in the terminal. A way on when the context is full: nothing compacts
+it but the model, and a provider's refusal of a transcript that is too long ends the run.

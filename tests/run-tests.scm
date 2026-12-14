@@ -26,7 +26,7 @@
         (chicken process-context)
         (chicken string))
 
-;; The layout tests below were written against the rail style; the tags style has its own section.
+;; The rail style is the default; the tags style has its own section.
 (set-style! 'rail)
 
 ;; Nothing below reads or writes your own settings, state or data.
@@ -38,6 +38,11 @@
     (set-environment-variable! "XDG_CONFIG_HOME" (make-pathname tmp "xdg-config"))
     (set-environment-variable! "XDG_STATE_HOME" (make-pathname tmp "xdg-state"))
     tmp))
+
+;; The rows of a command as the transcript draws them, after the blank row before a part.
+(define (tool-rows item mode)
+  (receive (rows handles) (tool-item-rows item mode 60 0)
+    (cons "" rows)))
 
 (define *tests-passed* 0)
 (define *tests-failed* 0)
@@ -776,20 +781,20 @@
   (let ((failed (make-tool-item "c1" "bash" "make test" 120 'error "one\nboom\n" #t #f)))
     (vector-set! failed 9 14000)
     (vector-set! failed 10 2)
-    (let ((rows (map strip-terminal-sequences (render-single-tool-item failed #f 60 0))))
+    (let ((rows (map strip-terminal-sequences (tool-rows failed 'preview))))
       (check-true "a failed command says how it ended" (str-contains? (cadr rows) "exit 2 · 14s"))
       (check-equal "folded, a command shows the end of what it printed" (cddr rows) '("   one" "   boom")))
     (vector-set! failed 6 "1\n2\n3\n4\n5\n")
     (check-equal "three rows at most, the first a count"
-                 (cddr (map strip-terminal-sequences (render-single-tool-item failed #f 60 0)))
+                 (cddr (map strip-terminal-sequences (tool-rows failed 'preview)))
                  '("   … 3 lines above" "   4" "   5"))
     (vector-set! failed 11 '("Makefile"))
     (vector-set! failed 12 "- old\n+ new\n")
     (check-equal "what it changed is shown without a key: the file, then the diff"
-                 (cdddr (cddr (map strip-terminal-sequences (render-single-tool-item failed #f 60 0))))
+                 (cdddr (cddr (map strip-terminal-sequences (tool-rows failed 'preview))))
                  '("   ± Makefile" "   - old" "   + new")))
   (let* ((mine (make-tool-item "user" "!" "ls" 120 'success "a\nb\n\n" #f #f))
-         (rows (map strip-terminal-sequences (render-single-tool-item mine #f 60 0))))
+         (rows (map strip-terminal-sequences (tool-rows mine 'preview))))
     (check-equal "a command of your own shows what it printed, without the blank end" (length rows) 4)
     (check-true "its mark is the one you typed" (str-prefix? " ! ls" (cadr rows)))
     (check-true "its output hangs on a rail" (str-contains? (caddr rows) "│ a")))
@@ -822,10 +827,14 @@
     (tui-append-item! ts (vector 'notice "x" #f))
     (check-equal "and gives the rows back with the first thing said" (vector-length (tui-build-transcript-lines ts 80)) 2)
     (check-true "the answer starts where commands do"
-                (str-prefix? "   answer" (strip-terminal-sequences (cadr (render-assistant-item "answer" "" "" #t 60)))))
-    (check-equal "thinking has no label above it"
-                 (map strip-terminal-sequences (render-assistant-item "" "a thought" "" #t 60))
-                 '("" "   a thought"))
+                (str-prefix? "   answer" (strip-terminal-sequences (car (render-markdown "answer" 60 (gutter-width))))))
+    (check-equal "a thought in full stands under the mark that folds it"
+                 (map strip-terminal-sequences (thought-rows "a thought\nand more" #t 60))
+                 '(" ▾ a thought" "   and more"))
+    (check-equal "folded, it is one row that counts its lines"
+                 (map strip-terminal-sequences (thought-rows "a thought\nand more" #f 60))
+                 '(" ▸ thought, 2 lines"))
+    (check-equal "nothing thought is no row" (thought-rows "  \n" #t 60) '())
     (receive (dock cur-r _c) (tui-render-dock ts 80 24 0)
       (check-equal "the commands are listed above the prompt" (length dock) 5)
       (check-true "each with what it does" (str-contains? (strip-terminal-sequences (list-ref dock 1)) "sign in"))
@@ -993,7 +1002,70 @@
     (tui-handle-key! ts 'esc)
     (check-equal "esc closes the panel" (ts-settings ts) #f))
 
-  ;;; 16b. The last line, the jobs, and going back to an earlier transcript
+  ;;; 16b. Work is counted; a click on a first row unfolds it
+  (let* ((cfg (load-config '()))
+         (ts (tui-state-new cfg 80 24 #f))
+         (a (vector 'assistant "" "first thought" ""))
+         (c1 (make-tool-item "c1" "bash" "make test" 120 'success "1\n2\n3\n4\n5\n" #f #f))
+         (c2 (make-tool-item "c2" "bash" "sed -i s/a/b/ x" 120 'error "boom\n" #t #f))
+         (b (vector 'assistant "done" "second thought" ""))
+         (plain (lambda () (map strip-terminal-sequences (vector->list (tui-build-transcript-lines ts 80))))))
+    (vector-set! c2 11 '("x"))
+    (vector-set! c2 12 "- a\n+ b\n")
+    (for-each (lambda (it) (tui-append-item! ts it)) (list (vector 'user "go" #f) a c1 c2 b))
+    (set! *detail* 0)
+    (set! *show-thoughts?* #f)
+    (check-equal "the work before an answer is one row that counts it; what it changed stays in view"
+                 (plain)
+                 '("" " ┃ go" "" " ▸ 2 commands, 1 failed · 2 thoughts" "   ± x" "   - a" "   + b" "" "   done"))
+    (check-equal "a click on a row that heads nothing does nothing" (tui-click-row! ts 1) #f)
+    ;; the mouse: press and release in one place, on the row of the count
+    (ts-content-vec-set! ts (tui-build-transcript-lines ts 80))
+    (tui-handle-mouse! ts 0 6 3 #f)
+    (tui-handle-mouse! ts 0 6 3 #t)
+    (check-true "a click on the count unfolds the run" (flipped? (ts-flips ts) 'block a))
+    (check-true "and selects nothing" (not (ts-sel-anchor ts)))
+    (check-equal "each command with the end of its output, each thought as a row"
+                 (plain)
+                 '("" " ┃ go" "" " ▾ 2 commands, 1 failed · 2 thoughts"
+                   " ▸ thought, 1 line"
+                   " ✓ make test" "   … 3 lines above" "   4" "   5" ""
+                   " ✗ sed -i s/a/b/ x" "   boom" "   ± x" "   - a" "   + b" ""
+                   " ▸ thought, 1 line" "" "   done"))
+    (check-true "the view no longer follows the end" (not (ts-follow-end? ts)))
+    (tui-click-row! ts 4)
+    (check-equal "a click on a thought shows it" (list-ref (plain) 4) " ▾ first thought")
+    (tui-click-row! ts 5)
+    (check-equal "a click on a command shows all it printed" (list-ref (plain) 6) " │ 1")
+    (check-equal "the row that counts the hidden lines is a handle too"
+                 (begin (tui-click-row! ts 5) (plain) (tui-click-row! ts 6) (list-ref (plain) 6))
+                 " │ 1")
+    (tui-click-row! ts 3)
+    (check-equal "a second click on the count folds the run again" (length (plain)) 9)
+    (tui-set-detail! ts 1)
+    (check-true "ctrl+o shows every command and counts nothing"
+                (and (member " ✓ make test" (plain)) (not (member " ▸ 2 commands, 1 failed · 2 thoughts" (plain))) #t))
+    (tui-set-detail! ts 2)
+    (check-true "once more, and each command is in full" (and (member " │ 5" (plain)) #t))
+    (tui-set-detail! ts 0)
+    (tui-set-show-thoughts! ts #t)
+    (check-equal "thoughts that are shown stand where they occur, outside the count"
+                 (list (list-ref (plain) 3) (list-ref (plain) 5))
+                 '(" ▾ first thought" " ▸ 2 commands, 1 failed"))
+    (tui-set-show-thoughts! ts #f)
+    (tui-append-item! ts (make-tool-item "c3" "bash" "sleep 9" 120 'pending "" #f (now-ms)))
+    (check-equal "a command that runs now has its row under the count"
+                 (let ((rows (plain))) (list-tail rows (- (length rows) 2)))
+                 '(" ▸ 1 command" " · sleep 9"))
+    (let ((a (tui-build-transcript-lines ts 80))
+          (b (tui-build-transcript-lines ts 80)))
+      (check-true "the rows of what a run changed are drawn once and kept" (eq? (vector-ref a 5) (vector-ref b 5))))
+    (tui-flash! ts "copied" 5000)
+    (tui-flash! ts "spinner · dots" 5000)
+    (check-equal "notes stack, the newest first"
+                 (map (lambda (n) (vector-ref n 1)) (ts-flash-msg ts)) '("spinner · dots" "copied"))
+    (check-equal "a note says what it is about, then the rest"
+                 (strip-terminal-sequences (render-note "spinner · dots" #f 40)) "spinner dots"))
   (let* ((same (lambda (s) s))
          (left (list (vector 0 "~/dev/74k1/collar (0cc727e)" same) (vector 4 "whats your system prompt" same)
                      (vector 1 "ctx 11.6K" same) (vector 0 "1 job ↓" same)))
@@ -1010,6 +1082,18 @@
     (ts-jobs-set! ts (cons (now-ms) 0))
     (tui-jobs-look-now! ts)
     (check-equal "when a command ends, the jobs are looked at now and not a second later" (car (ts-jobs ts)) 0))
+  (check-equal "text is as wide as the terminal" (tui-text-width 200) 200)
+  (save-user-setting! "detail" "commands")
+  (save-user-setting! "showThoughts" #t)
+  (save-user-setting! "width" 100)
+  (load-config '())
+  (check-equal "config.sexp keeps how much of the work is shown" (list *detail* *show-thoughts?* *measure*) '(1 #t 100))
+  (check-equal "and a measure narrows the text" (tui-text-width 200) 100)
+  (save-user-setting! "detail" "quiet")
+  (save-user-setting! "showThoughts" #f)
+  (save-user-setting! "width" 0)
+  (load-config '())
+  (check-equal "no width is the terminal's" (list *detail* *show-thoughts?* *measure*) '(0 #f #f))
   (check-equal "an argument is shown as a shell would need it" (shell-word "sleep 40 && echo x") "'sleep 40 && echo x'")
   (check-equal "a plain one as it is" (shell-word "--flag=a/b.c") "--flag=a/b.c")
   (check-equal "a quote inside it survives" (shell-word "it's") "'it'\\''s'")
@@ -1064,13 +1148,13 @@
         (bad (make-tool-item "c" "bash" "make" 120 'error "boom\n" #t #f)))
     (vector-set! ok 11 '("Makefile"))
     (check-equal "a command that worked is tagged OK, and its change MOD"
-                 (map strip-terminal-sequences (cdr (render-single-tool-item ok #f 60 0)))
+                 (map strip-terminal-sequences (cdr (tool-rows ok 'preview)))
                  '("  OK make" "     done" " MOD Makefile"))
     (check-true "a failure is tagged ERR"
-                (str-prefix? " ERR make" (strip-terminal-sequences (cadr (render-single-tool-item bad #f 60 0))))))
+                (str-prefix? " ERR make" (strip-terminal-sequences (cadr (tool-rows bad 'preview))))))
   (check-equal "an answer starts in the same column"
-               (map strip-terminal-sequences (render-assistant-item "hi" "" "" #t 60))
-               '("" "     hi"))
+               (map strip-terminal-sequences (render-markdown "hi" 60 (gutter-width)))
+               '("     hi"))
   (set-style! 'rail)
   (let* ((cfg (load-config '()))
          (ts (tui-state-new cfg 80 24 #f)))

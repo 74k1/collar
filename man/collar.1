@@ -240,42 +240,56 @@ This is a loop around
 not a mode inside it: a run still ends when the model stops.
 .El
 .Sh INTERACTIVE USE
-The screen is one column, at most 100 characters wide.
-The first cells of a row say what the row is, in a word of three letters:
-.Li USR
-for what you said and where you type;
-.Li RUN ,
-.Li OK
-or
-.Li ERR
-for a command;
-.Li MOD
-for what a command changed;
-.Li SYS
-for a note from
+The screen is one column, as wide as the terminal unless
+.Li /settings
+names a narrower measure.
+The first cells of a row say what the row is: a bar for what you said and
+where you type; a tick, a cross or a dot for a command that worked, failed or
+still runs; a plus-minus sign for what a command changed; a dim bar for a note
+from
 .Nm ;
-and nothing for what the model wrote.
-The rail style, chosen in
+a small triangle for what a click unfolds; and nothing for what the model
+wrote.
+The tags style, chosen in
 .Li /settings ,
-has a glyph in their place and other colours.
+has a word of three letters in place of each glyph and other colours.
 An empty session shows the mark of
 .Nm
 and nothing else.
 .Pp
-A command the model ran is a row: a mark, the command, and at the right end
-how long it took, if that was more than a second, or how it failed.
-Under it are the last three lines it printed, the first of them a count when
-there were more, and what it changed in the working copy: the files and their
-diff (see
-.Sx Changes ) .
+What the model does before it answers is counted, not shown.
+A run of commands and thoughts is one row,
+.Pp
+.Dl > 7 commands, 1 failed . 2 thoughts
+.Pp
+and under it stand only what those commands changed in the working copy, the
+files and their diff (see
+.Sx Changes ) ,
+and the command that runs now.
+A click on the row unfolds the run.
+Each command is then a row of its own: a mark, the command, and at the right
+end how long it took, if that was more than a second, or how it failed, with
+the last three lines it printed under it, the first of them a count when there
+were more.
+Each thought is a row that counts its lines.
+A click on a command's row, or on the row that counts its hidden lines, shows
+all the command printed; a click on a thought's row shows the thought; a
+second click folds either again.
+Ctrl+O and Ctrl+T do the same for everything at once.
+A command you ran yourself is always shown with its output.
 .Pp
 While the model works, one row shows how long the run has lasted, the tokens
 sent and received, and the speed of the answer in tokens per second.
 When the run ends that row stays as its last line.
 .Pp
+A few words at the bottom right of the transcript confirm what a key or the
+mouse just did, and go away by themselves.
+.Pp
 The last line of the screen shows the directory, the session, the context
 size, the cost, the number of background jobs that run, and the model that is
 answering.
+When it is too narrow for all of that, the name of the session gives way
+first and the number of jobs last.
 .Ss Keys
 .Bl -tag -width "Alt+Enter" -compact
 .It Enter
@@ -314,9 +328,16 @@ The run goes on behind it.
 In an empty prompt: the session's jobs.
 In that list, Enter shows more of the picked job's log and k stops it.
 .It Ctrl+O
-Unfold commands: the command in full and forty lines of what it printed.
+More of the work before an answer: each command with the end of its output;
+pressed again, each command in full with forty lines of its output; pressed
+again, the count.
 .It Ctrl+T
-Fold thinking.
+Show thoughts in full where they occur, or fold them again.
+.It A click
+On the row of a count, of a command or of a thought: unfold it; a second click
+folds it again.
+A command unfolded this way shows all it printed.
+Dragging selects text and copies it, as before.
 .It Ctrl+L
 Choose a model.
 In the list, Ctrl+S saves the default and Alt+R fetches the list again.
@@ -358,6 +379,10 @@ The session's background jobs, and the end of the picked one's log.
 .It /settings
 What the configuration file holds, one row each: Enter or Left and Right
 change a row, and the change is written to the file.
+Among them: whether commands are counted, shown, or shown with their output
+when
+.Nm
+starts; whether thoughts are shown; how wide text may be; and the style.
 .It /transcript
 Print the path of the transcript and the meter.
 .It /spinner , /label
@@ -616,6 +641,15 @@ was first written as
 The model runs commands with your permissions.
 .Nm
 is not a sandbox.
+.Pp
+Nothing compacts the conversation but the model, which is told its size after
+every turn and may shorten
+.Pa transcript.json
+as it sees fit.
+When a provider refuses a request because the conversation has grown too long,
+.Nm
+reports the refusal and stops.
+Shorten the file yourself, or start a new session.
 .Pp
 A background job is not confined either, and nothing stops it when
 .Nm

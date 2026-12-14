@@ -77,12 +77,12 @@
     (thinking-xhigh   . #(255 122 0))
     (thinking-max     . #(255 42  109))))
 
-;; A style is a palette and what stands in the gutter (tui.scm): 'tags or 'rail.
-(define *style* 'tags)
-(define *palette* *tags-palette*)
+;; A style is a palette and what stands in the gutter (tui.scm): 'rail or 'tags.
+(define *style* 'rail)
+(define *palette* *snqn-palette*)
 
 (define (set-style! name)
-  (set! *style* (if (eq? name 'rail) 'rail 'tags))
+  (set! *style* (if (eq? name 'tags) 'tags 'rail))
   (set! *palette* (if (eq? *style* 'rail) *snqn-palette* *tags-palette*))
   (set! *startup-header-cache* #f))
 
