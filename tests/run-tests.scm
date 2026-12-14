@@ -11,6 +11,7 @@
 (include "plan.scm")
 (include "rlm.scm")
 (include "agent.scm")
+(include "tui.scm")
 
 (import (chicken base)
         (chicken file)
@@ -713,7 +714,45 @@
         (when bound (fd-close! (car bound))))
       (check-equal "clamp-thinking-level maps xhigh onto DeepSeek high"
                    (clamp-thinking-level (model-default-thinking-levels "example-provider" "DeepSeek-V4.1-Flash-TF") "xhigh")
-                   "high")))))
+                   "high"))))
+
+  ;;; 9. TUI Dock Spacing & Cursor Offset
+  (let* ((cfg (load-config '()))
+         (ts (make-tui-state cfg 80 24 #f
+                             '() #f #t
+                             0 #t (vector)
+                             #f #f 'char #f #f #f 0 0 0
+                             #f 0 0 0
+                             #f 0 #f
+                             (editor-new) #f #f #f #f
+                             '() '()
+                             #f 0
+                             #f
+                             #f 'idle #f '() #f '() #f #f #f #f
+                             "dots2" 80 #("⠋") 0 0 "Thinking..." (now-ms)
+                             "" #f "" #f
+                             #f 0 0 #t #f)))
+    ;; Idle empty editor: 1 blank line above prompt, prompt row, 1 blank line below prompt
+    (receive (dock cur-r cur-c) (tui-render-dock ts 80 24 0)
+      (check-equal "tui dock idle has 3 rows (blank + prompt + blank)" (length dock) 3)
+      (check-equal "tui dock idle starts with blank line above prompt" (car dock) "")
+      (check-true "tui dock idle prompt row has rail"
+                  (str-contains? (strip-terminal-sequences (cadr dock)) "┃"))
+      (check-equal "tui dock idle ends with blank line before footer" (caddr dock) "")
+      (check-equal "tui dock idle cursor row offset accounts for leading blank line" cur-r 1)
+      (check-equal "tui dock idle cursor col" cur-c 3))
+    ;; Streaming with queued steering: blank above queue, queue, blank, prompt, blank
+    (ts-phase-set! ts 'streaming)
+    (ts-steer-queue-set! ts '("check tests"))
+    (receive (dock cur-r _cur-c) (tui-render-dock ts 80 24 0)
+      (check-equal "tui dock queued starts with blank line above queued rail" (car dock) "")
+      (check-true "tui dock queued shows steer row on line 1"
+                  (str-contains? (strip-terminal-sequences (list-ref dock 1)) "check tests"))
+      (check-equal "tui dock queued separates queued rail and prompt" (list-ref dock 2) "")
+      (check-true "tui dock queued shows prompt on line 3"
+                  (str-contains? (strip-terminal-sequences (list-ref dock 3)) "Steer"))
+      (check-equal "tui dock queued ends with blank line" (list-ref dock 4) "")
+      (check-equal "tui dock queued cursor row offset points to prompt" cur-r 3))))
 
 (printf "\nTests completed: ~A passed, ~A failed\n" *tests-passed* *tests-failed*)
 (exit (if (= *tests-failed* 0) 0 1))

@@ -1738,8 +1738,8 @@
                           (cfg-show-hardware-cursor (ts-cfg ts))
                           (or (cfg-thinking (ts-cfg ts)) "off")
                           (and (ts-login-session ts) #t))
-         (values (append qrows ed-lines)
-                 (and cur-r (+ (length qrows) cur-r))
+         (values (cons "" (append qrows ed-lines))
+                 (and cur-r (+ 1 (length qrows) cur-r))
                  cur-c))))))
 
 (define (tui-render-frame! ts)
