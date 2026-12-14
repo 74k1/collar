@@ -654,6 +654,14 @@ Nothing compacts the conversation but the model, which is told its size after
 every turn and may shorten
 .Pa transcript.json
 as it sees fit.
+You may tell it to, or edit the file yourself, with
+.Sq \&!
+or from another terminal:
+.Li /transcript
+prints where it is, and what is on disk when you next say something is what
+.Nm
+goes on with.
+An edit that is not a transcript is put back, and you are told.
 When a provider refuses a request because the conversation has grown too long,
 .Nm
 reports the refusal and stops.

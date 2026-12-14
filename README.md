@@ -127,6 +127,10 @@ value out of the conversation, not out of reach: see the man page's caveats.
 **Pastes.** Ten lines or a thousand characters pasted at once stand in the prompt as one
 note, `[pasted #1 · 212 lines]`. The model gets the text.
 
+**Context.** Nothing compacts the conversation but the model: it is told the size of its
+context after every turn and may edit `transcript.json`. Tell it to trim, or edit the file
+yourself (`/transcript` prints where it is); your version is taken up with your next message.
+
 **Questions.** There is no ask-the-user tool. A reply without a command ends the run, so
 the model asks and stops, and you answer.
 

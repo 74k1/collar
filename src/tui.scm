@@ -2142,7 +2142,16 @@
                    (reverse mine))))))
 
 ;; Your message: shown as you see it, sent with its pastes in full and its images.
+;; The transcript is a file, and you may edit it as the model may: with !, or from
+;; another terminal. What is on disk when you next say something is what collar goes on
+;; with. An edit that is not a transcript is put back, and you are told.
+(define (tui-take-up-edit! ts ss)
+  (let ((st (handle-exceptions _ #f (session-check-transcript-edit! ss))))
+    (cond ((eq? st 'adopted) (tui-flash! ts "transcript · your edit is taken up" 2200))
+          ((string? st) (tui-append-item! ts (vector 'notice st #t))))))
+
 (define (tui-send-user! ts ss text)
+  (tui-take-up-edit! ts ss)
   (tui-append-item! ts (vector 'user text #f))
   (session-append-user! ss (tui-unfold-pastes ts text) #t (tui-take-images! ts ss text)))
 
@@ -4048,6 +4057,7 @@
               (handle-exceptions exn
                 (tui-append-item! ts (vector 'notice (format "Not added to the transcript: ~A" exn) #t))
                 (let ((ss (tui-ensure-session! ts)))
+                  (tui-take-up-edit! ts ss)       ; the command may have been an edit of the transcript
                   (ss-cmd-seq-set! ss (+ (ss-cmd-seq ss) 1))
                   (session-append-user! ss
                                         (string-append "I ran this myself:\n```\n$ " (sj-command sj) "\n"

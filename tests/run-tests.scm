@@ -1168,7 +1168,13 @@
       (session-append-user! ss "and this")
       (check-equal "complete with what is said meanwhile" (vector-length (ss-prev-items-vec ss)) 2)
       (session-append-assistant! ss "ok" "" '())
-      (check-equal "until an answer shows the provider took the edit" (vector-length (ss-prev-items-vec ss)) 0)))
+      (check-equal "until an answer shows the provider took the edit" (vector-length (ss-prev-items-vec ss)) 0)
+      ;; your own edit, made while collar runs
+      (let ((ts (tui-state-new cfg 80 24 #f)))
+        (write-file-atomic! (ss-transcript-path ss) "[{\"role\":\"user\",\"content\":\"trimmed by hand\"}]" #o600)
+        (tui-send-user! ts ss "next")
+        (check-equal "an edit of your own is taken up with the next thing you say" (vector-length (ss-items-vec ss)) 2)
+        (check-true "and you are told" (and (ts-flash-msg ts) #t)))))
 
   ;;; 17. The tags style, and rows that are drawn once
   (set-style! 'tags)
