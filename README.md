@@ -67,7 +67,7 @@ What the model does before it answers is counted, not shown: a run of commands a
 | `┃ text` | what you said, and where you type |
 | `▸ 7 commands, 1 failed · 2 thoughts` | what it did to get to its answer; click it, or `Ctrl+O`, to see |
 | `± file` and a diff | what a command changed in the working copy; always in view |
-| `· command`, `12s / 120s` | what runs now, for how long, against its timeout |
+| `· command`, `12s / 120s` | what has been running for a second or more, for how long, against its timeout |
 | `✓ command`, and a time at the right | in an unfolded run: what it ran, that it worked, how long it took if that was long |
 | `✗ command`, `exit 2` | what failed, and how |
 | three lines under a command | the end of what it printed; the reason, in red, if it failed. Click the command for all of it |

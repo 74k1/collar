@@ -1053,10 +1053,15 @@
                  (list (list-ref (plain) 3) (list-ref (plain) 5))
                  '(" ▾ first thought" " ▸ 2 commands, 1 failed"))
     (tui-set-show-thoughts! ts #f)
-    (tui-append-item! ts (make-tool-item "c3" "bash" "sleep 9" 120 'pending "" #f (now-ms)))
-    (check-equal "a command that runs now has its row under the count"
-                 (let ((rows (plain))) (list-tail rows (- (length rows) 2)))
-                 '(" ▸ 1 command" " · sleep 9"))
+    (let ((c3 (make-tool-item "c3" "bash" "sleep 9" 120 'pending "" #f (now-ms))))
+      (tui-append-item! ts c3)
+      (check-equal "a command that has only just started is counted and has no row: it may be over at once"
+                   (car (reverse (plain))) " ▸ 1 command")
+      (vector-set! c3 8 (- (now-ms) 2500))
+      (check-true "once it has run for a second it has a row under the count"
+                  (let ((rows (reverse (plain))))
+                    (and (str-prefix? " · sleep 9" (car rows)) (str-suffix? "2s / 120s" (car rows))
+                         (string=? (cadr rows) " ▸ 1 command")))))
     (let ((a (tui-build-transcript-lines ts 80))
           (b (tui-build-transcript-lines ts 80)))
       (check-true "the rows of what a run changed are drawn once and kept" (eq? (vector-ref a 5) (vector-ref b 5))))

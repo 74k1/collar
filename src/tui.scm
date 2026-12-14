@@ -2823,7 +2823,7 @@
 
 ;; How much of the work before an answer is shown (*detail*, Ctrl+O):
 ;;   0  a run of commands and thoughts is one row that counts them; under it only what
-;;      the commands changed, and the command that runs now
+;;      the commands changed, and a command that has been running for a second
 ;;   1  each command with the end of its output, as under a run you have unfolded
 ;;   2  each command in full with forty lines of its output
 ;; A thought is shown in full where it occurs when thoughts are shown (*show-thoughts?*,
@@ -2918,7 +2918,11 @@
                      (when (pair? (vector-ref it 11))
                        (part! it 'edits #f (list (vector-ref it 11) (vector-ref it 12))
                               (lambda () (tool-edit-rows it width))))
-                     (when (eq? (vector-ref it 5) 'pending)
+                     ;; a command gets a row of its own once it has run for a second: one
+                     ;; that is over sooner would only flash
+                     (when (and (eq? (vector-ref it 5) 'pending)
+                                (vector-ref it 8)
+                                (>= (- now (vector-ref it 8)) 1000))
                        (part! it 'now #f (list (quotient now 1000))
                               (lambda () (receive (head cut?) (tool-head-row it width now) (list head))))))))
                parts)))))
