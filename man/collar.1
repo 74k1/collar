@@ -245,7 +245,8 @@ The screen is one column, as wide as the terminal unless
 names a narrower measure.
 The first cells of a row say what the row is: a bar for what you said and
 where you type; a tick, a cross or a dot for a command that worked, failed or
-still runs; a plus-minus sign for what a command changed; a dim bar for a note
+still runs; a plus, a minus or a plus-minus sign for a file that a command
+added, deleted or changed; a dim bar for a note
 from
 .Nm ;
 a small triangle for what a click unfolds; and nothing for what the model
@@ -447,11 +448,18 @@ working copy,
 .Nm
 takes a snapshot before and after each command the model runs.
 When the two differ, the files that changed and their diff are shown under
-the command, the diff drawn by
+the command: each file after a plus sign if it is new, a minus sign if it is
+gone and a plus-minus sign if it changed, and the diff as the version control
+itself draws it.
+.Li /settings
+has it drawn by
 .Xr difft 1
-if it is on
-.Ev PATH
-and by the version control's own diff otherwise.
+instead, if that is on
+.Ev PATH ;
+the package that nix builds from this repository puts it there.
+The choice holds from the next command on.
+What a diff does not colour is drawn as command output is, so the changed
+lines are what stands out.
 For git the snapshot is a tree written from a scratch index, so the real index
 is not touched.
 This is for you: nothing of it is sent to the model.

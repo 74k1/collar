@@ -104,6 +104,8 @@
             (when m (set! *detail* (- (length *detail-names*) (length m)))))
           (let ((tv (assoc "showThoughts" st)))
             (when (and tv (boolean? (cdr tv))) (set! *show-thoughts?* (cdr tv))))
+          (let ((dv (sexp-ref st "diff" #f)))
+            (when (string? dv) (set! *diff-by-difft?* (string=? dv "difftastic"))))
           (let ((wv (sexp-ref st "width" #f)))
             (when (integer? wv) (set! *measure* (and (>= wv 40) (<= wv 1000) wv))))
           (let ((sp (sexp-ref st "spinner" #f)))
@@ -129,6 +131,7 @@
 (define *detail* 0)             ; of the work before an answer: 0 a count, 1 each command, 2 and its output
 (define *show-thoughts?* #f)    ; thoughts in full where they occur
 (define *measure* #f)           ; the widest a line of text may be; #f: as wide as the terminal
+(define *diff-by-difft?* #f)    ; what a command changed is drawn by difftastic, if `difft` is on PATH
 
 (define (write-user-config-body! body)
   (let* ((path (collar-user-config-path))

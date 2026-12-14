@@ -21,7 +21,8 @@
         in
         rec {
           collar-core = pkgs.callPackage ./nix/collar.nix { };
-          collar = self.lib.mkCollar { inherit pkgs; };
+          # difftastic draws what a command changed; collar uses it when it is on PATH
+          collar = self.lib.mkCollar { inherit pkgs; extraShellPackages = [ pkgs.difftastic ]; };
           default = collar;
         });
 

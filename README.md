@@ -66,7 +66,7 @@ What the model does before it answers is counted, not shown: a run of commands a
 |---|---|
 | `┃ text` | what you said, and where you type |
 | `▸ 7 commands, 1 failed · 2 thoughts` | what it did to get to its answer; click it, or `Ctrl+O`, to see |
-| `± file` and a diff | what a command changed in the working copy; always in view |
+| `+ file`, `- file`, `± file` and a diff | the file a command added, deleted or changed in the working copy; always in view |
 | `· command`, `12s / 120s` | what has been running for a second or more, for how long, against its timeout |
 | `✓ command`, and a time at the right | in an unfolded run: what it ran, that it worked, how long it took if that was long |
 | `✗ command`, `exit 2` | what failed, and how |
@@ -109,9 +109,10 @@ the start of the line leaves the mode.
 `/clear`, `/jobs`, `/settings`, `/transcript`, `/spinner`, `/label`, `/kb`, `/help`, `/quit`.
 
 **Changes.** In a jj or git working copy collar snapshots before and after each command the
-model runs. A command that changed files shows them and their diff, drawn by
-[difftastic](https://difftastic.wilfred.me.uk/) when `difft` is on `PATH`. Nothing of this
-is sent to the model.
+model runs. A command that changed files shows them, each after `+` (new), `-` (gone) or
+`±` (changed), and their diff as jj or git draws it. `/settings` has it drawn by
+[difftastic](https://difftastic.wilfred.me.uk/) instead when `difft` is on `PATH`; the
+package nix builds puts it there. Nothing of this is sent to the model.
 
 **Images.** `Ctrl+V` attaches the image on the clipboard; a pasted or dropped path of an
 image file attaches the file. Either leaves `[Image #1]` in the prompt and a row above it

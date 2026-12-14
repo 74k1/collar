@@ -239,7 +239,7 @@
         ((run)      (string-append " " (theme-fg 'dim "·") " "))
         ((shared)   (string-append " " (theme-fg 'success "!") " "))
         ((private)  (string-append (theme-fg 'change "!!") " "))
-        ((changed)  (string-append "   " (theme-fg 'change "±") " "))
+        ((changed)  "   ")
         ((note)     (string-append " " (theme-fg 'dim "┃") " "))
         ((note-err) (string-append " " (theme-fg 'error "┃") " "))
         ((body)     (string-append " " (theme-fg 'dim "│") " "))
@@ -255,7 +255,8 @@
 ;;     who:     the shell's name, or "!" / "!!" for a command you ran yourself
 ;;     status:  'pending | 'success | 'error
 ;;     end:     exit status, or 'timeout | 'cancelled
-;;     changed: files it changed in the working copy; diff: that change, ready to draw
+;;     changed: ((mark . file) ...) it changed in the working copy, mark "+" new, "-" gone,
+;;              "±" changed; diff: that change, ready to draw
 ;;   (vector 'notice text is-error?)
 ;;   (vector 'metrics seconds up down tok-per-second interrupted?)
 
@@ -339,17 +340,71 @@
       (took (theme-fg 'dim took))
       (else ""))))
 
-;; What a command changed in the working copy: the names of the files, and the whole
-;; diff as rows. A diff longer than two hundred rows is cut there and counted.
+;; Does this colour sequence leave the foreground at the terminal's own?
+(define (sgr-default-fg? seq)
+  (let* ((body (substring seq 2 (- (string-length seq) 1)))
+         (codes (if (string=? body "") '("0") (string-split body ";" #t))))
+    (let loop ((cs codes) (default? #f))
+      (cond
+        ((null? cs) default?)
+        ;; an extended colour takes the codes after it: 5;n or 2;r;g;b
+        ((member (car cs) '("38" "48" "58"))
+         (let* ((n (cond ((null? (cdr cs)) 0) ((string=? (cadr cs) "5") 2) ((string=? (cadr cs) "2") 4) (else 0)))
+                (rest (let skip ((xs (cdr cs)) (n n)) (if (or (= n 0) (null? xs)) xs (skip (cdr xs) (- n 1))))))
+           (loop rest (if (string=? (car cs) "38") #f default?))))
+        ((member (car cs) '("0" "" "39")) (loop (cdr cs) #t))
+        (else
+         (let ((n (string->number (car cs))))
+           (loop (cdr cs)
+                 (if (and n (or (and (>= n 30) (<= n 37)) (and (>= n 90) (<= n 97)))) #f default?))))))))
+
+;; A line on a quiet ground: what it does not colour itself is drawn as command output
+;; is, so that in a diff the changed lines stand out and the code around them steps back.
+(define (on-quiet-ground line)
+  (let ((ground (rgb-fg-code (palette-rgb 'tool-out)))
+        (len (string-length line)))
+    (let loop ((i 0) (start 0) (acc '()))
+      (cond
+        ((>= i len)
+         (apply string-append ground (reverse (cons "\x1b[0m" (cons (substring line start len) acc)))))
+        ((= (char->integer (string-ref line i)) 27)
+         (let* ((end (min len (or (ansi-seq-end line i) (+ i 1))))
+                (seq (substring line i end)))
+           (if (and (ansi-sgr? seq) (sgr-default-fg? seq))
+               (loop end end (cons ground (cons seq (cons (substring line start i) acc))))
+               (loop end start acc))))
+        (else (loop (+ i 1) start acc))))))
+
+;; A diff of one file often opens with a line that names the file ("Added regular file
+;; x:"). The row above the diff has said that already.
+(define (diff-without-its-title diff changed)
+  (let ((nl (str-index-of diff "\n")))
+    (if (and nl (pair? changed) (null? (cdr changed))
+             (str-suffix? (string-append (cdar changed) ":")
+                          (str-trim (strip-terminal-sequences (substring diff 0 nl)))))
+        (substring diff (+ nl 1))
+        diff)))
+
+;; What a command changed in the working copy: the files, each after its mark (+ new,
+;; - gone, ± changed), and the whole diff as rows. A diff longer than two hundred rows
+;; is cut there and counted.
 (define (tool-files-line item)
   (let ((changed (vector-ref item 11)))
-    (and (pair? changed) (theme-fg 'muted (str-join changed "  ")))))
+    (and (pair? changed)
+         (str-join (map (lambda (c)
+                          (string-append (cond ((string=? (car c) "+") (theme-fg 'success "+ "))
+                                               ((string=? (car c) "-") (theme-fg 'error "- "))
+                                               ((string=? (car c) "") "")
+                                               (else (theme-fg 'change "± ")))
+                                         (theme-fg 'muted (cdr c))))
+                        changed)
+                   "  "))))
 
 (define (tool-diff-rows item inner)
   (let* ((diff (vector-ref item 12))
          (rows (if (and (string? diff) (> (string-length (str-trim diff)) 0))
                    (drop-blank-tail
-                    (append-map (lambda (l) (wrap-text-with-ansi (close-sgr l) inner))
+                    (append-map (lambda (l) (wrap-text-with-ansi (on-quiet-ground l) inner))
                                 (str-split-lines (drop-trailing-blank diff))))
                    '())))
     (if (> (length rows) 200)
@@ -443,7 +498,7 @@
                          (tail? (cons count-row wrapped))
                          (else (append wrapped (list count-row)))))
          (files (tool-files-line item))
-         (diff-rows (append (if files (list (string-append (theme-fg 'change "±") " " files)) '())
+         (diff-rows (append (if files (list files) '())
                             (tool-diff-rows item inner)))
          (before (+ (length cmd-rows) (if (and (pair? cmd-rows) (pair? out-rows)) 1 0))))
     (values
@@ -1860,6 +1915,14 @@
              (lambda (ts dir)
                (tui-set-show-thoughts! ts (not *show-thoughts?*))
                (handle-exceptions _ #f (save-user-setting! "showThoughts" *show-thoughts?*))))
+     (vector "a diff is drawn by"
+             (lambda (cfg) (cond ((not (difft-available?)) "jj or git (difft is not on PATH)")
+                                 (*diff-by-difft?* "difftastic")
+                                 (else "jj or git")))
+             (lambda (ts dir)
+               (when (difft-available?)
+                 (set! *diff-by-difft?* (not *diff-by-difft?*))
+                 (handle-exceptions _ #f (save-user-setting! "diff" (if *diff-by-difft?* "difftastic" "own"))))))
      (vector "text is"
              (lambda (cfg) (if *measure*
                                (string-append "at most " (number->string *measure*) " columns wide")
@@ -2250,17 +2313,18 @@
                (tui-snap-start! ts 'names item (vcs-names-command vcs from id)))))
           ((not ok?) #f)                           ; a diff that failed is a diff not shown
           ((eq? kind 'names)
-           (let ((names (filter (lambda (l) (> (string-length l) 0)) (map str-trim (str-split-lines out)))))
+           (let ((names (map vcs-name-line
+                             (filter (lambda (l) (> (string-length l) 0)) (map str-trim (str-split-lines out))))))
              (when (pair? names)
                (vector-set! item 11 (if (> (length names) 12)
                                         (append (take names 12)
-                                                (list (string-append "+" (number->string (- (length names) 12)) " more")))
+                                                (list (cons "" (string-append "and " (number->string (- (length names) 12)) " more"))))
                                         names))
                (tui-snap-start! ts 'diff item
                                 (vcs-diff-command vcs (car (vector-ref sn 4)) (cdr (vector-ref sn 4))
-                                                  (difft-available?))))))
+                                                  (and *diff-by-difft?* (difft-available?)))))))
           ((eq? kind 'diff)
-           (vector-set! item 12 (display-safe-text out))))
+           (vector-set! item 12 (diff-without-its-title (display-safe-text out) (vector-ref item 11)))))
         (ts-dirty?-set! ts #t)
         ;; a command that waited for the snapshot starts now
         (when (and (not (tui-snap-busy? ts)) (eq? (ts-phase ts) 'tool) (not (ts-tool-job ts)))

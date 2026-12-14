@@ -788,7 +788,7 @@
     (check-equal "three rows at most, the first a count"
                  (cddr (map strip-terminal-sequences (tool-rows failed 'preview)))
                  '("   … 3 lines above" "   4" "   5"))
-    (vector-set! failed 11 '("Makefile"))
+    (vector-set! failed 11 '(("±" . "Makefile")))
     (vector-set! failed 12 "- old\n+ new\n")
     (check-equal "what it changed is shown without a key: the file, then the diff"
                  (cdddr (cddr (map strip-terminal-sequences (tool-rows failed 'preview))))
@@ -910,9 +910,38 @@
         (let ((b (run (vcs-snapshot-command 'git))))
           (check-true "a git snapshot is an id" (vcs-id? a))
           (check-true "a changed working copy is another" (and (vcs-id? b) (not (equal? a b))))
-          (check-equal "the files between two snapshots" (run (vcs-names-command 'git a b)) "a.txt\nb.txt")
+          (check-equal "the files between two snapshots, and what happened to each"
+                       (map vcs-name-line (str-split-lines (run (vcs-names-command 'git a b))))
+                       '(("±" . "a.txt") ("+" . "b.txt")))
           (check-true "and their diff" (str-contains? (run (vcs-diff-command 'git a b #f)) "two"))
           (check-equal "the real index is left alone" (run "git status --porcelain") "?? a.txt\n?? b.txt")))))
+
+  (save-user-setting! "diff" "difftastic")
+  (load-config '())
+  (check-true "config.sexp keeps which program draws a diff" *diff-by-difft?*)
+  (save-user-setting! "diff" "own")
+  (load-config '())
+  (check-true "and the version control's own is the default" (not *diff-by-difft?*))
+  (check-equal "a file that is gone is marked so" (vcs-name-line "D old.txt") '("-" . "old.txt"))
+  (check-equal "the diff of one file does not name it a second time"
+               (diff-without-its-title "Added regular file a/b.scm:\n   1: x\n" '(("+" . "a/b.scm"))) "   1: x\n")
+  (check-equal "the diff of several keeps its titles"
+               (diff-without-its-title "Added regular file a:\n   1: x\n" '(("+" . "a") ("±" . "b")))
+               "Added regular file a:\n   1: x\n")
+  (check-equal "a rename names both ends" (vcs-name-line "R100\told.txt\tnew.txt") '("±" . "old.txt → new.txt"))
+  (let ((it (make-tool-item "c" "bash" "x" 120 'success "" #f #f)))
+    (vector-set! it 11 '(("+" . "new.scm") ("-" . "old.scm") ("±" . "main.scm")))
+    (check-equal "each changed file stands after its mark"
+                 (strip-terminal-sequences (car (tool-edit-rows it 60)))
+                 "   + new.scm  - old.scm  ± main.scm"))
+  (let* ((esc (string (integer->char 27)))
+         (ground (rgb-fg-code (palette-rgb 'tool-out)))
+         (line (on-quiet-ground (string-append "ctx " esc "[38;5;2mnew" esc "[39m tail"))))
+    (check-equal "a diff line keeps its text" (strip-terminal-sequences line) "ctx new tail")
+    (check-true "what it does not colour is drawn as command output is"
+                (and (str-prefix? ground line) (str-contains? line (string-append esc "[39m" ground " tail"))))
+    (check-true "a colour of its own is left alone"
+                (not (str-contains? line (string-append esc "[38;5;2m" ground)))))
 
   ;;; 13. Long pastes, Tab for ! history, the end of a file, the jobs panel
   (let* ((cfg (load-config '()))
@@ -1010,7 +1039,7 @@
          (c2 (make-tool-item "c2" "bash" "sed -i s/a/b/ x" 120 'error "boom\n" #t #f))
          (b (vector 'assistant "done" "second thought" ""))
          (plain (lambda () (map strip-terminal-sequences (vector->list (tui-build-transcript-lines ts 80))))))
-    (vector-set! c2 11 '("x"))
+    (vector-set! c2 11 '(("±" . "x")))
     (vector-set! c2 12 "- a\n+ b\n")
     (for-each (lambda (it) (tui-append-item! ts it)) (list (vector 'user "go" #f) a c1 c2 b))
     (set! *detail* 0)
@@ -1151,10 +1180,10 @@
       (check-equal "and text starts after a gutter of five" cur-c 5)))
   (let ((ok (make-tool-item "c" "bash" "make" 120 'success "done\n" #f #f))
         (bad (make-tool-item "c" "bash" "make" 120 'error "boom\n" #t #f)))
-    (vector-set! ok 11 '("Makefile"))
+    (vector-set! ok 11 '(("+" . "Makefile")))
     (check-equal "a command that worked is tagged OK, and its change MOD"
                  (map strip-terminal-sequences (cdr (tool-rows ok 'preview)))
-                 '("  OK make" "     done" " MOD Makefile"))
+                 '("  OK make" "     done" " MOD + Makefile"))
     (check-true "a failure is tagged ERR"
                 (str-prefix? " ERR make" (strip-terminal-sequences (cadr (tool-rows bad 'preview))))))
   (check-equal "an answer starts in the same column"
