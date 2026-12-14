@@ -151,12 +151,14 @@ particular one (an id, the tail of an id, or a name), and `collar --resume` asks
 ## Build
 
 ```sh
-nix develop path:. -c make build     # ./collar
-nix develop path:. -c make test      # unit and mock-API end-to-end tests
-nix develop path:. -c make smoke     # PTY smoke test
-nix develop path:. -c make bench     # time to first frame
-make install PREFIX=~/.local          # binary and man page
+nix build path:.                     # the package: result/bin/collar and its man page
+nix flake check -L path:.            # unit and mock-API tests, PTY smoke test, time to first frame
+nix develop path:. -c make test      # the same tests in a shell with the compiler
 ```
+
+Nothing is built beside the sources: `make` writes to `build/`, nix to its store. The
+package is built from `Makefile`, `src/` and `man/` only, so editing anything else does not
+build it again.
 
 ## Not here yet
 

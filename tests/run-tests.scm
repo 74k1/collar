@@ -29,6 +29,16 @@
 ;; The layout tests below were written against the rail style; the tags style has its own section.
 (set-style! 'rail)
 
+;; Nothing below reads or writes your own settings, state or data.
+(define *test-tmp*
+  (let* ((root (or (get-environment-variable "TMPDIR") "/tmp"))
+         (tmp (make-pathname root (string-append "collar-test-" (number->string (sys-getpid))))))
+    (mkdir-p-mode! tmp #o700)
+    (set-environment-variable! "XDG_DATA_HOME" (make-pathname tmp "xdg-data"))
+    (set-environment-variable! "XDG_CONFIG_HOME" (make-pathname tmp "xdg-config"))
+    (set-environment-variable! "XDG_STATE_HOME" (make-pathname tmp "xdg-state"))
+    tmp))
+
 (define *tests-passed* 0)
 (define *tests-failed* 0)
 
@@ -546,7 +556,7 @@
   (check-equal "a goal needs a check and a prompt" (goal-main '("-p" "x")) 2)
 
   ;;; 8. End-to-End Mock API Integration Tests (Freehand edit, HTTP 400 rollback, RLM, Goal)
-  (let ((collar-bin (if (file-exists? "./collar") "./collar" "collar"))
+  (let ((collar-bin (if (file-exists? "build/collar") "build/collar" "collar"))
         (mock-bin "./build/mock-server"))
     (when (and (file-exists? collar-bin) (file-exists? mock-bin))
       (let ((run-with-mock
@@ -1043,8 +1053,8 @@
     (unset-environment-variable! "COLLAR_SESSION")
     (unset-environment-variable! "COLLAR_UI")
     ;; the command's side against the interface's side, played here
-    (when (file-exists? "./collar")
-      (let* ((proc (proc-spawn (list "./collar" "secret" "-t" "8" "NEWKEY" "for the registry")
+    (when (file-exists? "build/collar")
+      (let* ((proc (proc-spawn (list "build/collar" "secret" "-t" "8" "NEWKEY" "for the registry")
                                `(("COLLAR_SESSION" . ,session) ("COLLAR_UI" . "1")) #t #f))
              (pid (vector-ref proc 0)))
         (let wait ((n 0))

@@ -4,19 +4,26 @@
   chicken,
   curl,
   bash,
-  source,
 }:
 
 stdenv.mkDerivation {
   pname = "collar";
   version = "0.4.0";
-  src = source;
+
+  # Only what a build reads, so that a change to anything else is not a reason to build again.
+  src = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [
+      ../Makefile
+      ../src
+      ../man
+    ];
+  };
 
   nativeBuildInputs = [ chicken ];
 
   buildPhase = ''
     runHook preBuild
-    rm -rf collar collar-core build
     make build \
       CSC="${chicken}/bin/csc" \
       COLLAR_DEFAULT_CURL="${curl}/bin/curl" \
@@ -27,7 +34,7 @@ stdenv.mkDerivation {
   installPhase = ''
     runHook preInstall
     mkdir -p "$out/bin"
-    install -m 0755 collar "$out/bin/collar-core"
+    install -m 0755 build/collar "$out/bin/collar-core"
     ln -s collar-core "$out/bin/collar"
     install -Dm 0644 man/collar.1 "$out/share/man/man1/collar.1"
     runHook postInstall

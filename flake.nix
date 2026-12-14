@@ -20,7 +20,7 @@
           pkgs = nixpkgs.legacyPackages.${system};
         in
         rec {
-          collar-core = pkgs.callPackage ./nix/collar.nix { source = self; };
+          collar-core = pkgs.callPackage ./nix/collar.nix { };
           collar = self.lib.mkCollar { inherit pkgs; };
           default = collar;
         });
@@ -55,6 +55,11 @@
         let
           pkgs = nixpkgs.legacyPackages.${system};
           core = self.packages.${system}.collar-core;
+          # What the tests read. A change to anything else does not run them again.
+          testSrc = pkgs.lib.fileset.toSource {
+            root = ./.;
+            fileset = pkgs.lib.fileset.unions [ ./Makefile ./src ./man ./tests ];
+          };
         in
         {
           collar-package-configured = self.lib.mkCollar {
@@ -118,10 +123,12 @@
               ];
             } ''
             export HOME="$TMPDIR"
-            cp -r ${self} src
+            cp -r ${testSrc} src
             chmod -R u+w src
             cd src
-            rm -rf collar collar-core build
+            # the tests run the binary of the package, which is newer than the sources just copied
+            mkdir -p build
+            install -m 0755 ${core}/bin/collar-core build/collar
             make test \
               CSC="${pkgs.chicken}/bin/csc" \
               COLLAR_DEFAULT_CURL="${pkgs.curl}/bin/curl" \
@@ -137,7 +144,7 @@
               ];
             } ''
             export HOME="$TMPDIR"
-            cp -r ${self} src
+            cp -r ${testSrc} src
             chmod -R u+w src
             cd src
             bash ./tests/tui-smoke.sh "${core}/bin/collar"
@@ -153,7 +160,7 @@
               ];
             } ''
             export HOME="$TMPDIR"
-            cp -r ${self} src
+            cp -r ${testSrc} src
             chmod -R u+w src
             cd src
             bash ./tests/startup-bench.sh "${core}/bin/collar"

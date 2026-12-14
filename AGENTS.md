@@ -36,12 +36,12 @@ All modules are whole-program `include`d from [src/main.scm](src/main.scm) into 
 
 ## Build, Test & Verify
 
+Build with Nix. Nothing is ever built into the top directory: no `collar`, no `collar.link`.
+
 ```bash
-make build                                  # build native ./collar
-make test                                   # run unit + mock-API integration tests
-make smoke                                  # PTY smoke test (alt-screen, resize, mouse copy, quit)
-make bench                                  # PTY startup latency benchmark
-nix flake check -L path:.                   # full Nix evaluation, secret guards, tests & benches
+nix build path:.                            # the package: result/bin/collar
+nix flake check -L path:.                   # evaluation, secret guards, unit + mock-API tests, PTY smoke, startup bench
+nix develop path:. -c make test             # the same tests in the dev shell; products go to build/
 ```
 
 ## VCS (`jj`)

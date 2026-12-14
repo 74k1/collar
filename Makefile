@@ -44,28 +44,28 @@ PREFIX ?= /usr/local
 
 all: build
 
-build: collar
+# Everything that is built goes to $(BUILD_DIR); nothing is written beside the sources.
+build: $(BUILD_DIR)/collar
 
-collar: $(SRCS) src/spinners_data.h
+$(BUILD_DIR)/collar: $(SRCS) src/spinners_data.h
 	@mkdir -p $(BUILD_DIR)
-	$(CSC) $(CSC_FLAGS) $(STATIC_FLAG) src/main.scm -o collar
+	$(CSC) $(CSC_FLAGS) $(STATIC_FLAG) src/main.scm -o $(BUILD_DIR)/collar
 
-test: collar
-	@mkdir -p $(BUILD_DIR)
+test: $(BUILD_DIR)/collar
 	$(CSC) -O2 -I src -C -Isrc tests/mock-server.scm -o $(BUILD_DIR)/mock-server
 	$(CSC) -O2 -I src -C -Isrc tests/run-tests.scm -o $(BUILD_DIR)/run-tests
 	$(BUILD_DIR)/run-tests
 
-smoke: collar
-	bash tests/tui-smoke.sh ./collar
+smoke: $(BUILD_DIR)/collar
+	bash tests/tui-smoke.sh $(BUILD_DIR)/collar
 
-bench: collar
-	bash tests/startup-bench.sh ./collar
+bench: $(BUILD_DIR)/collar
+	bash tests/startup-bench.sh $(BUILD_DIR)/collar
 
-install: collar
+install: $(BUILD_DIR)/collar
 	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/man/man1
-	install -m 0755 collar $(DESTDIR)$(PREFIX)/bin/collar
+	install -m 0755 $(BUILD_DIR)/collar $(DESTDIR)$(PREFIX)/bin/collar
 	install -m 0644 man/collar.1 $(DESTDIR)$(PREFIX)/share/man/man1/collar.1
 
 clean:
-	rm -rf collar collar-core $(BUILD_DIR) *.import.scm
+	rm -rf $(BUILD_DIR) *.import.scm
