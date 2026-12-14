@@ -704,6 +704,40 @@ static int collar_file_locked(const char *path) {
     return held;
 }
 
+/* Start argv with the terminal this process has: the same process group, stdin, stdout
+ * and stderr inherited. Returns its pid, or -1. The caller waits for it. */
+static int collar_proc_spawn_fg(const char *argv_blob, int argv_len, int argc) {
+    if (argc <= 0 || argc > 256) return -1;
+    char **argv = (char **)calloc((size_t)(argc + 1), sizeof(char *));
+    if (!argv) return -1;
+    int off = 0;
+    for (int i = 0; i < argc && off < argv_len; i++) {
+        argv[i] = (char *)(argv_blob + off);
+        while (off < argv_len && argv_blob[off] != '\\0') off++;
+        off++;
+    }
+    pid_t pid = fork();
+    if (pid < 0) { free(argv); return -1; }
+    if (pid == 0) {
+        signal(SIGINT, SIG_DFL);
+        signal(SIGQUIT, SIG_DFL);
+        signal(SIGPIPE, SIG_DFL);
+        signal(SIGTERM, SIG_DFL);
+        signal(SIGHUP, SIG_DFL);
+        signal(SIGWINCH, SIG_DFL);
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    free(argv);
+    return (int)pid;
+}
+
+/* While another program has the terminal, its interrupt and quit keys are its own. */
+static void collar_ignore_tty_signals(int on) {
+    signal(SIGINT, on ? SIG_IGN : SIG_DFL);
+    signal(SIGQUIT, on ? SIG_IGN : SIG_DFL);
+}
+
 /* FIPS 180-4 SHA-256 (self-contained, zero external crypto libs). */
 static const uint32_t collar_sha256_k[64] = {
     0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
@@ -959,6 +993,16 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
        scheme-pointer int int)
      argv-blob (string-length argv-blob) (length argv)
      env-blob (string-length env-blob) (length env-strs))))
+
+;; Start argv with this process's terminal and return its pid at once, or #f.
+(define (proc-spawn-fg argv)
+  (let* ((blob (pack-nul-strings argv))
+         (pid ((foreign-lambda int "collar_proc_spawn_fg" scheme-pointer int int)
+               blob (string-length blob) (length argv))))
+    (and (> pid 0) pid)))
+
+(define tty-signals-ignore!
+  (foreign-lambda void "collar_ignore_tty_signals" bool))
 
 ;; Returns: non-empty string if data read, "" if EAGAIN, #f if EOF or error.
 (define (fd-read-nb fd #!optional (max-bytes 16384))

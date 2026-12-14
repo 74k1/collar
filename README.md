@@ -86,7 +86,8 @@ After [lazydsh](https://github.com/nuskey8/lazydsh): one column of at most 100 c
 | `Ctrl+G` | write the prompt in `$VISUAL` or `$EDITOR` |
 | `Ctrl+V` | attach the image on the clipboard |
 | `Down` | in an empty prompt: the session's jobs, and the end of the picked one's log |
-| `Ctrl+O` | unfold commands: the command in full and all of its output |
+| `Ctrl+O` | unfold commands: the command in full and forty lines of its output |
+| `Alt+O` | all that the last command printed, in `$PAGER`; the run goes on behind it |
 | `Ctrl+T` | fold thinking |
 | `Ctrl+L` | model picker. `Ctrl+S` saves the default, `Alt+R` refetches the list |
 | `Alt+T` | cycle effort |

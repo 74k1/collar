@@ -1125,7 +1125,7 @@
                   ;; The prompt as a shell, command completion, the run in progress, jobs, change tracking
                   shell-mode comp run jobs vcs snap
                   ;; The jobs panel, and long pastes standing folded in the prompt
-                  jobs-panel pastes images secret settings)
+                  jobs-panel pastes images secret settings away)
   tui-state?
   (cfg                ts-cfg)
   (cols               ts-cols               ts-cols-set!)
@@ -1197,7 +1197,8 @@
   (pastes             ts-pastes             ts-pastes-set!)       ;; ((note . text) ...), newest first
   (images             ts-images             ts-images-set!)       ;; (count . (#(marker path label media) ...)) not yet sent
   (secret             ts-secret             ts-secret-set!)       ;; #f | #(name why request-path typed) while you are asked
-  (settings           ts-settings           ts-settings-set!))    ;; #f | the row the settings panel is on
+  (settings           ts-settings           ts-settings-set!)     ;; #f | the row the settings panel is on
+  (away               ts-away               ts-away-set!))        ;; #f | (pid . k): a program that has the terminal
 
 (define (tui-state-new cfg cols rows branch)
   (make-tui-state cfg cols rows branch
@@ -1215,7 +1216,7 @@
                   "" #f "" #f
                   #f 0 0 #t #f
                   #f #f #f (cons 0 0) 'unknown #f
-                  #f '() (cons 0 '()) #f #f))
+                  #f '() (cons 0 '()) #f #f #f))
 
 (define (tui-flash! ts msg #!optional (dur-ms 1600))
   (ts-flash-msg-set! ts msg)
@@ -1986,50 +1987,88 @@
 ;;; The prompt in your editor
 ;;; ---------------------------------------------------------------------------
 
-;; The screen steps aside for a program that needs the terminal, then takes it back.
-(define (tui-with-terminal-released ts thunk)
+;; Another program gets the terminal: an editor, a pager. collar leaves the screen and
+;; stops reading keys, and goes on with everything else, so a run continues behind it.
+;; When the program ends the screen comes back and `k` gets its exit status.
+(define (tui-take-terminal-back! ts)
+  (tty-signals-ignore! #f)
+  (tty-enter-raw!)
+  (tty-set-alt-active! #t)
+  (tty-write-all (string-append TERM-ENTER-ALT TERM-NO-AUTOWRAP TERM-BRACKET-ON
+                                TERM-FOCUS-ON (tui-mouse-enable-seq)
+                                "\x1b[2J\x1b[H" TERM-CURSOR-HIDE))
+  (let ((sz (tty-size)))
+    (ts-cols-set! ts (car sz))
+    (ts-rows-set! ts (cdr sz)))
+  (ts-prev-screen-set! ts #f)
+  (ts-in-buf-set! ts "")
+  (ts-away-set! ts #f)
+  (ts-dirty?-set! ts #t))
+
+(define (tui-lend-terminal! ts argv k)
   (tty-leave-raw!)
-  (let ((result (thunk)))
-    (tty-enter-raw!)
-    (tty-set-alt-active! #t)
-    (tty-write-all (string-append TERM-ENTER-ALT TERM-NO-AUTOWRAP TERM-BRACKET-ON
-                                  TERM-FOCUS-ON (tui-mouse-enable-seq)
-                                  "\x1b[2J\x1b[H" TERM-CURSOR-HIDE))
-    (let ((sz (tty-size)))
-      (ts-cols-set! ts (car sz))
-      (ts-rows-set! ts (cdr sz)))
-    (ts-prev-screen-set! ts #f)
-    (ts-in-buf-set! ts "")
-    (ts-dirty?-set! ts #t)
-    result))
+  (tty-signals-ignore! #t)
+  (let ((pid (proc-spawn-fg argv)))
+    (if pid
+        (ts-away-set! ts (cons pid k))
+        (begin (tui-take-terminal-back! ts)
+               (k 127)))))
+
+(define (tui-away-tick! ts)
+  (let ((away (ts-away ts)))
+    (when away
+      (let ((status (proc-wait-nb (car away))))
+        (when status
+          (tui-take-terminal-back! ts)
+          ((cdr away) status))))))
 
 ;; Ctrl+G: what is in the prompt goes to $VISUAL or $EDITOR, and what the editor leaves
-;; comes back. Not while a run is on: nothing would be read from the model meanwhile.
+;; comes back.
 (define (tui-edit-prompt-externally! ts)
   (let* ((ed (ts-editor ts))
          (dir (collar-state-dir))
          (path (make-pathname dir (string-append "prompt-" (number->string (sys-getpid)) ".md"))))
-    (cond
-      ((not (eq? (ts-phase ts) 'idle))
-       (tui-flash! ts "the editor opens when this run is over" 1600))
-      ((not (and (mkdir-p-mode! dir #o700)
-                 (handle-exceptions _ #f (begin (write-file-atomic! path (ed-text ed) #o600) #t))))
-       (tui-append-item! ts (vector 'notice "Could not write the prompt to a file for the editor." #t)))
-      (else
-       (let* ((rc (tui-with-terminal-released
-                   ts
-                   (lambda ()
-                     (proc-run-fg (list "sh" "-c" "exec ${VISUAL:-${EDITOR:-vi}} \"$1\"" "collar" path) '()))))
-              (text (handle-exceptions _ #f (read-file-string path))))
-         (handle-exceptions _ #f (delete-file path))
-         (if (and (= rc 0) text)
-             (let ((t (drop-trailing-blank text)))
-               (ed-text-set! ed t)
-               (ed-cursor-set! ed (string-length t))
-               (tui-absorb-shell-prefix! ts))
-             (tui-append-item! ts (vector 'notice
-                                          (string-append "The editor exited " (number->string rc) "; the prompt is as it was.")
-                                          #t))))))))
+    (if (not (and (mkdir-p-mode! dir #o700)
+                  (handle-exceptions _ #f (begin (write-file-atomic! path (ed-text ed) #o600) #t))))
+        (tui-append-item! ts (vector 'notice "Could not write the prompt to a file for the editor." #t))
+        (tui-lend-terminal!
+         ts
+         (list "sh" "-c" "exec ${VISUAL:-${EDITOR:-vi}} \"$1\"" "collar" path)
+         (lambda (rc)
+           (let ((text (handle-exceptions _ #f (read-file-string path))))
+             (handle-exceptions _ #f (delete-file path))
+             (if (and (= rc 0) text)
+                 (let ((t (drop-trailing-blank text)))
+                   (ed-text-set! ed t)
+                   (ed-cursor-set! ed (string-length t))
+                   (tui-absorb-shell-prefix! ts))
+                 (tui-append-item! ts (vector 'notice
+                                              (string-append "The editor exited " (number->string rc)
+                                                             "; the prompt is as it was.")
+                                              #t)))))))))
+
+;; What the pager is given: the command, then all it printed.
+(define (pager-text item)
+  (let ((out (vector-ref item 6)))
+    (string-append "$ " (vector-ref item 3) "\n\n" out (if (str-suffix? "\n" out) "" "\n"))))
+
+;; Alt+O: all that the last command printed, in $PAGER. Its row shows three lines of it.
+(define (tui-page-last-command! ts)
+  (let ((item (let loop ((xs (ts-items ts)) (last #f))
+                (cond ((null? xs) last)
+                      ((eq? (vector-ref (car xs) 0) 'tool) (loop (cdr xs) (car xs)))
+                      (else (loop (cdr xs) last)))))
+        (dir (collar-state-dir)))
+    (if (not item)
+        (tui-flash! ts "no command yet" 1400)
+        (let ((path (make-pathname dir (string-append "output-" (number->string (sys-getpid)) ".txt"))))
+          (if (not (and (mkdir-p-mode! dir #o700)
+                        (handle-exceptions _ #f (begin (write-file-atomic! path (pager-text item) #o600) #t))))
+              (tui-append-item! ts (vector 'notice "Could not write the output to a file for the pager." #t))
+              (tui-lend-terminal!
+               ts
+               (list "sh" "-c" "export LESS=\"${LESS:--R}\"; exec ${PAGER:-less} \"$1\"" "collar" path)
+               (lambda (rc) (handle-exceptions _ #f (delete-file path)))))))))
 
 ;; The newest command you ran with ! that starts with what is typed, for Tab.
 (define (tui-shell-history-match ts typed)
@@ -2533,6 +2572,7 @@
                  "`ctrl+o` commands and their output · `ctrl+t` thinking\n"
                  "`ctrl+l` model · `alt+t` effort · `tab` complete a command\n"
                  "`ctrl+g` write the prompt in your editor · `down` in an empty prompt: jobs\n"
+                 "`alt+o` all the last command printed, in your pager\n"
                  "`ctrl+v` the image on the clipboard · or paste the path of an image file\n\n"
                  "`!` your shell: the model gets the command and its output with your next message\n"
                  "`!!` your shell, and the model sees none of it\n\n"
@@ -3262,6 +3302,8 @@
            (tui-open-models-panel! ts ""))
           ((eq? key 'ctrl-g)
            (tui-edit-prompt-externally! ts))
+          ((eq? key 'alt-o)
+           (tui-page-last-command! ts))
           ((eq? key 'ctrl-v)
            (tui-paste-clipboard-image! ts))
           ((and (eq? key 'tab) (ts-shell-mode ts))
@@ -3490,6 +3532,7 @@
                         ((or (char=? c1 #\f) (char=? c1 #\F)) (tui-handle-key! ts 'word-right))
                         ((or (char=? c1 #\d) (char=? c1 #\D)) (tui-handle-key! ts 'alt-d))
                         ((or (char=? c1 #\t) (char=? c1 #\T)) (tui-handle-key! ts 'alt-t))
+                        ((or (char=? c1 #\o) (char=? c1 #\O)) (tui-handle-key! ts 'alt-o))
                         ((or (char=? c1 #\r) (char=? c1 #\R)) (tui-handle-key! ts 'alt-r))
                         ((or (char=? c1 #\h) (char=? c1 #\H)) (tui-handle-key! ts 'alt-h))
                         ((or (char=? c1 #\l) (char=? c1 #\L)) (tui-handle-key! ts 'alt-l)))
@@ -3548,6 +3591,7 @@
     (when (ts-model-panel ts) (add-deadline! (+ now 10000)))
     (when (> (cdr (ts-jobs ts)) 0) (add-deadline! (+ now 1000)))
     (when (ts-jobs-panel ts) (add-deadline! (+ now 500)))
+    (when (ts-away ts) (add-deadline! (+ now 100)))
     (when (tui-snap-busy? ts) (add-deadline! (+ now 50)))
     (when (or (mp-slider-moving? (ts-model-panel ts))
               (tp-slider-moving? (ts-thinking-panel ts)))
@@ -3768,8 +3812,8 @@
                   (s32vector-set! fds nfds fd)
                   (s32vector-set! evs nfds POLLIN)
                   (set! nfds (+ nfds 1))))
-              ;; fd 0: stdin
-              (add-poll-fd! 0)
+              ;; fd 0: stdin, unless another program has the terminal and its keys
+              (unless (ts-away ts) (add-poll-fd! 0))
               ;; SIGWINCH self-pipe
               (add-poll-fd! winch-fd)
               ;; Active LLM SSE fd
@@ -3791,7 +3835,8 @@
               (let ((to (tui-compute-timeout-ms ts)))
                 (sys-poll fds evs revs nfds to))
               ;; Drain stdin only when poll reports input or hangup
-              (when (not (= (bitwise-and (s32vector-ref revs 0) (bitwise-ior POLLIN POLLHUP)) 0))
+              (when (and (not (ts-away ts))
+                         (not (= (bitwise-and (s32vector-ref revs 0) (bitwise-ior POLLIN POLLHUP)) 0)))
                 (let read-in ()
                   (let ((chunk (fd-read-nb 0 4096)))
                     (cond
@@ -3808,8 +3853,9 @@
                   (ts-dirty?-set! ts #t)))
               ;; Tick async streams, shell tool, spinner, catalog refreshes, OAuth & timers
               (tui-tick-async! ts)
-              ;; Paint if dirty
-              (when (and (ts-dirty? ts) (not (ts-quit? ts)))
+              (tui-away-tick! ts)
+              ;; Paint if dirty, and if the screen is ours
+              (when (and (ts-dirty? ts) (not (ts-quit? ts)) (not (ts-away ts)))
                 (tui-render-frame! ts))
               (loop))))
         ;; Clean shutdown

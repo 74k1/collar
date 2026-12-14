@@ -286,6 +286,14 @@ Complete the command being typed.
 In shell mode: complete from the commands you ran with
 .Sq \&!
 before.
+.It Alt+O
+All that the last command printed, in
+.Ev PAGER
+.Po
+.Xr less 1
+if it is not set
+.Pc .
+The run goes on behind it.
 .It Ctrl+V
 Attach the image that is on the clipboard.
 .It Ctrl+G
@@ -294,11 +302,12 @@ Write the prompt in
 or
 .Ev EDITOR .
 What is in the prompt goes there, and what the editor leaves comes back.
+The run goes on behind it.
 .It Down
 In an empty prompt: the session's jobs.
 In that list, Enter shows more of the picked job's log and k stops it.
 .It Ctrl+O
-Unfold commands: the command in full and all it printed.
+Unfold commands: the command in full and forty lines of what it printed.
 .It Ctrl+T
 Fold thinking.
 .It Ctrl+L

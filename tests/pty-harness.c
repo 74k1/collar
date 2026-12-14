@@ -136,6 +136,7 @@ static int run_smoke(char **argv) {
     if (pid == 0) {
         setenv("TERM", "xterm-256color", 1);
         setenv("COLORTERM", "truecolor", 1);
+        setenv("PAGER", "cat", 1);
         unsetenv("WAYLAND_DISPLAY");
         unsetenv("DISPLAY");
         execvp(argv[0], argv);
@@ -264,6 +265,19 @@ static int run_smoke(char **argv) {
     write_all(master, "! printf 'smoke-%s\\n' shell\r");
     if (!read_until(master, buf, 262144, &len, "smoke-shell", 4000)) {
         fprintf(stderr, "smoke FAIL: shell mode did not run the command\n");
+        goto fail;
+    }
+    usleep(300000);
+
+    /* Alt+O lends the terminal to $PAGER (cat here) with all the command printed, and takes it back */
+    len = 0; buf[0] = '\0';
+    write_all(master, "\x1bo");
+    if (!read_until(master, buf, 262144, &len, "\x1b[?1049h", 4000)) {
+        fprintf(stderr, "smoke FAIL: the screen did not come back after the pager\n");
+        goto fail;
+    }
+    if (!strstr(buf, "\x1b[?1049l") || !strstr(buf, "smoke-shell")) {
+        fprintf(stderr, "smoke FAIL: the pager did not get the terminal and the output\n");
         goto fail;
     }
     usleep(200000);

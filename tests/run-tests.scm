@@ -1013,6 +1013,9 @@
       (check-true "and drawn again for another width"
                   (not (eq? (vector-ref a 1) (vector-ref (tui-build-transcript-lines ts 60) 1))))))
 
+  (let ((item (make-tool-item "c" "bash" "make test" 120 'success "ok 1\nok 2" #f #f)))
+    (check-equal "the pager gets the command and all it printed" (pager-text item) "$ make test\n\nok 1\nok 2\n"))
+
   ;;; 15. Secrets
   (check-true "a secret has a name a shell can hold" (secret-allowed-name? "GITHUB_TOKEN"))
   (check-equal "and not one the harness, the shell or the loader reads"
