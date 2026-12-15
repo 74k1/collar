@@ -40,6 +40,7 @@ collar sessions                                # id, age, turns, name, cwd; tab-
 collar sessions --json | jq -r 'select(.usd > 1) | .id'
 
 n=$(collar bg make test)                       # start it, get its number, return at once
+collar bg -w -m 'check deploy' 'sleep 180'     # wake this session automatically when it finishes
 collar jobs                                    # number, state, time, command
 collar wait -t 600 $n && echo passed           # waiting is a command; so is its timeout
 collar kill $n                                 # the job and everything it started
@@ -50,7 +51,7 @@ collar kill $n                                 # the job and everything it start
 - everything is a file:
   `~/.config/collar/config.sexp`,
   `~/.local/state/collar/sessions/<id>/{transcript,meta}.json`,
-  `~/.local/state/collar/jobs/<n>/{cmd,session,pid,log,rc}`.
+  `~/.local/state/collar/jobs/<n>/{cmd,session,pid,log,rc,wake}`.
 
 `man/collar.1` is the reference: `man -l man/collar.1`.
 
@@ -140,14 +141,17 @@ open; a provider that has no list yet is asked when the picker opens.
 
 ## Background jobs
 
-`collar bg <command>` starts a command that outlives the call that started it, the session
-and collar itself. One word is a command line for the shell; several words are a program
-and its arguments, run as they are, so `collar bg sh -c 'a && b'` keeps its quotes. There is no daemon and nothing is pushed to the model: a job is a
-directory, its output is a file, and waiting is a command the model runs with a timeout it
-chooses. The meter line states how many of the session's jobs run and which have just
-ended. The last line of the screen counts them (`1 job ↓`), `Down` in an empty prompt (or `/jobs`)
-lists them with the end of the picked one's log, and leaving collar says what is still
-running.
+`collar bg [-w|--wake] [-m <note>] <command>` starts a command that outlives the call that
+started it, the session and collar itself. One word is a command line for the shell; several
+words are a program and its arguments, run as they are, so `collar bg sh -c 'a && b'` keeps its
+quotes. There is no daemon: a job is a directory and its output is a file. By default nothing is
+pushed to the model (waiting is a command the model runs with a timeout it chooses, and the
+meter reports running/ended jobs). Passing `-w` / `--wake` (or `-m <note>`) opts that job in to
+wake its owning interactive session automatically when it finishes (queuing a follow-up if busy,
+redacting secrets from the log tail, and respecting `--budget`), which covers both build/CI
+completion and delayed checks (`collar bg -w -m "check deploy" "sleep 180"`). The last line of
+the screen counts running jobs (`1 job ↓`), `Down` in an empty prompt (or `/jobs`) lists them
+with their `wake` flag and log tail, and leaving collar says what is still running.
 
 ## Sessions
 
@@ -174,3 +178,10 @@ nix develop path:. -c make test      # the same tests in a shell with the compil
 Nothing is built beside the sources: `make` writes to `build/`, nix to its store. The
 package is built from `Makefile`, `src/` and `man/` only, so editing anything else does not
 build it again.
+
+## References
+
+- [Freehand: The Bitter Lesson Comes to Agent Harnesses](https://arxiv.org/abs/2612.02442)
+- [An Empirical Study of Harness Design for Coding Agents](https://arxiv.org/abs/2609.20804)
+- [Harness Engineering: Anatomy, Architecture, and Evolution of Coding Agents](https://arxiv.org/abs/2609.00006)
+- [Recursive Language Models](https://arxiv.org/abs/2512.24601)
