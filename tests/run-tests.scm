@@ -1921,11 +1921,25 @@
       (check-equal "a first prompt does not count as an explicit name" (json-alist-ref (session-read-meta auto) "named" #t) #f)
       (tui-handle-slash! ts "/resume")
       (tui-handle-key! ts "review")
-      (check-equal "Named shows explicit names" (map (lambda (c) (vector-ref c 0)) (pk-shown (ts-picker ts))) (list dir))
-      (tui-handle-key! ts 'tab)
-      (check-equal "Automatic uses the same filter" (list (pk-query (ts-picker ts)) (vector-ref (car (pk-shown (ts-picker ts))) 0))
-                   (list "review" auto))
-      (tui-handle-key! ts 'tab)
+      (check-equal "/resume opens on Here tab with both named and unnamed sessions matching"
+                   (list (rp-scope (ts-resume-panel ts))
+                         (length (rp-shown (ts-resume-panel ts))))
+                   '(here 2))
+      (tui-handle-key! ts 'ctrl-n)
+      (check-equal "Ctrl+N toggles to explicitly named only keeping query"
+                   (list (rp-named-mode (ts-resume-panel ts))
+                         (rp-query (ts-resume-panel ts))
+                         (map car (rp-shown (ts-resume-panel ts))))
+                   (list 'named "review" (list dir)))
+      (tui-handle-key! ts 'ctrl-n)
+      (check-equal "second Ctrl+N toggles to unnamed only keeping query"
+                   (list (rp-named-mode (ts-resume-panel ts))
+                         (rp-query (ts-resume-panel ts))
+                         (map car (rp-shown (ts-resume-panel ts))))
+                   (list 'unnamed "review" (list auto)))
+      (tui-handle-key! ts 'ctrl-n)
+      (check-equal "third Ctrl+N returns to all names" (rp-named-mode (ts-resume-panel ts)) 'all)
+      (tui-handle-key! ts 'ctrl-n) ;; named only -> dir
       (tui-handle-key! ts 'enter)
       (check-true "resume restores the title and naming origin" (and (ss-named? (ts-session ts)) (str-suffix? ": review changes" (tui-title ts))))
       (ss-name-set! (ts-session ts) "safe\x07\x1b]2;bad\x07\n\xc2\x9c")
@@ -2231,13 +2245,45 @@
       (check-equal "cfg-secret-or-env reads in-memory secret cleanly"
                    (cfg-secret-or-env cfg "COLLAR_TEST_SECRET_VAR") "sk-ant-isolated-secret-99999999")
       (let* ((ss (session-create! cfg #t))
-             (cenv (session-child-env ss cfg)))
+             (cenv (session-child-env ss cfg))
+             (ss-hl (session-create! cfg #f))
+             (cenv-hl (session-child-env ss-hl cfg)))
         (check-equal "session-child-env unsets ANTHROPIC_API_KEY" (assoc "ANTHROPIC_API_KEY" cenv) '("ANTHROPIC_API_KEY" . #f))
         (check-equal "session-child-env unsets custom secret-env var"
                      (assoc "COLLAR_TEST_SECRET_VAR" cenv) '("COLLAR_TEST_SECRET_VAR" . #f))
         (check-true "interactive session wires SUDO_ASKPASS & SSH_ASKPASS"
                     (and (assoc "SUDO_ASKPASS" cenv) (assoc "SSH_ASKPASS" cenv)
-                         (equal? (cdr (assoc "SSH_ASKPASS_REQUIRE" cenv)) "force")))))
+                         (equal? (cdr (assoc "SSH_ASKPASS_REQUIRE" cenv)) "force")))
+        (for-each
+         (lambda (label env)
+           (check-equal (string-append label " sets non-interactive editor/pager defaults")
+                        (map (lambda (k) (let ((p (assoc k env))) (and p (cdr p))))
+                             '("EDITOR" "VISUAL" "GIT_EDITOR" "JJ_EDITOR" "PAGER" "GIT_TERMINAL_PROMPT"))
+                        '("false" "false" "false" "false" "cat" "0")))
+         '("interactive session" "headless session")
+         (list cenv cenv-hl))
+        ;; Child shell sees non-interactive defaults even when outer env sets an editor/pager,
+        ;; fails closed if $EDITOR or $JJ_EDITOR is invoked, allows per-command override,
+        ;; and leaves collar's own parent environment untouched.
+        (let ((old-ed (get-environment-variable "EDITOR"))
+              (old-jj (get-environment-variable "JJ_EDITOR"))
+              (old-pg (get-environment-variable "PAGER")))
+          (set-environment-variable! "EDITOR" "vim")
+          (set-environment-variable! "JJ_EDITOR" "hx")
+          (set-environment-variable! "PAGER" "less")
+          (let ((sj (shell-job-start!
+                     "nonint" "sh"
+                     "printf '%s|%s|%s|%s|%s|%s\\n' \"$EDITOR\" \"$VISUAL\" \"$GIT_EDITOR\" \"$JJ_EDITOR\" \"$PAGER\" \"$GIT_TERMINAL_PROMPT\"; \"$JJ_EDITOR\"; rc=$?; JJ_EDITOR=true; \"$JJ_EDITOR\"; printf 'rc=%d override=%d\\n' \"$rc\" \"$?\""
+                     10 cenv-hl)))
+            (let wait () (unless (shell-job-pump! sj) (sleep-ms 15) (wait)))
+            (check-equal "child shell runs with fail-closed non-interactive env and allows inline override"
+                         (shell-job-output-string sj)
+                         "false|false|false|false|cat|0\nrc=1 override=0\n"))
+          (check-equal "parent EDITOR stays untouched" (get-environment-variable "EDITOR") "vim")
+          (check-equal "parent PAGER stays untouched" (get-environment-variable "PAGER") "less")
+          (if old-ed (set-environment-variable! "EDITOR" old-ed) (unset-environment-variable! "EDITOR"))
+          (if old-jj (set-environment-variable! "JJ_EDITOR" old-jj) (unset-environment-variable! "JJ_EDITOR"))
+          (if old-pg (set-environment-variable! "PAGER" old-pg) (unset-environment-variable! "PAGER")))))
 
     ;; 18b. Outbound Egress Secret Scanner & Redactor
     (check-true "local-url? identifies localhost / 127.0.0.1 / cli://"
@@ -2339,6 +2385,7 @@
     (check-equal "Kitty CSI 13;3u decodes to alt-enter" (parse-kitty-csi "13;3u") 'alt-enter)
     (check-equal "Kitty CSI 99;5u decodes to ctrl-c" (parse-kitty-csi "99;5u") 'ctrl-c)
     (check-equal "Kitty CSI 109;3u decodes to alt-m" (parse-kitty-csi "109;3u") 'alt-m)
+    (check-equal "Kitty CSI 110;5u decodes to ctrl-n" (parse-kitty-csi "110;5u") 'ctrl-n)
     (check-equal "Kitty CSI 116;5u decodes to ctrl-t" (parse-kitty-csi "116;5u") 'ctrl-t)
     (check-equal "Kitty CSI 111;5u decodes to ctrl-o" (parse-kitty-csi "111;5u") 'ctrl-o)
     (check-equal "Kitty CSI 112;5u decodes to ctrl-p" (parse-kitty-csi "112;5u") 'ctrl-p)
@@ -2487,7 +2534,7 @@
                                       (ts-items ts))
                                  #t))))))))
 
-    ;; 18d-quater. /new alias, auto-scroll on Σ / file expansion, and double-Esc quit on empty prompt
+    ;; 18d-quater. /new alias, auto-scroll on Σ / file expansion, and double-Esc opens /tree
     (let* ((ts (tui-state-new (load-config '()) 80 24 #f))
            (f1 (make-file-change "+" '("a.txt") "a1" "b1" 1 0 #f))
            (ch (vector 'changes "a1" "b1" (list f1))))
@@ -2508,17 +2555,221 @@
       ;; /new clears session identically to /clear
       (tui-handle-slash! ts "/new")
       (check-equal "/new clears transcript items like /clear" (ts-items ts) '())
-      ;; Double-Esc with text in prompt does NOT quit; double-Esc on empty prompt quits
+      ;; Double-Esc with text in prompt or empty session does not quit and does not open /tree
       (editor-insert! (ts-editor ts) "draft")
       (tui-handle-key! ts 'esc)
       (tui-handle-key! ts 'esc)
-      (check-equal "double-Esc does not quit while prompt has text" (ts-quit? ts) #f)
+      (check-equal "double-Esc does not quit or open tree while prompt has text"
+                   (list (ts-quit? ts) (and (ts-tree-panel ts) #t)) '(#f #f))
       (ed-text-set! (ts-editor ts) "")
       (ed-cursor-set! (ts-editor ts) 0)
       (tui-handle-key! ts 'esc)
-      (check-equal "first Esc on empty prompt arms quit without quitting" (ts-quit? ts) #f)
       (tui-handle-key! ts 'esc)
-      (check-equal "second Esc on empty prompt quits the harness" (ts-quit? ts) #t))
+      (check-equal "double-Esc on empty session does not quit or open empty tree"
+                   (list (ts-quit? ts) (and (ts-tree-panel ts) #t)) '(#f #f))
+      ;; Ctrl+C twice still quits on empty prompt
+      (tui-handle-key! ts 'ctrl-c)
+      (check-equal "first Ctrl+C arms quit" (ts-quit? ts) #f)
+      (tui-handle-key! ts 'ctrl-c)
+      (check-equal "second Ctrl+C quits" (ts-quit? ts) #t))
+
+    ;; 18d-sexies. /tree (Esc Esc) sidecar DAG branching/forking & cross-directory /resume
+    (let* ((cfg (load-config '()))
+           (_ (apply-config-sexp! cfg
+                '(collar-config-v1
+                   (default-provider . "local")
+                   (default-model . "m")
+                   (providers . (("local" . (("baseUrl" . "http://127.0.0.1:9/v1")
+                                             ("api" . "anthropic")
+                                             ("apiKey" . "sk-test")
+                                             ("models" . ("m")))))))))
+           (ts (tui-state-new cfg 100 30 #f))
+           (ss (tui-ensure-session! ts))
+           (orig-dir (ss-dir ss)))
+      ;; Build a realistic multi-turn session: user1 -> tool1 -> asst1 -> user2 -> asst2
+      (session-append-user! ss "does iv support farbfeld?")
+      (session-append-assistant! ss "" "" (list (vector "call_1" "bash" '(("command" . "ls -a")) "{\"command\":\"ls -a\"}")))
+      (session-append-tool-results! ss '(("call_1" . "farbfeld.zig\n[exit 0]")) #f)
+      (session-append-assistant! ss "Yep, iv supports farbfeld." "" '())
+      (session-append-user! ss "add a test")
+      (session-append-assistant! ss "Added test_farbfeld.zig." "" '())
+      (check-equal "tree tracks 5 legal nodes (user, paired tool, asst, user, asst)"
+                   (map tn-kind (ss-tree-nodes ss)) '(user tool assistant user assistant))
+      (check-true "tree.json exists on disk alongside flat transcript.json"
+                  (and (file-exists? (session-tree-path ss))
+                       (file-exists? (ss-transcript-path ss))))
+      ;; Double-Esc on empty idle prompt opens /tree on the active head (node 5)
+      (tui-handle-key! ts 'esc)
+      (check-true "first Esc flashes esc again for tree"
+                  (and (ts-flash-msg ts) (str-contains? (vector-ref (car (ts-flash-msg ts)) 1) "tree")))
+      (tui-handle-key! ts 'esc)
+      (check-true "second Esc opens /tree panel" (and (ts-tree-panel ts) #t))
+      (check-equal "/tree starts focused on current head"
+                   (tn-id (vector-ref (list-ref (trp-shown (ts-tree-panel ts)) (trp-index (ts-tree-panel ts))) 0)) 5)
+      ;; Move up 1 to user2 ("add a test") and press Enter -> rewinds to asst1 (node 3) and pre-fills editor!
+      (tui-handle-key! ts 'up)
+      (tui-handle-key! ts 'enter)
+      (check-equal "Enter on user node rewinds tree head to parent (asst1)" (ss-tree-head ss) 3)
+      (check-equal "Enter on user node restores prompt into editor" (ed-text (ts-editor ts)) "add a test")
+      (check-equal "flat transcript.json matches rewound branch (4 anthropic items: u1, a_tu, u_tr, a1)"
+                   (vector-length (ss-items-vec ss)) 4)
+      ;; Create a sibling branch from asst1
+      (ed-text-set! (ts-editor ts) "")
+      (ed-cursor-set! (ts-editor ts) 0)
+      (session-append-user! ss "actually check benchmarks")
+      (session-append-assistant! ss "Benchmarks look fast." "" '())
+      (check-equal "new branch keeps original branch intact (7 total nodes)" (length (ss-tree-nodes ss)) 7)
+      ;; Reopen /tree via rapid legacy \x1b\x1b in one chunk
+      (ts-in-buf-set! ts "\x1b\x1b")
+      (tui-drain-input! ts)
+      ;; First esc armed, second esc in buffer is pending 25ms -> tick settles it
+      (when (ts-esc-pending-ms ts)
+        (ts-esc-pending-ms-set! ts (- (now-ms) 1))
+        (tui-tick-async! ts))
+      (check-true "legacy \\x1b\\x1b opens /tree panel" (and (ts-tree-panel ts) #t))
+      (let ((rendered (map strip-terminal-sequences (trp-render (ts-tree-panel ts) 100 30))))
+        (check-true "/tree renders fork connectors, current head, and sibling branch tag"
+                    (and (any (lambda (r) (str-contains? r "├─")) rendered)
+                         (any (lambda (r) (str-contains? r "└─")) rendered)
+                         (any (lambda (r) (str-contains? r "current")) rendered)
+                         (any (lambda (r) (str-contains? r "branch")) rendered)
+                         #t)))
+      ;; Tab cycles All -> Prompts -> Branches -> All
+      (tui-handle-key! ts 'tab)
+      (check-equal "Tab switches /tree filter to Prompts" (trp-filter (ts-tree-panel ts)) 'prompts)
+      (tui-handle-key! ts 'tab)
+      (check-equal "second Tab switches /tree filter to Branches" (trp-filter (ts-tree-panel ts)) 'branches)
+      (tui-handle-key! ts 'tab)
+      (check-equal "third Tab returns /tree filter to All" (trp-filter (ts-tree-panel ts)) 'all)
+      ;; Left/Right jumps between branch tips (node 7 -> node 5 -> node 7)
+      (tui-handle-key! ts 'left)
+      (check-equal "Left jumps to sibling branch tip (node 5)"
+                   (tn-id (vector-ref (list-ref (trp-shown (ts-tree-panel ts)) (trp-index (ts-tree-panel ts))) 0)) 5)
+      ;; Enter switches back to original branch tip (node 5)
+      (tui-handle-key! ts 'enter)
+      (check-equal "switching back restores original branch head 5" (ss-tree-head ss) 5)
+      (check-true "restored transcript contains original branch text"
+                  (str-contains? (json->string (ss-items-vec ss)) "Added test_farbfeld.zig."))
+      ;; Freehand manual edit to transcript.json appends snapshot node & can be rewound past!
+      (write-file-atomic! (ss-transcript-path ss) "[{\"role\":\"user\",\"content\":\"compacted summary\"}]" #o600)
+      (check-equal "Freehand edit adopted into session and tree" (session-check-transcript-edit! ss) 'adopted)
+      (check-equal "Freehand edit recorded as snapshot node in tree" (tn-kind (last (ss-tree-nodes ss))) 'edit)
+      (check-true "rewinding past Freehand edit restores pre-edit transcript"
+                  (and (session-tree-checkout! ss 5)
+                       (str-contains? (json->string (ss-items-vec ss)) "Added test_farbfeld.zig.")))
+      ;; Ctrl+F in /tree forks from selected tool node (node 2) into a brand-new standalone session!
+      (tui-handle-slash! ts "/tree")
+      (tui-handle-key! ts "ls -a")
+      (check-equal "fuzzy search finds tool node"
+                   (tn-id (vector-ref (car (trp-shown (ts-tree-panel ts))) 0)) 2)
+      (tui-handle-key! ts 'ctrl-f)
+      (let ((forked (ts-session ts)))
+        (check-true "Ctrl+F creates a brand-new standalone session ID"
+                    (not (string=? (ss-dir forked) orig-dir)))
+        (check-equal "forked session records forkedFrom original session ID"
+                     (ss-forked-from forked) (pathname-strip-directory orig-dir))
+        (check-equal "forked transcript ends cleanly after paired tool call (3 items: u1, a_tu, u_tr)"
+                     (vector-length (ss-items-vec forked)) 3)
+        ;; Original session on disk stayed untouched at head 5
+        (let ((reloaded-orig (session-load! cfg orig-dir #t)))
+          (check-equal "original session remains untouched at head 5" (ss-tree-head reloaded-orig) 5)))
+      ;; Old session without tree.json synthesizes linear tree across wire families
+      (for-each
+       (lambda (proto items expected-kinds)
+         (receive (snodes shead _snext) (tree-synthesize-from-items proto items)
+           (check-equal (format "tree synthesis for ~A" proto) (map tn-kind snodes) expected-kinds)
+           (check-equal (format "synthesized tree reconstructs ~A losslessly" proto)
+                        (tree-reconstruct-items snodes shead) items)))
+       '(anthropic openai-chat openai-responses)
+       (list
+        (vector `(("role" . "user") ("content" . "hi"))
+                `(("role" . "assistant") ("content" . ,(vector `(("type" . "tool_use") ("id" . "1") ("name" . "bash") ("input" . (("command" . "pwd")))))))
+                `(("role" . "user") ("content" . ,(vector `(("type" . "tool_result") ("tool_use_id" . "1") ("content" . "/tmp\n[exit 0]")))))
+                `(("role" . "assistant") ("content" . ,(vector `(("type" . "text") ("text" . "done"))))))
+        (vector `(("role" . "user") ("content" . "hi"))
+                `(("role" . "assistant") ("content" . null)
+                  ("tool_calls" . ,(vector `(("id" . "c1") ("type" . "function") ("function" . (("name" . "bash") ("arguments" . "{\"command\":\"pwd\"}")))))))
+                `(("role" . "tool") ("tool_call_id" . "c1") ("content" . "/tmp\n[exit 0]"))
+                `(("role" . "assistant") ("content" . "done")))
+        (vector `(("type" . "message") ("role" . "user") ("content" . ,(vector `(("type" . "input_text") ("text" . "hi")))))
+                `(("type" . "function_call") ("call_id" . "r1") ("name" . "bash") ("arguments" . "{\"command\":\"pwd\"}"))
+                `(("type" . "function_call_output") ("call_id" . "r1") ("output" . "/tmp\n[exit 0]"))
+                `(("type" . "message") ("role" . "assistant") ("content" . ,(vector `(("type" . "output_text") ("text" . "done")))))))
+       '((user tool assistant) (user tool assistant) (user tool assistant)))
+
+      ;; Cross-directory /resume: Here vs All tabs, path search, and directory prompt (fork vs chdir)
+      (let* ((orig-cwd (current-directory))
+             (other-dir (make-pathname tmp "other-project"))
+             (other-sess-dir (make-pathname (sessions-root) "other-proj-sess")))
+        (mkdir-p-mode! other-dir #o700)
+        (mkdir-p-mode! other-sess-dir #o700)
+        (write-file-atomic! (make-pathname other-sess-dir "transcript.json")
+                            "{\"items\":[{\"role\":\"user\",\"content\":\"from other repo\"}]}\n" #o600)
+        (write-file-atomic! (make-pathname other-sess-dir "meta.json")
+                            (string-append
+                             (json->string
+                              `(("id" . "other-proj-sess") ("name" . "other work") ("named" . #t)
+                                ("cwd" . ,other-dir) ("provider" . "local") ("model" . "m")
+                                ("proto" . "anthropic") ("created" . 100) ("updated" . ,(+ (now-epoch) 50))
+                                ("turns" . 2) ("context" . 0) ("in" . 0) ("cached" . 0) ("out" . 0) ("usd" . 0.0)))
+                             "\n")
+                            #o600)
+        (tui-handle-slash! ts "/resume")
+        (check-equal "/resume starts on Here tab and hides other-project session"
+                     (list (rp-scope (ts-resume-panel ts))
+                           (and (member other-sess-dir (map car (rp-shown (ts-resume-panel ts)))) #t))
+                     '(here #f))
+        (tui-handle-key! ts 'tab)
+        (check-equal "Tab switches /resume to All and includes other-project session"
+                     (list (rp-scope (ts-resume-panel ts))
+                           (and (member other-sess-dir (map car (rp-shown (ts-resume-panel ts)))) #t))
+                     '(all #t))
+        ;; Fuzzy search matches by path!
+        (tui-handle-key! ts "other-project")
+        (check-equal "/resume fuzzy search matches by directory path"
+                     (map car (rp-shown (ts-resume-panel ts))) (list other-sess-dir))
+        ;; Selecting other-dir session opens cross-dir prompt (defaulting to Session directory = index 0)
+        (tui-handle-key! ts 'enter)
+        (check-true "selecting cross-dir session opens directory prompt" (and (ts-dir-prompt ts) #t))
+        (check-equal "cross-dir prompt defaults to Session directory when it exists"
+                     (vector-ref (ts-dir-prompt ts) 3) 0)
+        ;; Pick option 1: Current directory (fork)
+        (tui-handle-key! ts 'down)
+        (tui-handle-key! ts 'enter)
+        (check-equal "forking cross-dir session stays in current directory" (current-directory) orig-cwd)
+        (check-true "forking cross-dir session creates new session ID with forkedFrom"
+                    (and (not (string=? (ss-dir (ts-session ts)) other-sess-dir))
+                         (equal? (ss-forked-from (ts-session ts)) "other-proj-sess")))
+        (check-equal "original session's meta.json cwd remains untouched"
+                     (meta-str (session-read-meta other-sess-dir) "cwd") other-dir)
+        ;; Now resume via /resume other-proj-sess and pick option 0: Session directory (chdir)
+        (tui-handle-slash! ts "/resume other-proj-sess")
+        (check-true "/resume <id> in another dir also opens directory prompt" (and (ts-dir-prompt ts) #t))
+        (tui-handle-key! ts 'enter)
+        (check-equal "picking Session directory chdirs into the session's directory"
+                     (current-directory) other-dir)
+        (check-equal "and resumes the original session in-place"
+                     (ss-dir (ts-session ts)) other-sess-dir)
+        ;; Restore original working directory for subsequent tests!
+        (change-directory orig-cwd)
+        ;; Missing directory defaults to Current directory (index 1)
+        (let ((miss-sess (make-pathname (sessions-root) "missing-dir-sess")))
+          (mkdir-p-mode! miss-sess #o700)
+          (write-file-atomic! (make-pathname miss-sess "transcript.json") "{\"items\":[]}\n" #o600)
+          (write-file-atomic! (make-pathname miss-sess "meta.json")
+                              (string-append
+                               (json->string
+                                `(("id" . "missing-dir-sess") ("name" . "gone") ("named" . #f)
+                                  ("cwd" . "/nonexistent/collar-test-path-xyz") ("provider" . "local")
+                                  ("model" . "m") ("proto" . "anthropic") ("created" . 100) ("updated" . 100)
+                                  ("turns" . 0) ("context" . 0) ("in" . 0) ("cached" . 0) ("out" . 0) ("usd" . 0.0)))
+                               "\n")
+                              #o600)
+          (tui-resume-or-ask-dir! ts miss-sess)
+          (check-equal "missing session directory defaults prompt to Current directory (fork)"
+                       (list (vector-ref (ts-dir-prompt ts) 2) (vector-ref (ts-dir-prompt ts) 3))
+                       '(#f 1))
+          (tui-handle-key! ts 'esc))))
 
     ;; 18d-quinquies. Ctrl+P 3-stage Σ diff expansion (collapsed -> files -> expanded) + XOR click flips + persistence
     (let* ((ts (tui-state-new (load-config '()) 80 24 #f))

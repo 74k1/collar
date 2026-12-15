@@ -420,7 +420,8 @@ Queue the message for when the run is over.
 In an empty prompt: take queued messages back.
 .It Esc
 Cancel the run, close a panel, clear selection, or press twice on an empty
-idle prompt to leave.
+idle prompt to open the session tree
+.Pq Li /tree .
 .It Tab
 Complete the command being typed.
 In shell mode: complete from the commands you ran with
@@ -535,11 +536,29 @@ Sign in.
 Sign out.
 .It /resume Op Ar id
 Open another session.
-Without an id, press Tab to switch between Named and Automatic.
-The filter stays in effect.
-Named lists sessions you named with
-.Li /name .
-Automatic includes older sessions with no record of how they got their name.
+Without an id, press Tab to switch between
+.Cm Here
+(sessions from the current directory) and
+.Cm All
+(sessions from every directory), press Ctrl+N to cycle the name filter
+.Pq Cm all , Cm named , Cm unnamed ,
+and type to fuzzy-search by name or path.
+When resuming a session from another directory,
+.Nm
+asks whether to change into the session's directory or fork it into a new
+session in the current directory (leaving the original untouched).
+.It /tree
+Open the session tree (or press Esc twice on an empty idle prompt).
+Tab cycles
+.Cm All ,
+.Cm Prompts ,
+and
+.Cm Branches ;
+Left and Right jump between branch tips; Enter branches in place (selecting a
+user prompt rewinds before it and loads its text into the editor; previous
+branches stay in
+.Pa tree.json ) ;
+Ctrl+F forks from the selected turn into a new standalone session.
 .It /name Op Ar text
 Name this session, or print its id and name.
 .It /clear , /new
@@ -741,6 +760,30 @@ and
 plus the session's secrets under their names.
 .Nm Ns 's
 own API key variables are stripped from child shell environments.
+Because child commands run without a controlling terminal,
+.Ev EDITOR ,
+.Ev VISUAL ,
+.Ev GIT_EDITOR ,
+and
+.Ev JJ_EDITOR
+default to
+.Li false ,
+.Ev PAGER
+defaults to
+.Li cat ,
+and
+.Ev GIT_TERMINAL_PROMPT
+defaults to
+.Li 0
+.Po
+.Nm Ns 's
+own
+.Ev VISUAL ,
+.Ev EDITOR ,
+and
+.Ev PAGER
+keybindings keep the outer environment
+.Pc .
 The directory of the running
 .Nm
 is put first in
@@ -774,6 +817,12 @@ list is open; a provider that has no list yet is asked when the list opens.
 .It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /transcript.json
 The conversation.
 The model may edit it, and so may you.
+.It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /tree.json
+Sidecar branching history for
+.Li /tree ,
+mode 0600, keeping
+.Pa transcript.json
+flat and provider-native.
 .It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /meta.json
 The session's name, whether you set it, the directory, model and totals.
 .It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /secrets/ Ns Ar NAME

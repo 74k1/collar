@@ -145,12 +145,27 @@
 ;;; Mutable native transcript.json + resource meter (Freehand Appendix B)
 ;;; ---------------------------------------------------------------------------
 
+(define-record-type tree-node
+  (make-tree-node id parent kind label text err? snapshot? proto ts items)
+  tree-node?
+  (id        tn-id)
+  (parent    tn-parent)
+  (kind      tn-kind)
+  (label     tn-label)
+  (text      tn-text)
+  (err?      tn-err?)
+  (snapshot? tn-snapshot?)
+  (proto     tn-proto)
+  (ts        tn-ts)
+  (items     tn-items))
+
 (define-record-type session-state
   (make-session-state dir transcript-path proto model provider base-url api-key
                       extra-headers thinking
                       shell-name start-ms turn-count items-vec last-hash prev-items-vec
                       context-tokens total-in total-cached total-out total-cost
-                      cmd-seq interactive? name named? created budget)
+                      cmd-seq interactive? name named? created budget
+                      forked-from tree-head tree-next-id tree-nodes tree-pending tree-edited? prev-tree-head)
   session-state?
   (dir             ss-dir)
   (transcript-path ss-transcript-path)
@@ -177,7 +192,14 @@
   (name            ss-name            ss-name-set!)
   (named?          ss-named?          ss-named?-set!)
   (created         ss-created)
-  (budget          ss-budget          ss-budget-set!))
+  (budget          ss-budget          ss-budget-set!)
+  (forked-from     ss-forked-from     ss-forked-from-set!)
+  (tree-head       ss-tree-head       ss-tree-head-set!)
+  (tree-next-id    ss-tree-next-id    ss-tree-next-id-set!)
+  (tree-nodes      ss-tree-nodes      ss-tree-nodes-set!)
+  (tree-pending    ss-tree-pending    ss-tree-pending-set!)
+  (tree-edited?    ss-tree-edited?    ss-tree-edited?-set!)
+  (prev-tree-head  ss-prev-tree-head  ss-prev-tree-head-set!))
 
 (define (session-over-budget? ss)
   (let ((b (ss-budget ss)))
@@ -256,6 +278,18 @@
                `(("role" . ,role) ("content" . ,txt))))))
         pairs)))
 
+;; Atomically claim a fresh session directory under `root`.
+(define (session-alloc-dir! root prefix)
+  (let ((base (make-pathname root
+                             (string-append prefix
+                                            (number->string (now-epoch)) "-"
+                                            (number->string (sys-getpid))))))
+    (mkdir-p-mode! root #o700)
+    (let claim ((dir base) (n 1))
+      (cond ((mkdir-new! dir) dir)
+            ((file-exists? dir) (claim (string-append base "-" (number->string n)) (+ n 1)))
+            (else (error "Cannot create the session directory" dir))))))
+
 ;; A prompt or /name can start several sessions in the same second after /clear.
 (define (session-create! cfg interactive?)
   (receive (proto base-url model api-key provider extra-hdrs) (cfg-resolve-endpoint cfg)
@@ -263,22 +297,15 @@
                      (or (get-environment-variable "TMPDIR") "/tmp")
                      (sessions-root)))
            (sdir (or (cfg-session-dir cfg)
-                     (let ((base (make-pathname root
-                                  (string-append (if (cfg-ephemeral? cfg) "collar-eph-" "s-")
-                                                 (number->string (now-epoch)) "-"
-                                                 (number->string (sys-getpid))))))
-                       (mkdir-p-mode! root #o700)
-                       (let claim ((dir base) (n 1))
-                         (cond ((mkdir-new! dir) dir)
-                               ((file-exists? dir) (claim (string-append base "-" (number->string n)) (+ n 1)))
-                               (else (error "Cannot create the session directory" dir)))))))
+                     (session-alloc-dir! root (if (cfg-ephemeral? cfg) "collar-eph-" "s-"))))
            (tpath (make-pathname sdir "transcript.json")))
       (when (cfg-session-dir cfg) (mkdir-p-mode! sdir #o700))
       (make-session-state sdir tpath proto model provider base-url api-key
                           extra-hdrs (or (cfg-thinking cfg) "off")
                           (cfg-shell cfg) (now-ms) 0 (vector) #f (vector)
                           0 0 0 0 0.0
-                          0 interactive? "" #f (now-epoch) (cfg-budget cfg)))))
+                          0 interactive? "" #f (now-epoch) (cfg-budget cfg)
+                          #f 0 1 '() #f #f 0))))
 
 ;; Strip provider/model-bound thinking signatures when changing model or provider mid-session.
 (define (strip-anthropic-thinking-blocks items-vec)
@@ -315,12 +342,14 @@
          (let ((portable (extract-portable-messages (ss-items-vec ss))))
            (ss-prev-items-vec-set! ss (vector))      ; a copy in the old form is nothing to go back to
            (ss-items-vec-set! ss (build-portable-items proto portable))
-           (session-write-transcript! ss)))
+           (session-write-transcript! ss)
+           (session-tree-push! ss 'edit (string-append "switched to " model) #f #f #t (ss-items-vec ss))))
         ((and (eq? (proto-schema-family proto) 'anthropic)
               (or (not (eq? old-proto proto)) (not (equal? old-model model)))
               (> (vector-length (ss-items-vec ss)) 0))
          (ss-items-vec-set! ss (strip-anthropic-thinking-blocks (ss-items-vec ss)))
-         (session-write-transcript! ss))))))
+         (session-write-transcript! ss)
+         (session-tree-push! ss 'edit (string-append "switched to " model) #f #f #t (ss-items-vec ss)))))))
 
 ;; Validate native transcript items array for the active provider.
 (define (transcript-items-valid? proto items)
@@ -371,13 +400,18 @@
      (make-pathname (ss-dir ss) "meta.json")
      (string-append
       (json->string
-       `(("id" . ,(session-id ss)) ("name" . ,(ss-name ss)) ("named" . ,(ss-named? ss))
-         ("cwd" . ,(current-directory))
-         ("provider" . ,(or (ss-provider ss) "")) ("model" . ,(or (ss-model ss) ""))
-         ("proto" . ,(symbol->string (ss-proto ss)))
-         ("created" . ,(ss-created ss)) ("updated" . ,(now-epoch)) ("turns" . ,(ss-turn-count ss))
-         ("context" . ,(ss-context-tokens ss)) ("in" . ,(ss-total-in ss)) ("cached" . ,(ss-total-cached ss))
-         ("out" . ,(ss-total-out ss)) ("usd" . ,(ss-total-cost ss))))
+       (append
+        `(("id" . ,(session-id ss)) ("name" . ,(ss-name ss)) ("named" . ,(ss-named? ss))
+          ("cwd" . ,(current-directory))
+          ("provider" . ,(or (ss-provider ss) "")) ("model" . ,(or (ss-model ss) ""))
+          ("proto" . ,(symbol->string (ss-proto ss)))
+          ("created" . ,(ss-created ss)) ("updated" . ,(now-epoch)) ("turns" . ,(ss-turn-count ss))
+          ("context" . ,(ss-context-tokens ss)) ("in" . ,(ss-total-in ss)) ("cached" . ,(ss-total-cached ss))
+          ("out" . ,(ss-total-out ss)) ("usd" . ,(ss-total-cost ss)))
+        (let ((ff (ss-forked-from ss)))
+          (if (and (string? ff) (> (string-length ff) 0))
+              `(("forkedFrom" . ,ff))
+              '()))))
       "\n")
      #o600)))
 
@@ -428,20 +462,447 @@
          (receive (proto base-url model api-key provider extra-hdrs) (cfg-resolve-endpoint cfg)
            (let* ((stored (meta-str meta "proto"))
                   (old-proto (if (string=? stored "") proto (string->symbol stored)))
+                  (ff-raw (meta-str meta "forkedFrom"))
+                  (ff (and (> (string-length ff-raw) 0) ff-raw))
                   (ss (make-session-state dir tpath old-proto model provider base-url api-key
                                           extra-hdrs (or (cfg-thinking cfg) "off")
                                           (cfg-shell cfg) (now-ms) (meta-int meta "turns" 0) items #f (vector)
                                           0 0 0 0 0.0
                                           0 interactive? (meta-str meta "name") (eq? (json-alist-ref meta "named" #f) #t)
-                                          (meta-int meta "created" (now-epoch)) (cfg-budget cfg))))
+                                          (meta-int meta "created" (now-epoch)) (cfg-budget cfg)
+                                          ff 0 1 '() #f #f 0)))
              (ss-context-tokens-set! ss (meta-int meta "context" 0))
              (ss-total-in-set! ss (meta-int meta "in" 0))
              (ss-total-cached-set! ss (meta-int meta "cached" 0))
              (ss-total-out-set! ss (meta-int meta "out" 0))
              (ss-total-cost-set! ss (let ((v (json-alist-ref meta "usd" 0.0))) (if (number? v) (exact->inexact v) 0.0)))
+             (session-tree-load! ss)
              (session-refresh-endpoint! ss cfg)
              (session-write-transcript! ss)
              ss)))))
+
+;;; ---------------------------------------------------------------------------
+;;; Sidecar session tree (tree.json): non-destructive branching & forking while
+;;; keeping transcript.json flat and strictly provider-native (Freehand).
+;;; ---------------------------------------------------------------------------
+
+(define (session-tree-path ss)
+  (make-pathname (ss-dir ss) "tree.json"))
+
+(define (tree-one-line s max-w)
+  (let* ((raw (if (string? s) s ""))
+         (flat (str-trim (str-replace-all (str-replace-all (str-replace-all raw "\r\n" " ") "\n" " ") "\t" " ")))
+         (clean (let loop ((cur flat))
+                  (let ((nxt (str-replace-all cur "  " " ")))
+                    (if (string=? nxt cur) cur (loop nxt))))))
+    (truncate-to-width clean max-w "…")))
+
+(define (tool-result-error? body)
+  (and (string? body)
+       (let* ((mi (str-index-of body "\n[harness] turn "))
+              (b (if mi (substring body 0 mi) body)))
+         (or (string=? b "[cancelled before execution]")
+             (string=? b "[skipped due to user steering]")
+             (and (str-last-index-of b "\n[timed out") #t)
+             (let ((ei (str-last-index-of b "\n[exit ")))
+               (and ei
+                    (let* ((rest (substring b (+ ei 7)))
+                           (cb (str-index-of rest "]"))
+                           (code (and cb (string->number (substring rest 0 cb)))))
+                      (and (integer? code) (not (= code 0))))))))))
+
+(define (tree-format-cmds cmds)
+  (cond
+    ((null? cmds) "(command)")
+    ((null? (cdr cmds)) (tree-one-line (car cmds) 160))
+    (else (string-append (tree-one-line (car cmds) 120)
+                         " · +" (number->string (- (length cmds) 1)) " more"))))
+
+(define (tree-node-find nodes id)
+  (find (lambda (n) (= (tn-id n) id)) nodes))
+
+(define (tree-node->json n)
+  (append
+   `(("id" . ,(tn-id n))
+     ("parent" . ,(tn-parent n))
+     ("kind" . ,(symbol->string (tn-kind n)))
+     ("label" . ,(tn-label n))
+     ("err" . ,(if (tn-err? n) #t #f))
+     ("snapshot" . ,(if (tn-snapshot? n) #t #f))
+     ("proto" . ,(symbol->string (tn-proto n)))
+     ("ts" . ,(tn-ts n))
+     ("items" . ,(tn-items n)))
+   (if (string? (tn-text n)) `(("text" . ,(tn-text n))) '())))
+
+(define (json->tree-node obj default-proto)
+  (and (json-object? obj)
+       (let* ((id (json-alist-ref obj "id" #f))
+              (parent (json-alist-ref obj "parent" #f))
+              (kind-s (json-alist-ref obj "kind" #f))
+              (label (json-alist-ref obj "label" ""))
+              (text (json-alist-ref obj "text" #f))
+              (err? (eq? (json-alist-ref obj "err" #f) #t))
+              (snap? (eq? (json-alist-ref obj "snapshot" #f) #t))
+              (proto-s (json-alist-ref obj "proto" #f))
+              (ts (json-alist-ref obj "ts" 0))
+              (items (json-alist-ref obj "items" #f)))
+         (and (integer? id) (> id 0)
+              (integer? parent) (>= parent 0)
+              (string? kind-s) (member kind-s '("user" "tool" "assistant" "edit"))
+              (string? label)
+              (vector? items)
+              (make-tree-node id parent (string->symbol kind-s) label
+                              (and (string? text) text)
+                              err? snap?
+                              (if (and (string? proto-s) (> (string-length proto-s) 0))
+                                  (string->symbol proto-s)
+                                  default-proto)
+                              (if (number? ts) (inexact->exact (truncate ts)) 0)
+                              items)))))
+
+;; Collect ancestor chain from root (or nearest snapshot when stop-at-snapshot? is #t) down to head-id.
+;; Returns list of tree-nodes in root->leaf order, or #f on broken/cyclic chain.
+(define (tree-chain nodes head-id #!optional (stop-at-snapshot? #f))
+  (if (<= head-id 0)
+      '()
+      (let loop ((cur head-id) (seen '()) (acc '()) (steps 0))
+        (cond
+          ((= cur 0) acc)
+          ((or (> steps 10000) (memv cur seen)) #f)
+          (else
+           (let ((n (tree-node-find nodes cur)))
+             (if (not n)
+                 #f
+                 (let ((acc2 (cons n acc)))
+                   (if (and stop-at-snapshot? (tn-snapshot? n))
+                       acc2
+                       (loop (tn-parent n) (cons cur seen) acc2 (+ steps 1)))))))))))
+
+;; Reconstruct native items vector at `head-id`, or #f if the chain is broken.
+(define (tree-reconstruct-items nodes head-id)
+  (let ((chain (tree-chain nodes head-id #t)))
+    (and chain
+         (list->vector (append-map (lambda (n) (vector->list (tn-items n))) chain)))))
+
+(define (tree-item-text content)
+  (cond
+    ((string? content) content)
+    ((vector? content)
+     (str-join (filter-map (lambda (b)
+                             (and (json-object? b)
+                                  (let ((t (json-alist-ref b "type" ""))
+                                        (x (json-alist-ref b "text" #f)))
+                                    (and (string? x)
+                                         (member t '("text" "input_text" "output_text"))
+                                         x))))
+                           (vector->list content))
+               "\n"))
+    (else "")))
+
+(define (tree-args-cmd args)
+  (let ((a (if (string? args) (or (json-parse-safe args) '()) args)))
+    (let ((c (and (json-object? a) (json-alist-ref a "command" #f))))
+      (if (string? c) c ""))))
+
+;; Synthesize a clean linear tree from any existing flat transcript.json items vector.
+;; Returns (values nodes head next-id).
+(define (tree-synthesize-from-items proto items-vec)
+  (let* ((n (vector-length items-vec))
+         (now (now-epoch))
+         (fam (proto-schema-family proto)))
+    (define (blocks-of content type)
+      (if (vector? content)
+          (filter (lambda (b) (and (json-object? b) (equal? (json-alist-ref b "type" "") type)))
+                  (vector->list content))
+          '()))
+    (let loop ((i 0) (parent 0) (next-id 1) (acc '()))
+      (if (>= i n)
+          (values (reverse acc) parent next-id)
+          (let* ((it (vector-ref items-vec i))
+                 (role (and (json-object? it) (json-alist-ref it "role" #f)))
+                 (type (and (json-object? it) (json-alist-ref it "type" #f)))
+                 (content (and (json-object? it) (json-alist-ref it "content" #f))))
+            (define (emit! kind label text err? step-items next-i)
+              (let ((node (make-tree-node next-id parent kind label text err? #f proto now
+                                          (list->vector step-items))))
+                (loop next-i next-id (+ next-id 1) (cons node acc))))
+            (cond
+              ;; Anthropic / Claude Code
+              ((and (eq? fam 'anthropic) (equal? role "assistant") (pair? (blocks-of content "tool_use")))
+               (let* ((uses (blocks-of content "tool_use"))
+                      (cmds (map (lambda (b) (tree-args-cmd (json-alist-ref b "input" '()))) uses))
+                      (has-res? (and (< (+ i 1) n)
+                                     (let ((nx (vector-ref items-vec (+ i 1))))
+                                       (and (json-object? nx)
+                                            (equal? (json-alist-ref nx "role" #f) "user")
+                                            (pair? (blocks-of (json-alist-ref nx "content" #f) "tool_result")))))))
+                 (if has-res?
+                     (let* ((nx (vector-ref items-vec (+ i 1)))
+                            (rbs (blocks-of (json-alist-ref nx "content" #f) "tool_result"))
+                            (err? (and (any (lambda (b)
+                                              (let ((c (json-alist-ref b "content" "")))
+                                                (tool-result-error? (if (string? c) c (tree-item-text c)))))
+                                            rbs) #t)))
+                       (emit! 'tool (tree-format-cmds cmds) #f err? (list it nx) (+ i 2)))
+                     (emit! 'tool (tree-format-cmds cmds) #f #f (list it) (+ i 1)))))
+              ((and (eq? fam 'anthropic) (equal? role "assistant"))
+               (let ((txt (tree-item-text content)))
+                 (emit! 'assistant (tree-one-line txt 160) #f #f (list it) (+ i 1))))
+              ((and (eq? fam 'anthropic) (equal? role "user") (not (pair? (blocks-of content "tool_result"))))
+               (let ((txt (tree-item-text content)))
+                 (emit! 'user (tree-one-line txt 160) txt #f (list it) (+ i 1))))
+
+              ;; OpenAI Responses / Codex
+              ((and (eq? fam 'responses) (equal? type "message") (equal? role "user"))
+               (let ((txt (tree-item-text content)))
+                 (emit! 'user (tree-one-line txt 160) txt #f (list it) (+ i 1))))
+              ((and (eq? fam 'responses)
+                    (or (equal? type "function_call")
+                        (and (equal? type "message") (equal? role "assistant")
+                             (< (+ i 1) n)
+                             (json-object? (vector-ref items-vec (+ i 1)))
+                             (equal? (json-alist-ref (vector-ref items-vec (+ i 1)) "type" #f) "function_call"))))
+               (let scan ((j i) (step '()) (cmds '()) (err? #f) (saw-out? #f))
+                 (if (>= j n)
+                     (emit! 'tool (tree-format-cmds (reverse cmds)) #f err? (reverse step) j)
+                     (let* ((cur (vector-ref items-vec j))
+                            (ct (and (json-object? cur) (json-alist-ref cur "type" #f))))
+                       (cond
+                         ((and (= j i) (equal? ct "message") (equal? (json-alist-ref cur "role" #f) "assistant"))
+                          (scan (+ j 1) (cons cur step) cmds err? saw-out?))
+                         ((and (not saw-out?) (equal? ct "function_call"))
+                          (scan (+ j 1) (cons cur step)
+                                (cons (tree-args-cmd (json-alist-ref cur "arguments" "{}")) cmds)
+                                err? #f))
+                         ((equal? ct "function_call_output")
+                          (scan (+ j 1) (cons cur step) cmds
+                                (or err? (tool-result-error? (json-alist-ref cur "output" "")))
+                                #t))
+                         (else
+                          (emit! 'tool (tree-format-cmds (reverse cmds)) #f err? (reverse step) j)))))))
+              ((and (eq? fam 'responses) (equal? type "message") (equal? role "assistant"))
+               (let ((txt (tree-item-text content)))
+                 (emit! 'assistant (tree-one-line txt 160) #f #f (list it) (+ i 1))))
+
+              ;; OpenAI Chat
+              ((and (eq? fam 'chat) (equal? role "assistant")
+                    (let ((tcs (json-alist-ref it "tool_calls" #f)))
+                      (and (vector? tcs) (> (vector-length tcs) 0))))
+               (let* ((tcs (vector->list (json-alist-ref it "tool_calls" #())))
+                      (cmds (map (lambda (tc)
+                                   (let ((f (and (json-object? tc) (json-alist-ref tc "function" '()))))
+                                     (tree-args-cmd (if (json-object? f) (json-alist-ref f "arguments" "{}") "{}"))))
+                                 tcs)))
+                 (let scan ((j (+ i 1)) (step (list it)) (err? #f))
+                   (if (and (< j n)
+                            (json-object? (vector-ref items-vec j))
+                            (equal? (json-alist-ref (vector-ref items-vec j) "role" #f) "tool"))
+                       (let ((cur (vector-ref items-vec j)))
+                         (scan (+ j 1) (cons cur step)
+                               (or err? (tool-result-error? (json-alist-ref cur "content" "")))))
+                       (emit! 'tool (tree-format-cmds cmds) #f err? (reverse step) j)))))
+              ((and (eq? fam 'chat) (equal? role "assistant"))
+               (let ((txt (tree-item-text content)))
+                 (emit! 'assistant (tree-one-line txt 160) #f #f (list it) (+ i 1))))
+              ((and (eq? fam 'chat) (equal? role "user"))
+               (let ((txt (tree-item-text content)))
+                 (emit! 'user (tree-one-line txt 160) txt #f (list it) (+ i 1))))
+
+              ;; Fallback for any custom/edited item
+              (else
+               (emit! 'edit (tree-one-line (or (and (string? role) role) (and (string? type) type) "item") 80)
+                      #f #f (list it) (+ i 1)))))))))
+
+(define (session-tree-write! ss)
+  (handle-exceptions _ #f
+    (let* ((doc `(("version" . 1)
+                  ("head" . ,(ss-tree-head ss))
+                  ("next_id" . ,(ss-tree-next-id ss))
+                  ("nodes" . ,(list->vector (map tree-node->json (ss-tree-nodes ss))))))
+           (s (string-append (json->string doc) "\n")))
+      (write-file-atomic! (session-tree-path ss) s #o600))))
+
+(define (session-tree-push! ss kind label text err? snapshot? items-vec)
+  (let* ((id (ss-tree-next-id ss))
+         (parent (ss-tree-head ss))
+         (node (make-tree-node id parent kind (or label "") (and (string? text) text)
+                               (and err? #t) (and snapshot? #t)
+                               (ss-proto ss) (now-epoch) items-vec)))
+    (ss-tree-nodes-set! ss (append (ss-tree-nodes ss) (list node)))
+    (ss-tree-head-set! ss id)
+    (ss-tree-next-id-set! ss (+ id 1))
+    (session-tree-write! ss)
+    id))
+
+(define (session-tree-load! ss)
+  (let* ((raw (read-file-string (session-tree-path ss)))
+         (parsed (and raw (json-parse-safe raw)))
+         (ok? (and (json-object? parsed)
+                   (eqv? (json-alist-ref parsed "version" #f) 1)
+                   (integer? (json-alist-ref parsed "head" #f))
+                   (>= (json-alist-ref parsed "head" -1) 0)
+                   (vector? (json-alist-ref parsed "nodes" #f)))))
+    (if ok?
+        (let* ((raw-nodes (vector->list (json-alist-ref parsed "nodes" #())))
+               (nodes (filter-map (lambda (o) (json->tree-node o (ss-proto ss))) raw-nodes))
+               (head (json-alist-ref parsed "head" 0))
+               (max-id (apply max 0 (map tn-id nodes)))
+               (next-id (max (+ max-id 1) (let ((v (json-alist-ref parsed "next_id" 1))) (if (integer? v) v 1))))
+               (recon (and (= (length nodes) (length raw-nodes))
+                           (tree-reconstruct-items nodes head))))
+          (if recon
+              (begin
+                (ss-tree-nodes-set! ss nodes)
+                (ss-tree-head-set! ss head)
+                (ss-tree-next-id-set! ss next-id)
+                (unless (equal? recon (ss-items-vec ss))
+                  (session-tree-push! ss 'edit "transcript edited" #f #f #t (ss-items-vec ss))))
+              (receive (snodes shead snext) (tree-synthesize-from-items (ss-proto ss) (ss-items-vec ss))
+                (ss-tree-nodes-set! ss snodes)
+                (ss-tree-head-set! ss shead)
+                (ss-tree-next-id-set! ss snext))))
+        (receive (snodes shead snext) (tree-synthesize-from-items (ss-proto ss) (ss-items-vec ss))
+          (ss-tree-nodes-set! ss snodes)
+          (ss-tree-head-set! ss shead)
+          (ss-tree-next-id-set! ss snext)))))
+
+;; Ensure tree state reflects the current transcript (e.g. before opening /tree).
+(define (session-tree-sync! ss)
+  (when (and (null? (ss-tree-nodes ss)) (> (vector-length (ss-items-vec ss)) 0))
+    (receive (snodes shead snext) (tree-synthesize-from-items (ss-proto ss) (ss-items-vec ss))
+      (ss-tree-nodes-set! ss snodes)
+      (ss-tree-head-set! ss shead)
+      (ss-tree-next-id-set! ss snext)))
+  (let ((recon (tree-reconstruct-items (ss-tree-nodes ss) (ss-tree-head ss))))
+    (unless (and recon (equal? recon (ss-items-vec ss)))
+      (session-tree-push! ss 'edit "transcript edited" #f #f #t (ss-items-vec ss)))))
+
+;; Rewind / switch branch inside the current session to `target-id` (0 = empty root).
+;; Keeps all existing branches intact in tree.json and updates flat transcript.json.
+(define (session-tree-checkout! ss target-id)
+  (session-tree-sync! ss)
+  (let* ((nodes (ss-tree-nodes ss))
+         (target (and (> target-id 0) (tree-node-find nodes target-id)))
+         (items (if (= target-id 0)
+                    (vector)
+                    (and target (tree-reconstruct-items nodes target-id)))))
+    (and items
+         (let ((adapted
+                (if (and target
+                         (> (vector-length items) 0)
+                         (not (eq? (proto-schema-family (tn-proto target))
+                                   (proto-schema-family (ss-proto ss)))))
+                    (build-portable-items (ss-proto ss) (extract-portable-messages items))
+                    items)))
+           (ss-items-vec-set! ss adapted)
+           (ss-prev-items-vec-set! ss (vector))
+           (ss-tree-pending-set! ss #f)
+           (ss-tree-edited?-set! ss #f)
+           (ss-tree-head-set! ss target-id)
+           (session-write-transcript! ss)
+           (if (not (eq? adapted items))
+               (session-tree-push! ss 'edit (string-append "converted for " (ss-model ss)) #f #f #t adapted)
+               (session-tree-write! ss))
+           #t))))
+
+;; Reconcile HTTP 400 rollback on an edited transcript with both transcript.json and tree.json.
+(define (session-rollback-transcript! ss)
+  (ss-items-vec-set! ss (ss-prev-items-vec ss))
+  (ss-prev-items-vec-set! ss (vector))
+  (ss-tree-pending-set! ss #f)
+  (ss-tree-edited?-set! ss #f)
+  (session-write-transcript! ss)
+  (let ((prev-h (ss-prev-tree-head ss)))
+    (if (and (integer? prev-h) (>= prev-h 0)
+             (equal? (tree-reconstruct-items (ss-tree-nodes ss) prev-h) (ss-items-vec ss)))
+        (begin
+          (ss-tree-head-set! ss prev-h)
+          (session-tree-write! ss))
+        (session-tree-push! ss 'edit "reverted transcript (HTTP 400)" #f #f #t (ss-items-vec ss)))))
+
+;; Fork an existing session directory into a fresh session in the current directory.
+;; Original session directory is left untouched.
+(define (session-fork-from-dir! cfg orig-dir interactive?)
+  (let* ((meta (session-read-meta orig-dir))
+         (tpath (make-pathname orig-dir "transcript.json"))
+         (raw-t (read-file-string tpath)))
+    (and meta raw-t
+         (let* ((new-dir (session-alloc-dir! (sessions-root) "s-"))
+                (new-id (pathname-strip-directory new-dir))
+                (orig-id (let ((id (meta-str meta "id")))
+                           (if (> (string-length id) 0) id (pathname-strip-directory orig-dir))))
+                (raw-tree (read-file-string (make-pathname orig-dir "tree.json")))
+                (new-meta
+                 `(("id" . ,new-id)
+                   ("name" . ,(meta-str meta "name"))
+                   ("named" . ,(eq? (json-alist-ref meta "named" #f) #t))
+                   ("cwd" . ,(current-directory))
+                   ("forkedFrom" . ,orig-id)
+                   ("provider" . ,(meta-str meta "provider"))
+                   ("model" . ,(meta-str meta "model"))
+                   ("proto" . ,(meta-str meta "proto"))
+                   ("created" . ,(now-epoch))
+                   ("updated" . ,(now-epoch))
+                   ("turns" . ,(meta-int meta "turns" 0))
+                   ("context" . ,(meta-int meta "context" 0))
+                   ("in" . ,(meta-int meta "in" 0))
+                   ("cached" . ,(meta-int meta "cached" 0))
+                   ("out" . ,(meta-int meta "out" 0))
+                   ("usd" . ,(let ((v (json-alist-ref meta "usd" 0.0))) (if (number? v) v 0.0))))))
+           (write-file-atomic! (make-pathname new-dir "transcript.json") raw-t #o600)
+           (when raw-tree
+             (write-file-atomic! (make-pathname new-dir "tree.json") raw-tree #o600))
+           (write-file-atomic! (make-pathname new-dir "meta.json")
+                               (string-append (json->string new-meta) "\n") #o600)
+           (session-load! cfg new-dir interactive?)))))
+
+;; Fork the active session from `target-id` (0 = empty root) into a brand-new standalone session.
+;; Keeps the original session untouched.
+(define (session-fork-at-node! cfg ss target-id interactive?)
+  (session-tree-sync! ss)
+  (let* ((nodes (ss-tree-nodes ss))
+         (target (and (> target-id 0) (tree-node-find nodes target-id)))
+         (chain (if (= target-id 0) '() (and target (tree-chain nodes target-id #f))))
+         (items (if (= target-id 0) (vector) (and target (tree-reconstruct-items nodes target-id)))))
+    (and chain items
+         (let* ((adapted
+                 (if (and target
+                          (> (vector-length items) 0)
+                          (not (eq? (proto-schema-family (tn-proto target))
+                                    (proto-schema-family (ss-proto ss)))))
+                     (build-portable-items (ss-proto ss) (extract-portable-messages items))
+                     items))
+                (new-dir (session-alloc-dir! (sessions-root) "s-"))
+                (new-id (pathname-strip-directory new-dir))
+                (next-id (+ 1 (apply max 0 (map tn-id chain))))
+                (tree-doc `(("version" . 1)
+                            ("head" . ,target-id)
+                            ("next_id" . ,next-id)
+                            ("nodes" . ,(list->vector (map tree-node->json chain)))))
+                (new-meta
+                 `(("id" . ,new-id)
+                   ("name" . ,(ss-name ss))
+                   ("named" . ,(ss-named? ss))
+                   ("cwd" . ,(current-directory))
+                   ("forkedFrom" . ,(session-id ss))
+                   ("provider" . ,(or (ss-provider ss) ""))
+                   ("model" . ,(or (ss-model ss) ""))
+                   ("proto" . ,(symbol->string (ss-proto ss)))
+                   ("created" . ,(now-epoch))
+                   ("updated" . ,(now-epoch))
+                   ("turns" . ,(ss-turn-count ss))
+                   ("context" . 0)
+                   ("in" . 0)
+                   ("cached" . 0)
+                   ("out" . 0)
+                   ("usd" . 0.0))))
+           (write-file-atomic! (make-pathname new-dir "transcript.json")
+                               (string-append (json->pretty-string `(("items" . ,adapted))) "\n") #o600)
+           (write-file-atomic! (make-pathname new-dir "tree.json")
+                               (string-append (json->string tree-doc) "\n") #o600)
+           (write-file-atomic! (make-pathname new-dir "meta.json")
+                               (string-append (json->string new-meta) "\n") #o600)
+           (session-load! cfg new-dir interactive?)))))
 
 (define (age-string secs)
   (cond ((< secs 60) (string-append (number->string (max 0 secs)) "s"))
@@ -486,9 +947,13 @@
           (if (transcript-items-valid? (ss-proto ss) candidate)
               (begin
                 (when (= (vector-length (ss-prev-items-vec ss)) 0)
-                  (ss-prev-items-vec-set! ss (ss-items-vec ss)))
+                  (ss-prev-items-vec-set! ss (ss-items-vec ss))
+                  (ss-prev-tree-head-set! ss (ss-tree-head ss)))
                 (ss-items-vec-set! ss candidate)
                 (ss-last-hash-set! ss hash)
+                (if (ss-tree-pending ss)
+                    (ss-tree-edited?-set! ss #t)
+                    (session-tree-push! ss 'edit "transcript edited" #f #f #t candidate))
                 'adopted)
               (begin
                 (session-write-transcript! ss)
@@ -537,8 +1002,11 @@
          (begin
            (ss-items-vec-set! ss (vector))
            (ss-prev-items-vec-set! ss (vector))
+           (ss-tree-pending-set! ss #f)
+           (ss-tree-edited?-set! ss #f)
            (ss-context-tokens-set! ss 0)
-           (session-append-user! ss (start-over-text record (vector-length items)) #f)
+           (session-append-user! ss (start-over-text record (vector-length items)) #f '() #f)
+           (session-tree-push! ss 'edit "context full · started over" #f #f #t (ss-items-vec ss))
            record))))
 
 (define (fmt-fixed n decimals)
@@ -572,7 +1040,7 @@
 
 ;; A session is named after the first thing you ask. A command you ran yourself is not that.
 ;; images: ((media-type . base64) ...), carried in the provider's own form.
-(define (session-append-user! ss text #!optional (names? #t) (images '()))
+(define (session-append-user! ss text #!optional (names? #t) (images '()) (record-tree? #t))
   (when (and names? (string=? (ss-name ss) ""))
     (let ((ls (str-split-lines (str-trim text))))
       (when (pair? ls) (ss-name-set! ss (truncate-to-width (car ls) 60 "")))))
@@ -592,7 +1060,9 @@
     (when (> (vector-length (ss-prev-items-vec ss)) 0)
       (ss-prev-items-vec-set! ss (vec-append-list (ss-prev-items-vec ss) (list item))))
     (ss-items-vec-set! ss (vec-append-list (ss-items-vec ss) (list item)))
-    (session-write-transcript! ss)))
+    (session-write-transcript! ss)
+    (when record-tree?
+      (session-tree-push! ss 'user (tree-one-line text 160) text #f #f (vector item)))))
 
 (define (session-append-assistant! ss text thinking tool-calls #!optional (thinking-blocks '()))
   (ss-prev-items-vec-set! ss (vector))      ; an answer came: the provider took the transcript as it is
@@ -644,7 +1114,15 @@
                               tool-calls))))
                   '())))))))
     (ss-items-vec-set! ss (vec-append-list (ss-items-vec ss) new-items))
-    (session-write-transcript! ss)))
+    (session-write-transcript! ss)
+    (if (pair? tool-calls)
+        (let ((cmds (map (lambda (tc) (tree-args-cmd (vector-ref tc 2))) tool-calls)))
+          (ss-tree-pending-set! ss (cons new-items cmds))
+          (ss-tree-edited?-set! ss #f))
+        (begin
+          (ss-tree-pending-set! ss #f)
+          (ss-tree-edited?-set! ss #f)
+          (session-tree-push! ss 'assistant (tree-one-line text 160) #f #f #f (list->vector new-items))))))
 
 ;; Append tool results + per-turn [harness] meter line. The line also says how many of
 ;; the session's background jobs run and which have ended since it last said so.
@@ -706,7 +1184,18 @@
     (when (> (vector-length (ss-prev-items-vec ss)) 0)
       (ss-prev-items-vec-set! ss (vec-append-list (ss-prev-items-vec ss) new-items)))
     (ss-items-vec-set! ss (vec-append-list (ss-items-vec ss) new-items))
-    (session-write-transcript! ss)))
+    (session-write-transcript! ss)
+    (let* ((pend (ss-tree-pending ss))
+           (asst-items (if pend (car pend) '()))
+           (cmds (if pend (cdr pend) '()))
+           (edited? (ss-tree-edited? ss))
+           (err? (and (any (lambda (r) (tool-result-error? (cdr r))) results) #t)))
+      (ss-tree-pending-set! ss #f)
+      (ss-tree-edited?-set! ss #f)
+      (if edited?
+          (session-tree-push! ss 'tool (tree-format-cmds cmds) #f err? #t (ss-items-vec ss))
+          (session-tree-push! ss 'tool (tree-format-cmds cmds) #f err? #f
+                              (list->vector (append asst-items new-items)))))))
 
 (define (session-record-usage! ss res)
   (let* ((usage-vec (cdr (assoc 'usage res)))
@@ -744,7 +1233,8 @@
 
 ;; What every command of a session sees. The directory of this binary leads PATH, so
 ;; `collar bg` and the other commands use this binary.
-;; Strips collar's own API keys from child shells, injects session secrets (from
+;; Strips collar's own API keys from child shells, sets non-interactive editor/pager
+;; defaults (children have no controlling TTY), injects session secrets (from
 ;; `collar secret`), and wires SUDO_ASKPASS / SSH_ASKPASS in interactive sessions.
 (define (session-child-env ss #!optional (cfg #f))
   (let* ((self (self-exe-path))
@@ -763,18 +1253,24 @@
      unsets
      (secrets-read (ss-dir ss))
      askpass-env
-     `(("COLLAR_SESSION"    . ,(ss-dir ss))
-       ("COLLAR_UI"         . ,(if (ss-interactive? ss) "1" "0"))
-       ("COLLAR_TRANSCRIPT" . ,(ss-transcript-path ss))
-       ("COLLAR_SHELL"      . ,(ss-shell-name ss))
-       ("COLLAR_PROVIDER"   . ,(ss-provider ss))
-       ("COLLAR_MODEL"      . ,(ss-model ss))
-       ("COLLAR_BASE_URL"   . ,(ss-base-url ss))
-       ("COLLAR_JOBS"       . ,(jobs-dir))
-       ("COLLAR_COST_FILE"  . ,cost-path)
-       ("COLLAR_BIN"        . ,self)
-       ("PATH"              . ,(string-append (or (pathname-directory self) ".") ":"
-                                              (or (get-environment-variable "PATH") "")))))))
+     `(("EDITOR"              . "false")
+       ("VISUAL"              . "false")
+       ("GIT_EDITOR"          . "false")
+       ("JJ_EDITOR"           . "false")
+       ("PAGER"               . "cat")
+       ("GIT_TERMINAL_PROMPT" . "0")
+       ("COLLAR_SESSION"      . ,(ss-dir ss))
+       ("COLLAR_UI"           . ,(if (ss-interactive? ss) "1" "0"))
+       ("COLLAR_TRANSCRIPT"   . ,(ss-transcript-path ss))
+       ("COLLAR_SHELL"        . ,(ss-shell-name ss))
+       ("COLLAR_PROVIDER"     . ,(ss-provider ss))
+       ("COLLAR_MODEL"        . ,(ss-model ss))
+       ("COLLAR_BASE_URL"     . ,(ss-base-url ss))
+       ("COLLAR_JOBS"         . ,(jobs-dir))
+       ("COLLAR_COST_FILE"    . ,cost-path)
+       ("COLLAR_BIN"          . ,self)
+       ("PATH"                . ,(string-append (or (pathname-directory self) ".") ":"
+                                                (or (get-environment-variable "PATH") "")))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Headless (-p / --print) Freehand agent loop
@@ -843,8 +1339,7 @@
                         (= (cdr (assoc 'status res)) 400)
                         (not reverted-once?)
                         (> (vector-length (ss-prev-items-vec ss)) 0))
-                   (ss-items-vec-set! ss (ss-prev-items-vec ss))
-                   (session-write-transcript! ss)
+                   (session-rollback-transcript! ss)
                    (turn-loop #t))
                   ;; refused as too long: the conversation is kept as a file and starts over from a pointer to it
                   ((and (not (cdr (assoc 'ok? res)))
