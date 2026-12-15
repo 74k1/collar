@@ -1,4 +1,4 @@
-.Dd December 14, 2026
+.Dd December 15, 2026
 .Dt COLLAR 1
 .Os
 .Sh NAME
@@ -11,9 +11,13 @@
 .Op Fl s Ar shell
 .Op Fl -provider Ar name
 .Op Fl -thinking Ar level
+.Op Fl -budget Ar usd
+.Op Fl -leash Ar mode
 .Nm
 .Fl p Ar prompt
 .Op Fl -json
+.Op Fl -ephemeral
+.Op Fl -no-tools
 .Op Fl c Op Ar id
 .Op Ar options
 .Nm
@@ -40,6 +44,10 @@
 .Op Fl t Ar seconds
 .Ar NAME
 .Op Ar why
+.Nm
+.Cm askpass
+.Op Fl t Ar seconds
+.Op Ar prompt
 .Nm
 .Cm goal
 .Op Fl n Ar attempts
@@ -80,6 +88,13 @@ and print the answer.
 With a prompt: write one JSON object per event instead of the answer.
 See
 .Sx JSON EVENTS .
+.It Fl -ephemeral
+With a prompt: place the session in a temporary directory and remove it when
+.Nm
+exits.
+Useful for scripted fan-out and recursive sub-calls.
+.It Fl -no-tools
+With a prompt: omit the shell tool schema for a fast single-turn completion.
 .It Fl c , -continue Op Ar id
 Continue a session instead of starting one.
 Without
@@ -125,6 +140,29 @@ One of
 .Cm off , minimal , low , medium , high , xhigh , max .
 .It Fl -base-url Ar url
 Override the API base URL.
+.It Fl -budget Ar usd
+Optional USD spend limit for the session.
+Before dispatching the next LLM turn, if cumulative spend reaches
+.Ar usd ,
+fullscreen mode pauses with a notice and headless mode exits 1.
+.It Fl -leash Ar mode
+Optional Linux Landlock filesystem sandbox for child shells:
+.Cm off
+(the default, allowing local setuid
+.Xr sudo 8 ) ,
+.Cm vault-shield
+(blocks reads/writes to
+.Pa ~/.ssh , ~/.gnupg , ~/.aws , ~/.kube , ~/.netrc , ~/.password-store , ~/.docker , ~/.age ,
+credential subdirs of
+.Pa ~/.config ,
+and
+.Nm Ns 's
+own
+.Pa auth.sexp ) ,
+or
+.Cm workspace
+(read-only outside the working directory, session directory, jobs directory, and
+.Pa /tmp ) .
 .It Fl s , -shell Ar name
 The one tool.
 The default is the shell
@@ -226,6 +264,22 @@ The command waits
 for you (300 by default).
 See
 .Sx CAVEATS .
+.It Cm askpass Oo Fl t Ar seconds Oc Op Ar prompt
+Request a one-shot password from the fullscreen interface through a mode 0600
+FIFO inside the session directory and write it to standard output.
+The password never touches disk, is redacted from command output if echoed, and
+is wiped from memory when the command finishes.
+In interactive sessions
+.Ev SUDO_ASKPASS ,
+.Ev SSH_ASKPASS ,
+and
+.Ev SSH_ASKPASS_REQUIRE=force
+point to a session wrapper around
+.Cm askpass ,
+enabling both local
+.Li sudo -A
+and remote
+.Li collar askpass | ssh host 'sudo -S ...' .
 .It Cm goal Oo Fl n Ar attempts Oc Oo Fl t Ar seconds Oc Ar check Oo Ar options Oc Fl p Ar prompt
 Run
 .Nm
@@ -252,35 +306,61 @@ not a mode inside it: a run still ends when the model stops.
 The screen is one column, as wide as the terminal unless
 .Li /settings
 names a narrower measure.
-The first cells of a row say what the row is: a bar for what you said and
-where you type; a tick, a cross or a dot for a command that worked, failed or
-still runs; a plus, a minus or a plus-minus sign for a file that the run
-added, deleted or changed; a dim bar for a note
-from
-.Nm ;
-a small triangle for what a click unfolds; and nothing for what the model
-wrote.
-The tags style, chosen in
-.Li /settings ,
-marks prompts, commands and notices with short labels instead of glyphs.
+The first cells of a row say what the row is: in the default
+.Cm leash
+style, a heavy rail
+.Pq Sq ┃
+for prompts, geometric status marks
+.Pq Sq ▪ , Sq × , Sq ◦
+before
+.Li $ command
+rows, a diamond
+.Pq Sq ⬩
+before dimmed reasoning,
+.Sq ▸ / Sq ▾
+for foldable regions, and
+.Sq ∑
+beneath the final answer for net working-copy changes.
+Additional chrome styles
+.Pq Cm buckle , heel , choker
+and frameless, hairline
+.Pq Sq ─ ,
+dotted
+.Pq Sq ┄ ,
+or recessed prompt/panel chrome are selectable in
+.Li /settings .
 An empty session shows the mark of
 .Nm
 and nothing else.
 .Pp
-By default, successful commands fold into a single row:
+By default, thoughts appear dimmed inline with
+.Sq ⬩
+and commands appear as compact one-line
+.Li $ command
+rows with zero output lines.
+Press Ctrl+O to cycle commands through
+.Cm collapsed ,
+.Cm compact
+(the default), and
+.Cm expanded
+(with output rail and per-tool file deltas).
+Press Ctrl+T to toggle thoughts between
+.Cm shown
+and
+.Cm hidden .
+When both commands are collapsed and thoughts are hidden, they join into a
+single foldable row:
 .Pp
-.Dl > 7 commands . 1 failed . 12s . 2 files
+.Dl ▸ 2 thoughts · 6 commands · 1 failed · 4.5s
 .Pp
-The time is the sum of the command durations, shown from one second up.
-Failed commands stay visible with their exit status and the end of their output.
+Failed commands remain visible with their exit status.
 After one second a running command shows its elapsed time and timeout.
-Each changed file has its own row (see
+Click a command row to unfold its output and per-tool file delta; click a
+.Sq ∑
+summary beneath the final answer to inspect per-file
+.Li +add -del
+counts and patches (see
 .Sx Changes ) .
-.Pp
-Click the count to see each command with up to three lines of output.
-Click a command or the count of hidden lines to see all its retained output.
-Click again to fold it.
-Ctrl+T shows reasoning, which is hidden by default.
 A command you ran yourself is always shown with its output.
 .Pp
 While the model works, one row shows how long the run has lasted, the tokens
@@ -339,27 +419,52 @@ The run goes on behind it.
 In an empty prompt: the session's jobs.
 In that list, Enter shows more of the picked job's log and k stops it.
 .It Ctrl+O
-More of the work before an answer: each command with the end of its output;
-pressed again, each command in full with forty lines of its output; pressed
-again, the count.
+Cycle command detail through
+.Cm collapsed ,
+.Cm compact
+(default: one-line
+.Li $ cmd ,
+zero output), and
+.Cm expanded
+(output rail and per-tool file delta).
+Persisted in
+.Pa config.sexp .
 .It Ctrl+T
-Show or hide reasoning where it occurs.
+Toggle thoughts between
+.Cm shown
+(dimmed inline with
+.Sq ⬩ )
+and
+.Cm hidden .
+Persisted in
+.Pa config.sexp .
+.It Alt+P , Alt+E
+Open the active changed file's diff in
+.Ev PAGER
+or the file itself in
+.Ev VISUAL / EDITOR .
 .It A click
-Expand or fold a run, a command, a changed file or a visible thought.
+Expand or fold a work burst, a command, the post-turn
+.Sq ∑
+summary, a changed file, a large-diff inline offer
+.Pq Li [p] $PAGER , Li [e] $EDITOR , Li [show inline] ,
+or a thought.
 Dragging selects text and copies it, as before.
 .It Ctrl+L
 Choose a model.
-The list shows, for each model, its provider, when you last used it, and
-whether it is in use or the default.
-Ctrl+F adds or removes a star on the selected model.
-Starred models are your favourites and come first.
-Alt+Up and Alt+Down change their order.
-Tab sorts the list by that order of yours, by when each model was last used,
-or by name.
-Left and Right set the thinking level, Ctrl+S saves the default, and Alt+R
-fetches the list again.
-.It Alt+T
-Cycle the thinking level.
+Tab switches between
+.Cm Custom ,
+.Cm Recent ,
+and
+.Cm Name
+views.
+Ctrl+F stars a favourite, Alt+Up and Alt+Down reorder favourites, Left and Right
+adjust the animated thinking slider, Ctrl+S saves the default, and Alt+R
+refetches catalogs.
+.It Alt+M
+Cycle through favourite models (or recent models if no favourites are starred)
+without opening
+.Li /models .
 .It Ctrl+C
 Clear the prompt; twice to leave.
 .It Ctrl+D
@@ -399,15 +504,27 @@ Start a new session.
 .It /jobs
 The session's background jobs, and the end of the picked one's log.
 .It /settings
-What the configuration file holds, one row each: Enter or Left and Right
-change a row, and the change is written to the file.
-Choose the spinner and its label, command detail, reasoning visibility,
-text width, layout and palette.
-Both layouts support the layout default, Nord, Gruvbox Dark,
-Catppuccin Mocha and Solarized Light.
-Select
+Tabbed configuration panel
+.Pq Cm Appearance , Transcript , Terminal , Agent & Safety :
+Tab switches tabs, Up and Down move rows, Left, Right or Enter change a setting,
+and changes are saved to
+.Pa config.sexp .
+Includes chrome style, Base16 palettes (and custom Stylix
+.Li base16
+or ANSI-16
 .Li terminal
-to use the terminal's 16 ANSI colors.
+mode), transparent vs. theme background
+.Pq Li themeBackground ,
+panel chrome, diff renderer and inline limit, debug view, bell/notification/progress/Kitty
+keyboard toggles, cost budget, outbound egress secret gate, and Linux Landlock
+leash mode.
+.It /debug
+Toggle debug telemetry
+.Pq Li debugView :
+persisted post-turn
+.Li tok/s ,
+TTFT, cache ratio, wall-clock timestamps, exact millisecond command timings and exit codes,
+and live frame paint times in the footer.
 .It /transcript
 Print the path of the transcript and the meter.
 .It /help
@@ -459,30 +576,73 @@ Neither form starts a turn.
 Backspace at the start of the line, or Esc in an empty one, leaves the mode.
 .Ss Changes
 In a
-.Xr jj 1
-or
 .Xr git 1
+or
+.Xr jj 1
 working copy,
 .Nm
-takes a snapshot before the first model command and another after each command.
-It compares the latest snapshot with the first one.
-Each file appears once, even if several commands changed it.
-Reverted edits disappear.
-For Git, a temporary index keeps the real index intact.
-If a snapshot fails or takes more than ten seconds, tracking stops for that run.
+takes snapshots using a strictly read-only Git object-store overlay inside
+.Pa $COLLAR_SESSION/snap
+.Pq Ev GIT_ALTERNATE_OBJECT_DIRECTORIES .
+Neither
+.Pa .git
+nor
+.Pa .jj
+is mutated,
+.Xr jj 1
+is never invoked, and GPG signing is never triggered.
+Beneath the final assistant message, a collapsible
+.Li ∑ N files +A -D
+row summarizes net changes; expanding an individual command also displays its
+per-tool file delta.
 .Pp
-Click a file to load its patch between those two snapshots.
-The display limit is 2 MiB per patch.
-The default renderer is jj or Git.
-If
+Click a file to load its patch with
 .Xr difft 1
-is on
-.Ev PATH ,
-select Difftastic in
-.Li /settings
-before opening a file.
-The Nix package includes it.
+(Difftastic, the default when on
+.Ev PATH )
+or colorized Git unified diff.
+Files exceeding 50 changed lines (configurable via
+.Li diffLimit )
+show an inline action bar offering
+.Li [p] $PAGER ,
+.Li [e] $EDITOR ,
+or
+.Li [show inline]
+instead of flooding scrollback.
 The patches stay out of the model's transcript.
+.Ss Security & Outbound Egress Gate
+Secrets loaded from
+.Li secret-env
+remain inside
+.Nm Ns 's
+memory and are never exported into child shell environments; known API key
+environment variables are also unset before executing child shells.
+Before sending tool results to a non-local API endpoint,
+.Nm
+always hard-redacts its own API keys and scans for high-confidence credential
+patterns (PEM private keys, API tokens,
+.Pa .env
+secrets).
+Under the default
+.Cm ask
+mode, the TUI pauses and lets you press
+.Cm r
+(redact and send),
+.Cm s
+(send anyway and allow for this session), or
+.Cm c
+(cancel the turn).
+.Ss Terminal Amenities
+.Nm
+emits OSC 7 working-directory updates, OSC 8 clickable Markdown hyperlinks,
+OSC 9;4 tab progress bars (indeterminate while working, paused on prompts, error
+on failure, cleared on idle/exit), OSC 22 pointer cursors on clickable handles,
+optional BEL and desktop notifications (OSC 777 / 9 / 99, gated by terminal
+focus via
+.Li ?1004h ) ,
+and progressive Kitty keyboard protocol
+.Pq Li CSI > 1 u .
+All terminal modes are restored atomically on exit or signal.
 .Sh JSON EVENTS
 With
 .Fl -json ,
@@ -506,7 +666,7 @@ what the model said before it ran a command.
 .It Ev ANTHROPIC_API_KEY , OPENROUTER_API_KEY , OPENAI_API_KEY
 Credentials, when not signed in with
 .Cm /login .
-.It Ev COLLAR_PROVIDER , COLLAR_MODEL , COLLAR_BASE_URL , COLLAR_THINKING , COLLAR_SHELL
+.It Ev COLLAR_PROVIDER , COLLAR_MODEL , COLLAR_BASE_URL , COLLAR_THINKING , COLLAR_SHELL , COLLAR_BUDGET , COLLAR_LEASH
 Defaults for the options of the same names.
 .It Ev SHELL
 The one tool, when
@@ -527,10 +687,17 @@ was started in, and in addition
 .Ev COLLAR_BASE_URL ,
 .Ev COLLAR_JOBS ,
 .Ev COLLAR_UI
-(1 in the fullscreen interface)
-and
+(1 in the fullscreen interface),
+.Ev COLLAR_COST_FILE ,
 .Ev COLLAR_BIN ,
-and the session's secrets under their names.
+and (in interactive mode)
+.Ev SUDO_ASKPASS ,
+.Ev SSH_ASKPASS ,
+and
+.Ev SSH_ASKPASS_REQUIRE=force ,
+plus the session's secrets under their names.
+.Nm Ns 's
+own API key variables are stripped from child shell environments.
 The directory of the running
 .Nm
 is put first in
@@ -541,8 +708,10 @@ and the other commands are the same
 .Nm .
 A nested
 .Nm Fl p
-starts a separate session by default.
-Its token counts and cost do not enter the parent session's totals.
+starts a separate session by default; when
+.Ev COLLAR_COST_FILE
+is set, its USD spend rolls up into the parent session's cost total and budget
+guard.
 .Sh FILES
 .Bl -tag -width Ds
 .It Pa ~/.config/collar/config.sexp

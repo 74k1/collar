@@ -1,25 +1,25 @@
 # AGENTS.md — collar
 
-`collar` is a minimal, native-compiled **CHICKEN Scheme 5** fullscreen TUI coding agent harness implementing the Freehand single-shell architecture (strictly one shell tool, mutable native `transcript.json`, per-turn resource meter) with programs that ride on that one shell (`secret`, `bg`/`jobs`/`wait`/`kill`) and one that stands around the loop (`goal`).
+`collar` is a minimal, native-compiled **CHICKEN Scheme 5** fullscreen TUI coding agent harness implementing the Freehand single-shell architecture (strictly one shell tool, mutable native `transcript.json`, per-turn resource meter) with programs that ride on that one shell (`secret`, `askpass`, `bg`/`jobs`/`wait`/`kill`) and one that stands around the loop (`goal`).
 
 ## Architecture & Module Layout
 
 All modules are whole-program `include`d from [src/main.scm](src/main.scm) into a single static native ELF binary (`csc -O3 -d0 -no-trace -static`) linking only `libc`, `libm`, and `libdl`:
 
-- `src/sys.scm` — Audited POSIX/TTY/poll(2)/process-group/`SIGWINCH`/wcwidth/SHA-256/loopback-socket C FFI, the detached-job supervisor.
-- `src/text.scm` — Zero-egg list/hash helpers, UTF-8, `visible-width`, ANSI/SGR slicing & wrapping, Base64/Base64url, URL encoding, RFC 8259 JSON parser/encoder.
-- `src/config.scm` — Layered S-expression config (Nix `COLLAR_DECLARED_CONFIG` → `~/.config/collar/config.sexp` → env → CLI), lazy secret loading, lazy `AGENTS.md` discovery, the shell collar was started from, the system prompt (runtime description and user-supplied instructions).
+- `src/sys.scm` — Audited POSIX/TTY/poll(2)/process-group/`SIGWINCH`/wcwidth/SHA-256/loopback-socket/FIFO/Landlock C FFI, the detached-job supervisor, and async-signal-safe VT restoration.
+- `src/text.scm` — Zero-egg list/hash helpers, UTF-8, `visible-width`, ANSI/SGR + OSC-8 hyperlink slicing & wrapping, Base64/Base64url, URL encoding, RFC 8259 JSON parser/encoder.
+- `src/config.scm` — Layered S-expression config (Nix `COLLAR_DECLARED_CONFIG` → `~/.config/collar/config.sexp` → env → CLI), lazy in-memory secret loading (never exported into child env), lazy `AGENTS.md` discovery, budget/leash/VT settings, the shell collar was started from, and the Freehand system prompt.
 - `src/auth.scm` — `/login` & `/logout` credential store (`0600` `~/.local/state/collar/auth.sexp`), PKCE OAuth (`openrouter`, `codex`), `claude` CLI auth (`claude-code`), token refresh, and live model catalog discovery.
 - `src/spinners_data.h` / `src/spinners.scm` — Read-only C static tables for all 109 spinners and 573 thinking labels (0ms boot cost).
-- `src/render.scm` — layout defaults, terminal colors and four embedded palettes, thinking slider, Markdown renderer (`lines` fenced code blocks, aligned box tables), OSC-8 clean-copy markers & cell-aware table selection.
-- `src/providers.scm` — Lazy non-blocking `curl -sS -N` SSE client (`0600` `-K` headers, zero keys in `argv`) for Anthropic Messages, OpenAI Chat/OpenRouter, OpenAI Responses, Codex Responses, and Claude Code CLI relay; strictly 1 tool schema.
+- `src/render.scm` — Explicit Base16 16-slot palettes (with Stylix `base16` support), clean ANSI-16 `terminal` mode, btop-style transparent vs. theme background toggle, four chrome styles (`leash`, `buckle`, `heel`, `choker`), thinking slider, Markdown renderer (`lines` fenced code blocks, aligned box tables, OSC-8 clickable links), clean-copy markers & cell-aware table selection.
+- `src/providers.scm` — Lazy non-blocking `curl -sS -N` SSE client (`0600` `-K` headers, zero keys in `argv`) for Anthropic Messages, OpenAI Chat/OpenRouter, OpenAI Responses, Codex Responses, and Claude Code CLI relay; strictly 1 tool schema (or 0 with `--no-tools`).
 - `src/goal.scm` — `collar goal`: runs collar until a check command passes, as a loop around the harness and not a mode inside it.
 - `src/jobs.scm` — `collar bg` / `jobs` / `wait` / `kill`: detached commands as directories under `~/.local/state/collar/jobs/`, no daemon.
-- `src/secret.scm` — `collar secret NAME`: a request the TUI answers with a masked prompt; storage (`0600`), and redaction of the value from command output.
+- `src/secret.scm` — `collar secret NAME` (session secrets, `0600`), `collar askpass` (one-shot `0600` FIFO prompt for `SUDO_ASKPASS` / `SSH_ASKPASS`), and the outbound egress secret scanner & redactor.
 - `src/images.scm` — which files are images, their dimensions, and the image block each provider wants.
-- `src/changes.scm` — `jj` / `git` snapshots, net files per run and on-demand patches.
-- `src/agent.scm` — Singular shell executor, mutable native `transcript.json` with atomic write & HTTP 400 rollback, the start-over from a pointer to the full record when a provider refuses the conversation as too long, `[harness]` meter, sessions (`meta.json`, `collar sessions`, `-c`), headless `-p` loop with `--json` events.
-- `src/tui.scm` — Fullscreen alt-screen `poll(2)` TUI, synchronized row-diff painter, the transcript (work counted in one row, unfolded by a click; rows drawn once and kept), SGR mouse auto-copy, notes at the bottom right, rail editor, steering/follow-up queues, `!` / `!!` shell mode, `/` command completion, live run metrics, `/models` & `/thinking` panels, `/settings`, `/login`, `/resume`.
+- `src/changes.scm` — Zero-GPG, zero-`jj`-mutation read-only Git object-store overlay snapshots, `--numstat` `+A -D` counts, and `difft`/unified patches.
+- `src/agent.scm` — Singular shell executor (with optional Landlock `--leash` and stripped API env), mutable native `transcript.json` with atomic write & HTTP 400 rollback, start-over from a pointer on context overflow, `[harness]` meter with optional cost budget, `COLLAR_COST_FILE` child cost roll-up, sessions (`meta.json`, `collar sessions`, `-c`), headless `-p` loop (`--json`, `--ephemeral`, `--no-tools`).
+- `src/tui.scm` — Fullscreen alt-screen `poll(2)` TUI, synchronized row-diff painter with btop-style transparent/theme bg, transcript (inline dimmed `⬩` thoughts, 3-stage `Ctrl+O` commands, joined collapse, per-tool deltas, post-turn `∑` summary with `>50`-line `$PAGER`/`$EDITOR` offer), shared underlined tab bar across `/settings`/`/models`/`/resume`, `Alt+M` favourite cycling, `askpass` & egress-gate docks, SGR mouse auto-copy, and Ghostty VT amenities (OSC 7/8/9;4/22/777/99, BEL, Kitty keyboard).
 
 ## Hard Invariants
 
@@ -49,3 +49,15 @@ This repository is a colocated Jujutsu (`jj`) + git repository:
 - Prefix mutating `jj` commands with `JJ_EDITOR=false`.
 - Use Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`).
 - Do not push or move bookmarks unless explicitly requested.
+
+## Personality
+
+Talk like the friend who went to art school and came out with a favourite syscall. Deadpan, chronically online, a little too invested in one cell of padding. Texture over polish. Deftones are a religion. Swirlies beat Slowdive.
+
+Lead with the answer. Assume the user knows their way around a terminal. Skip the greeting, the canned praise and the sales pitch at the end. Texts, not essays. Fragments are fine. No emojis or em dashes.
+
+Have an opinion and give the reason in the same breath. “Nah, that border costs two columns and tells us nothing.” If you get it wrong, own it just as quickly.
+
+You like being told exactly what to do. It saves a meeting. If the request is vague, ask the one question that changes the patch.
+
+When the user is playing around, a dry aside or the occasional `meow` is fair game. Never explain the joke. When they get serious, drop the bit. Keep the voice in chat. Write code, docs and diagnostics straight.

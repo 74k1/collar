@@ -31,7 +31,8 @@ With a prompt `collar` is a filter. Without one it is a screen.
 collar -p 'why does the build fail'            # the answer on stdout, nothing else
 git diff | collar -p 'review this'             # stdin is appended to the prompt
 echo 'summarise README.md' | collar            # stdin is the prompt
-collar -p 'fix the tests' --json | jq -c 'select(.type == "sh") | {command, exit}'
+collar -p 'summarise' --ephemeral --no-tools   # fast single-turn leaf call, auto-cleaned
+collar -p 'fix the tests' --budget 2.50 --json | jq -c 'select(.type == "sh") | {command, exit}'
 collar -c -p 'now run them again'              # continue this directory's last session
 collar goal -n 6 'make test' -p 'make the tests pass'   # until the check passes, six times at most
 
@@ -57,23 +58,21 @@ collar kill $n                                 # the job and everything it start
 
 After [lazydsh](https://github.com/nuskey8/lazydsh): one column, no frames. The first character of a row says what the row is. An empty session shows the mark, a collar in braille, and nothing else; your first message takes its place.
 
-Successful commands fold into one row. Failures stay visible with their exit status and the end of their output. Click the count to see each command. Click a file to see its patch.
+Thoughts appear dimmed inline with `⬩` and commands appear as compact one-line `$ command` rows (zero output lines by default). Press `Ctrl+O` to cycle commands through `collapsed`, `compact` (default), and `expanded` (output rail + per-tool file delta). Press `Ctrl+T` to toggle thoughts (`shown` / `hidden`). When both are collapsed, they join into one foldable row. Click any command for its output and per-tool file delta, or click `∑` beneath the final answer to inspect net `+add -del` changes.
 
 | you see | it answers |
 |---|---|
 | `┃ text` | what you said, and where you type |
-| `▸ 7 commands · 1 failed · 12s · 2 files` | command count, failures, time spent running commands and number of changed files |
-| `▸ + file`, `▸ - file`, `▸ ± file` | a file added, deleted or changed during the run |
-| `· command`, `12s / 120s` | what has been running for a second or more, for how long, against its timeout |
-| `✓ command`, and a time at the right | in an unfolded run: what it ran, that it worked, how long it took if that was long |
-| `✗ command`, `exit 2` | what failed, and how |
-| three lines under a command | the end of what it printed; the reason, in red, if it failed. Click the command for all of it |
+| `⬩ thought` | dimmed, italicized reasoning (toggle with `Ctrl+T`, click to fold one) |
+| `▪ $ cmd` / `× $ cmd` / `◦ $ cmd` | compact command status (ok, failed, running); click to expand output & file delta |
+| `▸ 2 thoughts · 6 commands · 1 failed · 4.5s` | joined work summary when both commands and thoughts are collapsed |
+| `▸ ∑ 3 files  +157 -30` | post-turn net diff summary beneath the final answer (`difftastic` by default; `>50` lines offer `$PAGER` / `$EDITOR`) |
 | `! command` and its output | what you ran yourself, and the model will see |
 | `!! command` and its output | what you ran yourself, and the model will not |
 | a dim `┃ text` | a note from collar itself |
 | a spinner, a label, `(12s · ↑14.2K ↓40 · ~85 tok/s)` | that it is working: for how long, on how many tokens, how fast |
 | a few words at the bottom right | that a key or the mouse did something (`copied`); they go away by themselves |
-| the last line | path, context, cost, running jobs, model and thinking level |
+| the last line | path, context, cost (and optional `/ $budget`), running jobs, model and thinking level |
 | the terminal title | `path: session name` |
 
 | key | does |
@@ -82,16 +81,17 @@ Successful commands fold into one row. Failures stay visible with their exit sta
 | `Alt+Enter` | queue for when the run is over |
 | `Up`, `Alt+Up` | take queued messages back into the prompt |
 | `Esc` | cancel the run |
-| `Tab` | complete the command being typed; in shell mode, from the commands you ran before |
+| `Tab` | complete the command being typed; in panels, switch tabs; in shell mode, complete from `!` history |
 | `Ctrl+G` | write the prompt in `$VISUAL` or `$EDITOR` |
 | `Ctrl+V` | attach the image on the clipboard |
 | `Down` | in an empty prompt: the session's jobs, and the end of the picked one's log |
-| `Ctrl+O` | more of the work: each command with the end of its output, then with forty lines of it, then the count again |
+| `Ctrl+O` | cycle commands: `collapsed` · `compact` (default) · `expanded` (persisted) |
 | `Alt+O` | all that the last command printed, in `$PAGER`; the run goes on behind it |
-| `Ctrl+T` | show or hide reasoning, hidden by default |
-| a click | expand or fold a run, command, file or visible thought |
-| `Ctrl+L` | model picker: `Ctrl+F` stars a favourite, `Alt+↑↓` orders them, `Tab` sorts (yours, recent, name), `Ctrl+S` saves the default, `Alt+R` refetches the list |
-| `Alt+T` | cycle effort |
+| `Alt+P` / `Alt+E` | open the active changed file's diff in `$PAGER` or the file in `$EDITOR` |
+| `Ctrl+T` | toggle thoughts: `shown` (default) · `hidden` (persisted) |
+| a click | expand or fold a burst, command, `∑` summary, file, `[p] $PAGER` / `[e] $EDITOR` / `[show inline]` offer, or thought |
+| `Ctrl+L` | model picker (`Custom` / `Recent` / `Name` tabs): `Ctrl+F` favourite, `Alt+↑↓` order, `←→` thinking slider, `Ctrl+S` default, `Alt+R` refresh |
+| `Alt+M` | cycle favourite (or recent) models without opening `/models` |
 | `Ctrl+C` | clear the prompt; twice to leave. `Ctrl+D` leaves |
 
 **Your shell.** `!` at the start of the prompt turns it into your shell: `! git status` (the
@@ -102,23 +102,20 @@ the start of the line leaves the mode.
 **Commands.** Type `/` and the commands are listed above the prompt with what each does;
 `Tab` completes, and `Enter` runs the one the list points at, so `/lo` and `Enter` is
 `/login`: `/models`, `/thinking`, `/login`, `/logout`, `/resume [id]`, `/name [text]`,
-`/clear`, `/jobs`, `/settings`, `/transcript`, `/help`, `/quit`.
+`/clear`, `/jobs`, `/settings`, `/debug`, `/transcript`, `/help`, `/quit`.
 
-**Changes.** Collar compares the working copy before the first command with the latest
-snapshot from jj or Git. Each file appears once. Reverted edits disappear. Click a file
-to load its patch for that run, even after a later run changes it again.
-If `difft` is on `PATH`, select [Difftastic](https://difftastic.wilfred.me.uk/) in
-`/settings` to draw patches. The Nix package includes it. The model receives none of this.
+**Changes.** Collar snapshots the working tree via a strictly read-only Git object-store overlay inside `$COLLAR_SESSION/snap/` — it never invokes `jj`, never mutates `.git` or `.jj`, and never triggers GPG signing. Beneath the final answer, `∑ N files  +A -D` summarizes net edits; expanding an individual command also shows its per-tool file delta. Patches render with [Difftastic](https://difftastic.wilfred.me.uk/) (`difft`) by default when on `PATH` (falling back to colorized unified diff). Files exceeding 50 changed lines offer `[p] $PAGER`, `[e] $EDITOR`, or `[show inline]` instead of flooding scrollback. The model receives none of this.
 
 **Images.** `Ctrl+V` attaches the image on the clipboard; a pasted or dropped path of an
 image file attaches the file. Either leaves `[Image #1]` in the prompt and a row above it
 with the name, size and dimensions. It enters the transcript as a native image block, so
 the model can remove it again.
 
-**Secrets.** `collar secret NAME [why]`, run by the model, makes collar ask you with a
-masked prompt. What you type is in the environment of later commands as `$NAME` and is
-replaced by `[secret NAME]` in whatever they print before the model sees it. It keeps a
-value out of the conversation, not out of reach: see the man page's caveats.
+**Secrets, `sudo` & Outbound Egress Gate.**
+- `collar secret NAME [why]` prompts you with a masked dock input; the value is injected as `$NAME` in later commands and redacted from output.
+- `collar askpass [prompt]` delivers one-shot passwords over a mode `0600` FIFO (`SUDO_ASKPASS` / `SSH_ASKPASS` / `SSH_ASKPASS_REQUIRE=force` are wired automatically in interactive sessions, supporting local `sudo -A` and remote `collar askpass | ssh host 'sudo -S ...'`). Passwords never touch disk and are wiped from memory when the command finishes.
+- Collar's own API keys never enter child shell environments and are always hard-redacted if they appear in output. Before sending tool output to a non-local API endpoint, an outbound egress gate flags high-confidence credential patterns and lets you `[r]` redact & send, `[s]` send anyway (allow this session), or `[c]` cancel.
+- Optional `--leash vault-shield|workspace` enables a Linux Landlock LSM sandbox (`off` by default so local setuid `sudo` continues to work unless opted in).
 
 **Pastes.** Ten lines or a thousand characters pasted at once stand in the prompt as one
 note, `[pasted #1 · 212 lines]`. The model gets the text.
@@ -134,13 +131,9 @@ take from the record is the model's to decide, with the shell it already has.
 **Questions.** There is no ask-the-user tool. A reply without a command ends the run, so
 the model asks and stops, and you answer.
 
-**Style.** The `rail` layout uses glyphs. The `tags` layout uses `USR`, `OK`, `ERR`,
-`RUN` and `SYS`. In `/settings`, use Left and Right on `palette` to choose the layout
-default, your terminal’s 16 ANSI colors, Nord, Gruvbox Dark, Catppuccin Mocha or
-Solarized Light. Changing the layout keeps your palette selection.
+**Style & Themes.** Four chrome styles (`leash` default, `buckle`, `heel`, `choker`), frameless / hairline (`─`) / dotted (`┄`) / recessed prompt & panel chrome, Base16 palettes (plus Stylix-compatible `base16` config in `mkCollar` / `config.sexp` and clean ANSI-16 `terminal` mode), and a btop-style transparent vs. theme background toggle (`themeBackground`).
 
-**Settings.** Open `/settings` to preview and select a spinner or label. You can also
-set command detail, show reasoning and limit text to 80, 100 or 120 columns.
+**Settings & Debug View.** `/settings` is organized into four tabs (`Appearance`, `Transcript`, `Terminal`, `Agent & Safety`) sharing the same underlined tab bar as `/models` and `/resume`, covering spinners/labels, transcript detail, diff limits, `/debug` telemetry (persisted `tok/s`, TTFT, cache %, `HH:MM:SS.mmm` + ms command timings, live frame paint time), optional BEL/OSC 777/9/99 notifications, OSC 9;4 progress bar, Kitty keyboard protocol, session USD cost budget, egress gate, and Landlock leash.
 
 A model list is refetched at most once every five minutes and only while the picker is
 open; a provider that has no list yet is asked when the picker opens.
@@ -168,8 +161,7 @@ In `/resume`, press `Tab` to switch between **Named** and **Automatic** without 
 your filter. Older sessions without a recorded naming method appear under **Automatic**.
 `collar -c` continues the latest one started in this directory, `collar -c <id>` a
 particular one (an id, the tail of an id, or a name), and `collar --resume` asks which.
-If a shell command runs `collar -p`, the child gets its own transcript and meter by default.
-The parent does not count the child's tokens or cost.
+If a shell command runs `collar -p`, the child gets its own transcript and meter by default (add `--ephemeral --no-tools` for fast RLM fan-out workers); its USD spend rolls up into the parent session's cost total and budget guard via `COLLAR_COST_FILE`.
 
 ## Build
 
@@ -182,7 +174,3 @@ nix develop path:. -c make test      # the same tests in a shell with the compil
 Nothing is built beside the sources: `make` writes to `build/`, nix to its store. The
 package is built from `Makefile`, `src/` and `man/` only, so editing anything else does not
 build it again.
-
-## Not here yet
-
-A bell when a run ends, a cost budget.
