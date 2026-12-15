@@ -363,6 +363,18 @@ Press Ctrl+T to toggle thoughts between
 .Cm shown
 and
 .Cm hidden .
+Press Ctrl+P to cycle post-turn
+.Sq Σ
+diffs through
+.Cm collapsed
+(the default),
+.Cm files
+(half-collapsed file list), and
+.Cm expanded
+(inline patches, still offering
+.Ev PAGER / EDITOR
+over
+.Li diffLimit ) .
 When both commands are collapsed and thoughts are hidden, they join into a
 single foldable row:
 .Pp
@@ -454,6 +466,21 @@ and
 .Cm hidden .
 Persisted in
 .Pa config.sexp .
+.It Ctrl+P
+Cycle post-turn
+.Sq Σ
+diff view through
+.Cm collapsed
+(default),
+.Cm files
+(file list only), and
+.Cm expanded
+(inline patches within
+.Li diffLimit ) .
+Persisted in
+.Pa config.sexp
+as
+.Li diffView .
 .It Alt+P , Alt+E
 Open the active changed file's diff in
 .Ev PAGER

@@ -643,7 +643,7 @@
                   (if (> tot-a 0) (string-append "  " (theme-fg 'success (string-append "+" (number->string tot-a)))) "")
                   (if (> tot-d 0) (string-append " " (theme-fg 'error (string-append "-" (number->string tot-d)))) "")))
            (hint-txt (string-append (if (and *diff-by-difft?* (difft-available?)) "difftastic" "unified")
-                                    " · click files"))
+                                    " · click or ^P"))
            (hint (theme-fg 'dim hint-txt))
            (lw (visible-width left))
            (hw (visible-width hint)))
@@ -2408,6 +2408,12 @@
                   (tui-set-show-thoughts! ts (not *show-thoughts?*))
                   (handle-exceptions _ #f (save-user-setting! "showThoughts" *show-thoughts?*)))
                 "Show model reasoning dimmed inline with ⬩ (toggled by Ctrl+T)")
+        (vector "diffs"
+                (lambda (cfg) (list-ref *diff-detail-names* *diff-detail*))
+                (lambda (ts dir)
+                  (tui-set-diff-detail! ts (+ *diff-detail* (if (< dir 0) -1 1)))
+                  (handle-exceptions _ #f (save-user-setting! "diffView" (list-ref *diff-detail-names* *diff-detail*))))
+                "Default Σ diff view cycled by Ctrl+P: collapsed, files, or expanded")
         (vector "diff renderer"
                 (lambda (cfg) (cond ((not (difft-available?)) "unified (difft not on PATH)")
                                     (*diff-by-difft?* "difftastic")
@@ -3093,6 +3099,49 @@
                   (ts-flips ts)))
     (vector-set! changes 3 files)))
 
+;; Effective open state of a Σ diff section and each file row under *diff-detail* (XOR per-item click flips).
+(define (tui-changes-open? ts changes)
+  (not (eq? (>= *diff-detail* 1) (flipped? (ts-flips ts) 'changes changes))))
+
+(define (tui-file-open? ts file)
+  (not (eq? (>= *diff-detail* 2) (flipped? (ts-flips ts) 'file file))))
+
+(define (tui-patch-wanted? ts file)
+  (let ((owner (find (lambda (it)
+                       (and (eq? (vector-ref it 0) 'changes)
+                            (memq file (vector-ref it 3))))
+                     (ts-items ts))))
+    (if owner
+        (and (tui-changes-open? ts owner) (tui-file-open? ts file))
+        (flipped? (ts-flips ts) 'file file))))
+
+(define (tui-patch-eligible? ts file)
+  (and (not (change-patch file))
+       (or (<= (file-change-line-count file) *diff-inline-limit*)
+           (flipped? (ts-flips ts) 'file-force file))))
+
+(define (tui-next-patch-file ts)
+  (or (let loop ((items (ts-items ts)))
+        (if (null? items)
+            #f
+            (let ((it (car items)))
+              (or (and (eq? (vector-ref it 0) 'changes)
+                       (tui-changes-open? ts it)
+                       (find (lambda (f)
+                               (and (tui-file-open? ts f)
+                                    (tui-patch-eligible? ts f)))
+                             (vector-ref it 3)))
+                  (loop (cdr items))))))
+      (let ((hit (find (lambda (f)
+                         (and (eq? (car f) 'file)
+                              (not (any (lambda (it)
+                                          (and (eq? (vector-ref it 0) 'changes)
+                                               (memq (cdr f) (vector-ref it 3))))
+                                        (ts-items ts)))
+                              (tui-patch-eligible? ts (cdr f))))
+                       (ts-flips ts))))
+        (and hit (cdr hit)))))
+
 (define (tui-changes-tick! ts)
   (let ((sn (ts-snap ts)))
     (when (and sn (shell-job-pump! (vector-ref sn 0)))
@@ -3155,7 +3204,7 @@
     (when job
       (let ((sj (car job)) (file (cdr job)))
         (cond
-          ((not (flipped? (ts-flips ts) 'file file))
+          ((not (tui-patch-wanted? ts file))
            (shell-job-abort! sj)
            (ts-patch-job-set! ts #f))
           ((shell-job-pump! sj)
@@ -3166,16 +3215,11 @@
            (ts-patch-job-set! ts #f)
            (ts-dirty?-set! ts #t))))))
   (when (and (not (ts-patch-job ts)) (vector? (ts-vcs ts)))
-    (let ((next (find (lambda (f)
-                        (and (eq? (car f) 'file)
-                             (not (change-patch (cdr f)))
-                             (or (<= (file-change-line-count (cdr f)) *diff-inline-limit*)
-                                 (flipped? (ts-flips ts) 'file-force (cdr f)))))
-                      (ts-flips ts))))
+    (let ((next (tui-next-patch-file ts)))
       (when next
-        (let ((cmd (vcs-diff-command (ts-vcs ts) (tui-snap-dir ts) (cdr next)
+        (let ((cmd (vcs-diff-command (ts-vcs ts) (tui-snap-dir ts) next
                                      (and *diff-by-difft?* (difft-available?)))))
-          (ts-patch-job-set! ts (cons (shell-job-start! "patch" "sh" cmd 10 '()) (cdr next))))))))
+          (ts-patch-job-set! ts (cons (shell-job-start! "patch" "sh" cmd 10 '()) next)))))))
 
 (define (tui-start-llm-turn! ts)
   (tui-run-begin! ts)
@@ -3650,6 +3694,7 @@
                  "`alt+enter` queue for when it is done · `up` take queued messages back\n"
                  "`esc` cancel · `esc` or `ctrl+c` twice to leave\n"
                  "`ctrl+o` cycle commands: collapsed · compact · expanded · `ctrl+t` toggle thoughts\n"
+                 "`ctrl+p` cycle `Σ` diffs: collapsed · files · expanded\n"
                  "click a command for output & file delta, or `Σ` for post-turn diffs\n"
                  "`ctrl+l` models · `alt+m` cycle favourite models · `tab` complete a command\n"
                  "`ctrl+g` write prompt in `$EDITOR` · `down` in empty prompt: jobs\n"
@@ -3867,7 +3912,7 @@
                  (receive (rs hs) (tool-item-rows it mode width now)
                    (values rs (map (lambda (off) (if (= off 0) '(0 . tool) (cons off 'tool-all))) hs)))))))
     (define (file-part! file #!optional (indent ""))
-      (let ((open? (flipped? flips 'file file))
+      (let ((open? (tui-file-open? ts file))
             (force? (flipped? flips 'file-force file)))
         (part! file 'file 'file (list open? force? (change-patch file) indent)
                (lambda () (file-rows file open? force? width indent)))))
@@ -3918,7 +3963,7 @@
               (close-block!)
               (let ((files (vector-ref it 3)))
                 (when (pair? files)
-                  (let ((open? (flipped? flips 'changes it)))
+                  (let ((open? (tui-changes-open? ts it)))
                     (row! "")
                     (set! handles (cons (cons n (cons 'changes it)) handles))
                     (row! (changes-head-row files open? width))
@@ -3997,20 +4042,25 @@
                    (ts-dirty?-set! ts #t))))
               #t)
              (else
-              (let ((opening? (not (flipped? (ts-flips ts) kind target))))
+              (let* ((was-flipped? (flipped? (ts-flips ts) kind target))
+                     (was-open? (cond
+                                  ((eq? kind 'changes) (tui-changes-open? ts target))
+                                  ((eq? kind 'file)    (tui-file-open? ts target))
+                                  (else was-flipped?)))
+                     (opening? (not was-open?)))
                 (when (eq? kind 'file)
                   (change-patch-set! target #f)
                   (when opening?
                     (ts-active-diff-file-set! ts target)))
-                (ts-flips-set! ts (if opening?
-                                      (cons f (ts-flips ts))
-                                      (filter (lambda (x) (not (same? x))) (ts-flips ts))))
+                (ts-flips-set! ts (if was-flipped?
+                                      (filter (lambda (x) (not (same? x))) (ts-flips ts))
+                                      (cons f (ts-flips ts))))
                 ;; Opening Σ or a changed file auto-scrolls to the bottom so expanded files/diffs stay in view.
                 (ts-follow-end?-set! ts (and opening? (memq kind '(changes file)) #t))
                 (ts-dirty?-set! ts #t)
                 #t)))))))
 
-;; Ctrl+O and Ctrl+T reset only their own overrides. Open Σ / files stay open.
+;; Ctrl+O, Ctrl+T, and Ctrl+P reset only their own overrides.
 ;; Clear selection so shrinking the transcript never leaves stale row coordinates.
 (define (tui-set-detail! ts level)
   (set! *detail* (modulo (+ level 3) 3))
@@ -4022,6 +4072,23 @@
   (set! *show-thoughts?* on?)
   (tui-clear-selection! ts)
   (ts-flips-set! ts (filter (lambda (f) (not (eq? (car f) 'thought))) (ts-flips ts)))
+  (ts-dirty?-set! ts #t))
+
+(define (tui-set-diff-detail! ts level)
+  (set! *diff-detail* (modulo (+ level 3) 3))
+  (tui-clear-selection! ts)
+  (ts-flips-set! ts (filter (lambda (f) (not (memq (car f) '(changes file)))) (ts-flips ts)))
+  (when (> *diff-detail* 0)
+    (ts-follow-end?-set! ts #t))
+  (when (= *diff-detail* 2)
+    (let ((last-ch (let loop ((xs (ts-items ts)) (found #f))
+                     (if (null? xs) found
+                         (loop (cdr xs)
+                               (if (and (eq? (vector-ref (car xs) 0) 'changes)
+                                        (pair? (vector-ref (car xs) 3)))
+                                   (car xs) found))))))
+      (when last-ch
+        (ts-active-diff-file-set! ts (car (vector-ref last-ch 3))))))
   (ts-dirty?-set! ts #t))
 
 (define (tui-title ts)
@@ -4697,6 +4764,11 @@
            (tui-set-show-thoughts! ts (not *show-thoughts?*))
            (handle-exceptions _ #f (save-user-setting! "showThoughts" *show-thoughts?*))
            (tui-flash! ts (if *show-thoughts?* "thoughts · shown" "thoughts · hidden") 1200))
+          ((eq? key 'ctrl-p)
+           ;; 3 stages: collapsed (0, default), files (1), expanded (2); persisted in config.sexp
+           (tui-set-diff-detail! ts (+ *diff-detail* 1))
+           (handle-exceptions _ #f (save-user-setting! "diffView" (list-ref *diff-detail-names* *diff-detail*)))
+           (tui-flash! ts (string-append "diffs · " (list-ref *diff-detail-names* *diff-detail*)) 1200))
           ((eq? key 'page-up)
            (tui-scroll-by! ts (- (max 1 (- (tui-viewport-height ts) 4)))))
           ((eq? key 'page-down)
@@ -4821,6 +4893,7 @@
                ((107 75) 'ctrl-k)
                ((108 76) 'ctrl-l)
                ((111 79) 'ctrl-o)
+               ((112 80) 'ctrl-p)
                ((115 83) 'ctrl-s)
                ((116 84) 'ctrl-t)
                ((117 85) 'ctrl-u)
@@ -4997,6 +5070,7 @@
                 ((= b0 12) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-l) (loop))
                 ((= b0 13) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'enter) (loop))
                 ((= b0 15) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-o) (loop))
+                ((= b0 16) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-p) (loop))
                 ((= b0 19) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-s) (loop))
                 ((= b0 20) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-t) (loop))
                 ((= b0 21) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-u) (loop))

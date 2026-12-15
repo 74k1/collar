@@ -59,7 +59,7 @@ collar kill $n                                 # the job and everything it start
 
 After [lazydsh](https://github.com/nuskey8/lazydsh): one column, no frames. The first character of a row says what the row is. An empty session shows the mark, a collar in braille, and nothing else; your first message takes its place.
 
-Thoughts appear dimmed inline with `⬩` and commands appear as compact one-line `$ command` rows (zero output lines by default). Press `Ctrl+O` to cycle commands through `collapsed`, `compact` (default), and `expanded` (output rail + per-tool file delta). Press `Ctrl+T` to toggle thoughts (`shown` / `hidden`). When both are collapsed, they join into one foldable row. Click any command for its output and per-tool file delta, or click `Σ` beneath the final answer to inspect net `+add -del` changes.
+Thoughts appear dimmed inline with `⬩` and commands appear as compact one-line `$ command` rows (zero output lines by default). Press `Ctrl+O` to cycle commands through `collapsed`, `compact` (default), and `expanded` (output rail + per-tool file delta). Press `Ctrl+T` to toggle thoughts (`shown` / `hidden`). Press `Ctrl+P` to cycle post-turn `Σ` diffs through `collapsed` (default), `files`, and `expanded`. When both commands and thoughts are collapsed, they join into one foldable row. Click any command for its output and per-tool file delta, or click `Σ` beneath the final answer to inspect net `+add -del` changes.
 
 | you see | it answers |
 |---|---|
@@ -90,6 +90,7 @@ Thoughts appear dimmed inline with `⬩` and commands appear as compact one-line
 | `Alt+O` | all that the last command printed, in `$PAGER`; the run goes on behind it |
 | `Alt+P` / `Alt+E` | open the active changed file's diff in `$PAGER` or the file in `$EDITOR` |
 | `Ctrl+T` | toggle thoughts: `shown` (default) · `hidden` (persisted) |
+| `Ctrl+P` | cycle `Σ` diffs: `collapsed` (default) · `files` · `expanded` (persisted) |
 | a click | expand or fold a burst, command, `Σ` summary, file, `[p] $PAGER` / `[e] $EDITOR` / `[show inline]` offer, or thought |
 | `Ctrl+L` | model picker (`Custom` / `Recent` / `Name` tabs): `Ctrl+F` favourite, `Alt+↑↓` order, `←→` thinking slider, `Ctrl+S` default, `Alt+R` refresh |
 | `Alt+M` | cycle favourite (or recent) models without opening `/models` |

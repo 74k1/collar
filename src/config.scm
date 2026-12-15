@@ -165,6 +165,12 @@
                 ((or (string=? dv "expanded")  (string=? dv "output"))   (set! *detail* 2)))))
           (let ((tv (assoc "showThoughts" st)))
             (when (and tv (boolean? (cdr tv))) (set! *show-thoughts?* (cdr tv))))
+          (let ((dfv (sexp-ref st "diffView" #f)))
+            (when (string? dfv)
+              (cond
+                ((string=? dfv "collapsed") (set! *diff-detail* 0))
+                ((string=? dfv "files")     (set! *diff-detail* 1))
+                ((string=? dfv "expanded")  (set! *diff-detail* 2)))))
           (let ((fv (sexp-ref st "favourites" #f)))
             (when (and (list? fv) (null? (filter (lambda (x) (not (string? x))) fv)))
               (set! *favourites* fv)))
@@ -213,6 +219,8 @@
 (define *detail-names* '("collapsed" "compact" "expanded"))
 (define *detail* 1)             ; 0 collapsed burst, 1 compact ($ cmd, zero output), 2 expanded (+ output & delta)
 (define *show-thoughts?* #t)    ; #t dimmed in full, #f hidden (strictly 2 states)
+(define *diff-detail-names* '("collapsed" "files" "expanded"))
+(define *diff-detail* 0)        ; 0 collapsed (Σ only), 1 files (half-collapsed), 2 expanded (+ file patches)
 (define *measure* #f)           ; the widest a line of text may be; #f: as wide as the terminal
 (define *diff-by-difft?* #t)    ; draw patches with difftastic if `difft` is on PATH (default ON)
 (define *diff-inline-limit* 50) ; files over this many diff lines offer $PAGER / $EDITOR

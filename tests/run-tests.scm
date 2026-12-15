@@ -2341,6 +2341,7 @@
     (check-equal "Kitty CSI 109;3u decodes to alt-m" (parse-kitty-csi "109;3u") 'alt-m)
     (check-equal "Kitty CSI 116;5u decodes to ctrl-t" (parse-kitty-csi "116;5u") 'ctrl-t)
     (check-equal "Kitty CSI 111;5u decodes to ctrl-o" (parse-kitty-csi "111;5u") 'ctrl-o)
+    (check-equal "Kitty CSI 112;5u decodes to ctrl-p" (parse-kitty-csi "112;5u") 'ctrl-p)
     (check-equal "Kitty CSI 116:84;6u decodes shifted ctrl-t" (parse-kitty-csi "116:84;6u") 'ctrl-t)
     (check-equal "Kitty CSI key release (:3) is ignored" (parse-kitty-csi "116;5:3u") #f)
     (check-equal "Kitty CSI Super modifier does not insert text" (parse-kitty-csi "116;9u") #f)
@@ -2484,7 +2485,7 @@
                                  (any (lambda (it) (and (eq? (vector-ref it 0) 'notice)
                                                         (str-contains? (vector-ref it 1) "Session budget reached")))
                                       (ts-items ts))
-                                 #t)))))))
+                                 #t))))))))
 
     ;; 18d-quater. /new alias, auto-scroll on Σ / file expansion, and double-Esc quit on empty prompt
     (let* ((ts (tui-state-new (load-config '()) 80 24 #f))
@@ -2517,7 +2518,76 @@
       (tui-handle-key! ts 'esc)
       (check-equal "first Esc on empty prompt arms quit without quitting" (ts-quit? ts) #f)
       (tui-handle-key! ts 'esc)
-      (check-equal "second Esc on empty prompt quits the harness" (ts-quit? ts) #t)))
+      (check-equal "second Esc on empty prompt quits the harness" (ts-quit? ts) #t))
+
+    ;; 18d-quinquies. Ctrl+P 3-stage Σ diff expansion (collapsed -> files -> expanded) + XOR click flips + persistence
+    (let* ((ts (tui-state-new (load-config '()) 80 24 #f))
+           (f-small (make-file-change "±" '("small.scm") "a1" "b1" 3 1 "- old\n+ new"))
+           (f-big   (make-file-change "±" '("big.scm")   "a1" "b1" 70 10 #f))
+           (ch (vector 'changes "a1" "b1" (list f-small f-big)))
+           (plain (lambda () (map strip-terminal-sequences (vector->list (tui-build-transcript-lines ts 80))))))
+      (set! *diff-detail* 0)
+      (tui-append-item! ts ch)
+      ;; Stage 0 (collapsed): only Σ header, no file rows
+      (let ((rows (plain)))
+        (check-true "stage 0 (collapsed) shows Σ header with ^P hint"
+                    (and (any (lambda (r) (and (str-contains? r "▸ Σ 2 files") (str-contains? r "^P"))) rows) #t))
+        (check-true "stage 0 (collapsed) hides file rows"
+                    (not (any (lambda (r) (str-contains? r "small.scm")) rows))))
+      ;; Ctrl+P -> Stage 1 (files / half-collapsed): Σ open, files folded, auto-scrolls, persisted as "files"
+      (ts-follow-end?-set! ts #f)
+      (tui-handle-key! ts 'ctrl-p)
+      (check-equal "first Ctrl+P enters stage 1 (files) and auto-scrolls"
+                   (list *diff-detail* (ts-follow-end? ts)) '(1 #t))
+      (check-equal "diffView=files persists in config.sexp"
+                   (begin (set! *diff-detail* 0) (load-config '()) *diff-detail*) 1)
+      (let ((rows (plain)))
+        (check-true "stage 1 shows ▾ Σ and folded file rows"
+                    (and (any (lambda (r) (str-contains? r "▾ Σ 2 files")) rows)
+                         (any (lambda (r) (str-contains? r "▸ ± small.scm")) rows)
+                         (any (lambda (r) (str-contains? r "▸ ± big.scm")) rows)
+                         #t))
+        (check-true "stage 1 does not show inline patches or PAGER offers yet"
+                    (and (not (any (lambda (r) (str-contains? r "+ new")) rows))
+                         (not (any (lambda (r) (str-contains? r "[p] $PAGER")) rows)))))
+      ;; Ctrl+P -> Stage 2 (expanded): small file patch inline, >50L file shows PAGER/EDITOR offer, active diff set
+      (ts-follow-end?-set! ts #f)
+      (tui-handle-key! ts 'ctrl-p)
+      (check-equal "second Ctrl+P enters stage 2 (expanded), auto-scrolls, and sets active diff file"
+                   (list *diff-detail* (ts-follow-end? ts) (eq? (ts-active-diff-file ts) f-small))
+                   '(2 #t #t))
+      (let ((rows (plain)))
+        (check-true "stage 2 expands small file patch inline"
+                    (and (any (lambda (r) (str-contains? r "▾ ± small.scm")) rows)
+                         (any (lambda (r) (str-contains? r "+ new")) rows) #t))
+        (check-true "stage 2 shows PAGER/EDITOR offer for oversized file"
+                    (and (any (lambda (r) (str-contains? r "[p] $PAGER")) rows) #t)))
+      ;; Clicking an expanded file in stage 2 folds just that file via XOR flip (and doesn't force follow-end)
+      (let* ((rows (plain))
+             (sr (let loop ((xs rows) (i 0))
+                   (cond ((null? xs) -1) ((str-contains? (car xs) "small.scm") i) (else (loop (cdr xs) (+ i 1)))))))
+        (ts-follow-end?-set! ts #f)
+        (tui-click-row! ts sr)
+        (check-equal "clicking open file in stage 2 folds it without auto-scrolling"
+                     (list (tui-file-open? ts f-small) (ts-follow-end? ts)) '(#f #f))
+        (check-true "folded file hides its patch while sibling remains open"
+                    (let ((rows2 (plain)))
+                      (and (any (lambda (r) (str-contains? r "▸ ± small.scm")) rows2)
+                           (any (lambda (r) (str-contains? r "[p] $PAGER")) rows2) #t))))
+      ;; Also verify tui-next-patch-file picks up unpatched small files in stage 2
+      (change-patch-set! f-small #f)
+      (tui-set-diff-detail! ts 2)
+      (check-true "tui-next-patch-file finds unpatched small file in stage 2"
+                  (eq? (tui-next-patch-file ts) f-small))
+      (check-true "tui-patch-wanted? respects expanded state in stage 2"
+                  (tui-patch-wanted? ts f-small))
+      ;; Ctrl+P -> wraps back to Stage 0 (collapsed) and persists "collapsed"
+      (tui-handle-key! ts 'ctrl-p)
+      (check-equal "third Ctrl+P wraps back to stage 0 (collapsed) and persists"
+                   (list *diff-detail* (begin (set! *diff-detail* 2) (load-config '()) *diff-detail*))
+                   '(0 0))
+      (check-true "stage 0 hides file rows again"
+                  (not (any (lambda (r) (str-contains? r "small.scm")) (plain)))))
 
     ;; 18e. Optional Linux Landlock vault-shield verification (when kernel supports Landlock)
     (when (sys-landlock-supported?)
