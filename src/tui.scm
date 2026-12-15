@@ -1540,12 +1540,14 @@
                   ;; Focus, progress/pointer VT state, askpass FIFO, egress gate, per-tool deltas & debug telemetry
                   focused? progress-state pointer? askpass ephemeral-secrets
                   egress-gate egress-allowed tool-delta-job active-diff-file
-                  last-tps last-frame-ms)
+                  last-tps last-frame-ms
+                  ;; /resume panel, cross-directory resume prompt, and /tree panel
+                  resume-panel dir-prompt tree-panel)
   tui-state?
   (cfg                ts-cfg)
   (cols               ts-cols               ts-cols-set!)
   (rows               ts-rows               ts-rows-set!)
-  (branch             ts-branch)
+  (branch             ts-branch             ts-branch-set!)
   (items              ts-items              ts-items-set!)
   (flips              ts-flips              ts-flips-set!)        ;; ((kind . item) ...): what a click has turned the other way
   (scroll-top         ts-scroll-top         ts-scroll-top-set!)
@@ -1624,7 +1626,10 @@
   (tool-delta-job     ts-tool-delta-job     ts-tool-delta-job-set!) ;; #f | (sj . tool-item)
   (active-diff-file   ts-active-diff-file   ts-active-diff-file-set!) ;; #f | file-change for Alt+P / Alt+E
   (last-tps           ts-last-tps           ts-last-tps-set!)       ;; #f | flonum tok/s of last completed run
-  (last-frame-ms      ts-last-frame-ms      ts-last-frame-ms-set!)) ;; flonum render duration in ms
+  (last-frame-ms      ts-last-frame-ms      ts-last-frame-ms-set!)  ;; flonum render duration in ms
+  (resume-panel       ts-resume-panel       ts-resume-panel-set!)   ;; #f | resume-panel-state
+  (dir-prompt         ts-dir-prompt         ts-dir-prompt-set!)     ;; #f | #(dir cwd exists? index)
+  (tree-panel         ts-tree-panel         ts-tree-panel-set!))    ;; #f | tree-panel-state
 
 (define (tui-state-new cfg cols rows branch)
   (make-tui-state cfg cols rows branch
@@ -1644,7 +1649,8 @@
                   #f #f #f (cons 0 0) 'unknown #f #f
                   #f '() (cons 0 '()) #f #f #f
                   #t 'clear #f #f '() #f '() #f #f
-                  #f 0.0))
+                  #f 0.0
+                  #f #f #f))
 
 ;; Notes: a few words at the bottom right of the transcript, on no ground of their own,
 ;; that go away by themselves. The newest is the lowest. flash-msg holds them as
@@ -1818,47 +1824,560 @@
                              (vector->list tcs))))))))))
     (reverse out)))
 
+(define (tui-install-session! ts ss)
+  (tui-cancel-active! ts #t)
+  (ts-steer-queue-set! ts '())
+  (ts-followup-queue-set! ts '())
+  (ts-session-set! ts ss)
+  (ts-flips-set! ts '())
+  (ts-items-set! ts (transcript->display-items (ss-items-vec ss) (ss-shell-name ss)))
+  (tui-clear-selection! ts)
+  (ts-follow-end?-set! ts #t)
+  (ts-dirty?-set! ts #t))
+
 (define (tui-resume! ts dir)
   (let ((ss (handle-exceptions _ #f (session-load! (ts-cfg ts) dir #t))))
     (if (not ss)
         (tui-append-item! ts (vector 'notice "Could not open that session." #t))
+        (tui-install-session! ts ss))))
+
+(define (tui-fork-from-dir! ts orig-dir)
+  (let ((ss (handle-exceptions _ #f (session-fork-from-dir! (ts-cfg ts) orig-dir #t))))
+    (if (not ss)
+        (tui-append-item! ts (vector 'notice "Could not fork that session." #t))
         (begin
-          (tui-cancel-active! ts #t)
-          (ts-steer-queue-set! ts '())
-          (ts-followup-queue-set! ts '())
-          (ts-session-set! ts ss)
-          (ts-flips-set! ts '())
-          (ts-items-set! ts (transcript->display-items (ss-items-vec ss) (ss-shell-name ss)))
-          (tui-clear-selection! ts)
-          (ts-follow-end?-set! ts #t)
-          (ts-dirty?-set! ts #t)))))
+          (tui-install-session! ts ss)
+          (tui-flash! ts (string-append "forked · " (session-id ss)) 1800)))))
+
+;; When resuming a session from another directory interactively, ask whether to
+;; chdir into the session's directory or fork it into the current directory.
+(define (tui-resume-or-ask-dir! ts dir)
+  (let* ((meta (session-read-meta dir))
+         (scwd (and meta (meta-str meta "cwd")))
+         (cur (current-directory)))
+    (if (and scwd (> (string-length scwd) 0) (not (string=? scwd cur)))
+        (let ((exists? (directory-exists? scwd)))
+          (tui-close-panels! ts)
+          (ts-dir-prompt-set! ts (vector dir scwd exists? (if exists? 0 1)))
+          (ts-dirty?-set! ts #t))
+        (tui-resume! ts dir))))
+
+;;; ---------------------------------------------------------------------------
+;;; /resume panel: Here / All tabs, Ctrl+N named toggle, path + name search,
+;;; and cross-directory resume / fork dock.
+;;; ---------------------------------------------------------------------------
+
+(define-record-type resume-panel-state
+  (make-resume-panel entries scope named-mode shown index query cwd)
+  resume-panel-state?
+  (entries    rp-entries)
+  (scope      rp-scope      rp-scope-set!)      ; 'here | 'all
+  (named-mode rp-named-mode rp-named-mode-set!) ; 'all | 'named | 'unnamed
+  (shown      rp-shown      rp-shown-set!)
+  (index      rp-index      rp-index-set!)
+  (query      rp-query      rp-query-set!)
+  (cwd        rp-cwd))
+
+(define (rp-refilter! rp)
+  (let* ((cwd (rp-cwd rp))
+         (scope (rp-scope rp))
+         (nmode (rp-named-mode rp))
+         (q (str-trim (rp-query rp)))
+         (by-scope (filter (lambda (e)
+                             (let* ((m (cdr e))
+                                    (ecwd (meta-str m "cwd"))
+                                    (named? (eq? (json-alist-ref m "named" #f) #t)))
+                               (and (or (eq? scope 'all) (string=? ecwd cwd))
+                                    (case nmode
+                                      ((named)   named?)
+                                      ((unnamed) (not named?))
+                                      (else      #t)))))
+                           (rp-entries rp)))
+         (filtered
+          (if (= (string-length q) 0)
+              by-scope
+              (let ((scored
+                     (filter-map
+                      (lambda (e)
+                        (let* ((m (cdr e))
+                               (ecwd (meta-str m "cwd"))
+                               (hay (string-append (meta-str m "name") " "
+                                                   (meta-str m "id") " "
+                                                   ecwd " " (shorten-home ecwd)))
+                               (sc (fuzzy-score q hay)))
+                          (and sc (cons sc e))))
+                      by-scope)))
+                (map cdr (sort scored (lambda (a b) (> (car a) (car b)))))))))
+    (rp-shown-set! rp filtered)
+    (rp-index-set! rp (if (null? filtered) 0 (min (rp-index rp) (- (length filtered) 1))))))
 
 (define (tui-open-resume-picker! ts)
   (tui-close-panels! ts)
-  (let ((now (now-epoch)) (entries (sessions-list)))
-    (define (choice e)
-      (let* ((m (cdr e)) (nm (meta-str m "name")))
-        (vector (car e) (terminal-label (if (string=? nm "") (meta-str m "id") nm))
-                (string-append (age-string (- now (meta-int m "updated" now))) " · "
-                               (number->string (meta-int m "turns" 0)) " turns · "
-                               (terminal-label (shorten-home (meta-str m "cwd")))) #f)))
-    (define (tab tab-idx named?)
-      (picker-open "Sessions"
-                   (filter-map (lambda (e)
-                                 (and (eq? named? (eq? (json-alist-ref (cdr e) "named" #f) #t)) (choice e)))
-                               entries)
-                   #f (lambda (dir)
-                        (ts-picker-set! ts #f)
-                        (when dir (tui-resume! ts dir))
-                        (ts-dirty?-set! ts #t))
-                   (cons '("Named" "Automatic") tab-idx)))
+  (let ((entries (sessions-list))
+        (cwd (current-directory)))
     (if (null? entries)
         (tui-append-item! ts (vector 'notice "No sessions yet." #f))
-        (let ((named (tab 0 #t))
-              (auto (tab 1 #f)))
-          (pk-other-tab-set! named auto)
-          (pk-other-tab-set! auto named)
-          (ts-picker-set! ts (if (null? (pk-all named)) auto named))))))
+        (let* ((has-here? (and (any (lambda (e) (string=? (meta-str (cdr e) "cwd") cwd)) entries) #t))
+               (rp (make-resume-panel entries (if has-here? 'here 'all) 'all '() 0 "" cwd)))
+          (rp-refilter! rp)
+          (ts-resume-panel-set! ts rp)
+          (ts-dirty?-set! ts #t)))))
+
+(define (rp-render rp width max-height)
+  (let* ((dim (lambda (s) (theme-fg 'dim s)))
+         (acc (lambda (s) (theme-fg 'accent s)))
+         (inner (max 10 (- width 2)))
+         (max-vis (max 1 (min 10 (- max-height 8))))
+         (shown (rp-shown rp))
+         (cnt (length shown))
+         (idx (if (= cnt 0) 0 (max 0 (min (rp-index rp) (- cnt 1)))))
+         (start (max 0 (min (- idx (quotient max-vis 2)) (max 0 (- cnt max-vis)))))
+         (end (min cnt (+ start max-vis)))
+         (vis (take (drop shown start) (max 0 (- end start))))
+         (now (now-epoch))
+         (scope (rp-scope rp))
+         (nmode (rp-named-mode rp))
+         (tab-idx (if (eq? scope 'here) 0 1))
+         (tab-rows (render-tab-bar "Sessions" '("Here" "All") tab-idx width))
+         (q (rp-query rp))
+         (badge (case nmode
+                  ((named)   (string-append "   " (theme-fg 'accent "named only")))
+                  ((unnamed) (string-append "   " (theme-fg 'muted "unnamed only")))
+                  (else      "")))
+         (qline (truncate-to-width
+                 (string-append " " (acc "┃ ")
+                                (if (= (string-length q) 0)
+                                    (string-append "\x1b[7m \x1b[27m" (dim "Filter name or path…"))
+                                    (string-append q "\x1b[7m \x1b[27m"))
+                                badge)
+                 width "…"))
+         (label-of (lambda (m)
+                     (let ((nm (meta-str m "name")))
+                       (terminal-label (if (string=? nm "") (meta-str m "id") nm)))))
+         (lbl-w (min (max 14 (if (null? vis) 14 (apply max (map (lambda (e) (visible-width (label-of (cdr e)))) vis))))
+                     (max 12 (quotient inner 2))))
+         (rows
+          (if (= cnt 0)
+              (list (string-append "   " (dim (if (and (eq? scope 'here) (= (string-length (str-trim q)) 0) (eq? nmode 'all))
+                                                  "No sessions in this directory (press tab for All)"
+                                                  "No matching sessions"))))
+              (let loop ((es vis) (i start) (out '()))
+                (if (null? es)
+                    (reverse out)
+                    (let* ((e (car es))
+                           (m (cdr e))
+                           (sel? (= i idx))
+                           (named? (eq? (json-alist-ref m "named" #f) #t))
+                           (ecwd (meta-str m "cwd"))
+                           (here? (string=? ecwd (rp-cwd rp)))
+                           (lbl (truncate-to-width (label-of m) lbl-w "…"))
+                           (pad (make-string (max 0 (- lbl-w (visible-width lbl))) #\space))
+                           (meta-parts
+                            (filter identity
+                                    (list (dim (age-string (- now (meta-int m "updated" now))))
+                                          (dim (string-append (number->string (meta-int m "turns" 0)) "t"))
+                                          (and named? (eq? nmode 'all) (theme-fg 'change "named"))
+                                          (and (eq? scope 'all)
+                                               (if here?
+                                                   (theme-fg 'success "here")
+                                                   (dim (terminal-label (shorten-home ecwd))))))))
+                           (desc (if (>= inner 32)
+                                     (string-append pad "   " (str-join meta-parts (dim " · ")))
+                                     "")))
+                      (loop (cdr es) (+ i 1)
+                            (cons (truncate-to-width
+                                   (string-append " " (if sel? (acc "› ") "  ")
+                                                  (if sel? (acc (theme-bold lbl)) lbl) desc)
+                                   width "…")
+                                  out)))))))
+         (n-hint (case nmode ((named) "named") ((unnamed) "unnamed") (else "all")))
+         (help (string-append "↑↓ move · tab here/all · ctrl+n " n-hint " · type to search · enter select · esc back")))
+    (wrap-panel-chrome
+     (append
+      (cons "" tab-rows)
+      (list qline "")
+      (if (> start 0) (list (string-append "     " (dim (string-append "↑ " (number->string start) " more")))) '())
+      rows
+      (if (< end cnt) (list (string-append "     " (dim (string-append "↓ " (number->string (- cnt end)) " more")))) '())
+      (list "" (truncate-to-width (string-append " " (dim help)) width "…")))
+     width)))
+
+(define (tui-handle-resume-panel-key! ts key)
+  (let* ((rp (ts-resume-panel ts))
+         (cnt (length (rp-shown rp))))
+    (cond
+      ((or (eq? key 'esc) (eq? key 'ctrl-c))
+       (ts-resume-panel-set! ts #f))
+      ((or (eq? key 'tab) (eq? key 'shift-tab))
+       (rp-scope-set! rp (if (eq? (rp-scope rp) 'here) 'all 'here))
+       (rp-index-set! rp 0)
+       (rp-refilter! rp))
+      ((eq? key 'ctrl-n)
+       (rp-named-mode-set! rp (case (rp-named-mode rp)
+                                ((all) 'named)
+                                ((named) 'unnamed)
+                                (else 'all)))
+       (rp-index-set! rp 0)
+       (rp-refilter! rp))
+      ((eq? key 'enter)
+       (if (> cnt 0)
+           (let ((dir (car (list-ref (rp-shown rp) (rp-index rp)))))
+             (ts-resume-panel-set! ts #f)
+             (tui-resume-or-ask-dir! ts dir))
+           (ts-resume-panel-set! ts #f)))
+      ((eq? key 'up)
+       (when (> cnt 0) (rp-index-set! rp (modulo (- (rp-index rp) 1) cnt))))
+      ((eq? key 'down)
+       (when (> cnt 0) (rp-index-set! rp (modulo (+ (rp-index rp) 1) cnt))))
+      ((eq? key 'page-up)
+       (when (> cnt 0) (rp-index-set! rp (max 0 (- (rp-index rp) 10)))))
+      ((eq? key 'page-down)
+       (when (> cnt 0) (rp-index-set! rp (min (- cnt 1) (+ (rp-index rp) 10)))))
+      ((eq? key 'ctrl-u)
+       (rp-query-set! rp "")
+       (rp-index-set! rp 0)
+       (rp-refilter! rp))
+      ((eq? key 'backspace)
+       (let ((q (rp-query rp)))
+         (when (> (string-length q) 0)
+           (rp-query-set! rp (substring q 0 (utf8-prev-index q (string-length q))))
+           (rp-index-set! rp 0)
+           (rp-refilter! rp))))
+      ((string? key)
+       (rp-query-set! rp (string-append (rp-query rp) key))
+       (rp-index-set! rp 0)
+       (rp-refilter! rp)))
+    (ts-dirty?-set! ts #t)))
+
+(define (dir-prompt-render ts width)
+  (let* ((dp (ts-dir-prompt ts))
+         (scwd (terminal-label (vector-ref dp 1)))
+         (exists? (vector-ref dp 2))
+         (idx (vector-ref dp 3))
+         (cur (terminal-label (current-directory)))
+         (dim (lambda (s) (theme-fg 'dim s)))
+         (acc (lambda (s) (theme-fg 'accent s)))
+         (row0 (string-append " " (if (= idx 0) (acc "› ") "  ")
+                              (cond
+                                ((not exists?) (dim (string-append "Session directory: " scwd " (missing)")))
+                                ((= idx 0) (acc (string-append "Session directory: " scwd)))
+                                (else (theme-fg 'text (string-append "Session directory: " scwd))))))
+         (row1 (string-append " " (if (= idx 1) (acc "› ") "  ")
+                              (if (= idx 1)
+                                  (acc (string-append "Current directory: " cur))
+                                  (theme-fg 'text (string-append "Current directory: " cur)))
+                              (dim " (fork: new session ID, original kept)"))))
+    (wrap-panel-chrome
+     (map (lambda (l) (truncate-to-width l width "…"))
+          (list ""
+                (string-append " " (theme-fg 'strong (theme-bold "Resume in which directory?")))
+                ""
+                row0
+                row1
+                ""
+                (string-append " " (dim "↑↓ navigate · enter select · esc cancel"))))
+     width)))
+
+(define (tui-handle-dir-prompt-key! ts key)
+  (let* ((dp (ts-dir-prompt ts))
+         (dir (vector-ref dp 0))
+         (scwd (vector-ref dp 1))
+         (exists? (vector-ref dp 2))
+         (idx (vector-ref dp 3)))
+    (cond
+      ((or (eq? key 'esc) (eq? key 'ctrl-c))
+       (ts-dir-prompt-set! ts #f))
+      ((or (eq? key 'up) (eq? key 'down) (eq? key 'tab))
+       (vector-set! dp 3 (if (= idx 0) 1 0)))
+      ((eq? key 'enter)
+       (if (= idx 0)
+           (if (not exists?)
+               (tui-flash! ts "directory no longer exists" 1800 #t)
+               (let ((ok? (handle-exceptions _ #f (change-directory scwd) #t)))
+                 (if (not ok?)
+                     (tui-flash! ts "could not enter directory" 1800 #t)
+                     (begin
+                       (ts-dir-prompt-set! ts #f)
+                       (ts-branch-set! ts (fast-git-branch))
+                       (ts-vcs-set! ts 'unknown)
+                       (when (tty-isatty?) (tty-write-all (tui-osc7-seq)))
+                       (tui-resume! ts dir)
+                       (tui-flash! ts (string-append "resumed · " (shorten-home scwd)) 1800)))))
+           (begin
+             (ts-dir-prompt-set! ts #f)
+             (tui-fork-from-dir! ts dir)))))
+    (ts-dirty?-set! ts #t)))
+
+;;; ---------------------------------------------------------------------------
+;;; /tree panel (Esc Esc on empty idle prompt): non-destructive branch & fork
+;;; ---------------------------------------------------------------------------
+
+(define-record-type tree-panel-state
+  (make-tree-panel filter rows shown index query)
+  tree-panel-state?
+  (filter trp-filter trp-filter-set!)  ; 'all | 'prompts | 'branches
+  (rows   trp-rows   trp-rows-set!)    ; list of #(node prefix active? head? leaf? branch-here?)
+  (shown  trp-shown  trp-shown-set!)
+  (index  trp-index  trp-index-set!)
+  (query  trp-query  trp-query-set!))
+
+(define (tree-build-rows nodes head filter-mode)
+  (let ((kids-ht (make-hash-table =)))
+    (for-each (lambda (n)
+                (let ((p (tn-parent n)))
+                  (hash-table-set! kids-ht p (cons n (hash-table-ref/default kids-ht p '())))))
+              nodes)
+    (define (children-of id) (reverse (hash-table-ref/default kids-ht id '())))
+    (let* ((roots (children-of 0))
+           (active-chain (or (tree-chain nodes head #f) '()))
+           (active-ids (map tn-id active-chain))
+           (has-branches? (or (> (length roots) 1)
+                              (and (any (lambda (n) (> (length (children-of (tn-id n))) 1)) nodes) #t)))
+           (out '()))
+      (define (walk kids guides)
+        (let ((len (length kids)))
+          (let loop ((ks kids) (i 0))
+            (when (pair? ks)
+              (let* ((n (car ks))
+                     (id (tn-id n))
+                     (last? (= i (- len 1)))
+                     (branch-here? (> len 1))
+                     (prefix (cond
+                               ((not has-branches?) "")
+                               (branch-here? (string-append guides (if last? "└─ " "├─ ")))
+                               (else guides)))
+                     (next-guides (cond
+                                    ((not has-branches?) "")
+                                    (branch-here? (string-append guides (if last? "   " "│  ")))
+                                    (else guides)))
+                     (sub (children-of id))
+                     (leaf? (null? sub))
+                     (head? (= id head))
+                     (active? (and (memv id active-ids) #t))
+                     (branch-point? (> (length sub) 1))
+                     (keep? (case filter-mode
+                              ((prompts)  (or (eq? (tn-kind n) 'user) branch-point? head? leaf?))
+                              ((branches) (or branch-point? branch-here? head? leaf?))
+                              (else #t))))
+                (when keep?
+                  (set! out (cons (vector n prefix active? head? leaf? branch-here?) out)))
+                (walk sub next-guides)
+                (loop (cdr ks) (+ i 1)))))))
+      (walk roots "")
+      (reverse out))))
+
+(define (trp-refilter! tp ss #!optional (prefer-id #f))
+  (let* ((rows (tree-build-rows (ss-tree-nodes ss) (ss-tree-head ss) (trp-filter tp)))
+         (q (str-trim (trp-query tp)))
+         (filtered
+          (if (= (string-length q) 0)
+              rows
+              (let ((scored
+                     (filter-map
+                      (lambda (r)
+                        (let* ((n (vector-ref r 0))
+                               (hay (string-append (symbol->string (tn-kind n)) " " (tn-label n)))
+                               (sc (fuzzy-score q hay)))
+                          (and sc (cons sc r))))
+                      rows)))
+                (map cdr (sort scored (lambda (a b) (> (car a) (car b))))))))
+         (find-id (lambda (target)
+                    (and target
+                         (let loop ((xs filtered) (i 0))
+                           (cond ((null? xs) #f)
+                                 ((= (tn-id (vector-ref (car xs) 0)) target) i)
+                                 (else (loop (cdr xs) (+ i 1)))))))))
+    (trp-rows-set! tp rows)
+    (trp-shown-set! tp filtered)
+    (trp-index-set! tp (or (find-id prefer-id)
+                           (and (= (string-length q) 0) (find-id (ss-tree-head ss)))
+                           (if (null? filtered) 0 (min (trp-index tp) (- (length filtered) 1)))))))
+
+(define (tui-open-tree-panel! ts)
+  (let ((ss (ts-session ts)))
+    (cond
+      ((not (eq? (ts-phase ts) 'idle))
+       (tui-flash! ts "wait for the run to finish" 1400))
+      ((not ss)
+       (tui-flash! ts "no turns yet" 1400))
+      (else
+       (tui-take-up-edit! ts ss)
+       (session-tree-sync! ss)
+       (if (null? (ss-tree-nodes ss))
+           (tui-flash! ts "no turns yet" 1400)
+           (begin
+             (tui-close-panels! ts)
+             (let ((tp (make-tree-panel 'all '() '() 0 "")))
+               (trp-refilter! tp ss (ss-tree-head ss))
+               (ts-tree-panel-set! ts tp)
+               (ts-dirty?-set! ts #t))))))))
+
+(define (trp-render tp width max-height)
+  (let* ((dim (lambda (s) (theme-fg 'dim s)))
+         (acc (lambda (s) (theme-fg 'accent s)))
+         (max-vis (max 1 (min 12 (- max-height 8))))
+         (shown (trp-shown tp))
+         (cnt (length shown))
+         (idx (if (= cnt 0) 0 (max 0 (min (trp-index tp) (- cnt 1)))))
+         (start (max 0 (min (- idx (quotient max-vis 2)) (max 0 (- cnt max-vis)))))
+         (end (min cnt (+ start max-vis)))
+         (vis (take (drop shown start) (max 0 (- end start))))
+         (tab-idx (case (trp-filter tp) ((all) 0) ((prompts) 1) (else 2)))
+         (tab-rows (render-tab-bar "Tree" '("All" "Prompts" "Branches") tab-idx width))
+         (q (trp-query tp))
+         (pos-str (if (> cnt 0)
+                      (string-append "   " (dim (string-append "(" (number->string (+ idx 1)) "/" (number->string cnt) ")")))
+                      ""))
+         (qline (truncate-to-width
+                 (string-append " " (acc "┃ ")
+                                (if (= (string-length q) 0)
+                                    (string-append "\x1b[7m \x1b[27m" (dim "Search…"))
+                                    (string-append q "\x1b[7m \x1b[27m"))
+                                pos-str)
+                 width "…"))
+         (rows
+          (if (= cnt 0)
+              (list (string-append "   " (dim "No matching turns")))
+              (let loop ((rs vis) (i start) (out '()))
+                (if (null? rs)
+                    (reverse out)
+                    (let* ((r (car rs))
+                           (n (vector-ref r 0))
+                           (pfx (vector-ref r 1))
+                           (head? (vector-ref r 3))
+                           (leaf? (vector-ref r 4))
+                           (sel? (= i idx))
+                           (kind (tn-kind n))
+                           (lbl (terminal-label (tn-label n)))
+                           (glyph (case kind
+                                    ((user)      (theme-fg 'accent "┃ "))
+                                    ((tool)      (string-append (theme-fg (if (tn-err? n) 'error 'success)
+                                                                          (if (tn-err? n) "× " "▪ "))
+                                                                (dim "$ ")))
+                                    ((edit)      (theme-fg 'change "✎ "))
+                                    (else        (dim "· "))))
+                           (tag (cond
+                                  (head? (theme-fg 'success "current"))
+                                  (leaf? (theme-fg 'change "branch"))
+                                  (else  "")))
+                           (tag-w (visible-width tag))
+                           (lead (string-append " " (if sel? (acc "› ") "  ") (dim pfx) glyph))
+                           (lead-w (visible-width lead))
+                           (room (max 6 (- width lead-w (if (> tag-w 0) (+ tag-w 3) 1))))
+                           (body-txt (truncate-to-width (if (string=? lbl "") (symbol->string kind) lbl) room "…"))
+                           (styled-body (cond
+                                          (sel? (acc (theme-bold body-txt)))
+                                          ((eq? kind 'user) (theme-fg 'strong body-txt))
+                                          ((eq? kind 'tool) (theme-fg (if (tn-err? n) 'strong 'tool-title) body-txt))
+                                          ((eq? kind 'edit) (theme-fg 'change body-txt))
+                                          (else (theme-fg 'muted body-txt))))
+                           (left (string-append lead styled-body))
+                           (full (if (> tag-w 0)
+                                     (string-append left
+                                                    (make-string (max 2 (- width 1 tag-w (visible-width left))) #\space)
+                                                    tag)
+                                     left)))
+                      (loop (cdr rs) (+ i 1)
+                            (cons (truncate-to-width full width "…") out)))))))
+         (help "↑↓ move · ←→ branch · tab filter · type to search · enter branch · ctrl+f fork · esc back"))
+    (wrap-panel-chrome
+     (append
+      (cons "" tab-rows)
+      (list qline "")
+      (if (> start 0) (list (string-append "     " (dim (string-append "↑ " (number->string start) " more")))) '())
+      rows
+      (if (< end cnt) (list (string-append "     " (dim (string-append "↓ " (number->string (- cnt end)) " more")))) '())
+      (list "" (truncate-to-width (string-append " " (dim help)) width "…")))
+     width)))
+
+(define (tui-tree-apply! ts node fork?)
+  (let* ((ss (ts-session ts))
+         (ed (ts-editor ts))
+         (is-user? (eq? (tn-kind node) 'user))
+         (target-id (if is-user? (tn-parent node) (tn-id node)))
+         (prefill (and is-user? (or (tn-text node) (tn-label node)))))
+    (ts-tree-panel-set! ts #f)
+    (if fork?
+        (let ((new-ss (handle-exceptions _ #f (session-fork-at-node! (ts-cfg ts) ss target-id #t))))
+          (if (not new-ss)
+              (tui-append-item! ts (vector 'notice "Could not fork from that turn." #t))
+              (begin
+                (tui-install-session! ts new-ss)
+                (when prefill
+                  (ed-text-set! ed prefill)
+                  (ed-cursor-set! ed (string-length prefill))
+                  (tui-absorb-shell-prefix! ts))
+                (tui-flash! ts (string-append "forked · " (session-id new-ss)) 1800))))
+        (if (and (not is-user?) (= target-id (ss-tree-head ss)))
+            (ts-dirty?-set! ts #t)
+            (if (not (handle-exceptions _ #f (session-tree-checkout! ss target-id)))
+                (tui-append-item! ts (vector 'notice "Could not switch to that turn." #t))
+                (begin
+                  (ts-flips-set! ts '())
+                  (ts-items-set! ts (transcript->display-items (ss-items-vec ss) (ss-shell-name ss)))
+                  (tui-clear-selection! ts)
+                  (ts-follow-end?-set! ts #t)
+                  (if prefill
+                      (begin
+                        (ed-text-set! ed prefill)
+                        (ed-cursor-set! ed (string-length prefill))
+                        (tui-absorb-shell-prefix! ts)
+                        (tui-flash! ts "tree · rewound to prompt" 1600))
+                      (tui-flash! ts "tree · branched" 1600))))))))
+
+(define (tui-handle-tree-panel-key! ts key)
+  (let* ((tp (ts-tree-panel ts))
+         (ss (ts-session ts))
+         (shown (trp-shown tp))
+         (cnt (length shown))
+         (sel-id (and (> cnt 0) (tn-id (vector-ref (list-ref shown (trp-index tp)) 0)))))
+    (define (jump-branch! dir)
+      (when (> cnt 0)
+        (let* ((cur (trp-index tp))
+               (tip? (lambda (i)
+                       (let ((r (list-ref shown i)))
+                         (or (vector-ref r 3) (vector-ref r 4))))))
+          (let loop ((step 1))
+            (when (< step cnt)
+              (let ((j (modulo (+ cur (* dir step)) cnt)))
+                (if (tip? j)
+                    (trp-index-set! tp j)
+                    (loop (+ step 1)))))))))
+    (cond
+      ((or (eq? key 'esc) (eq? key 'ctrl-c))
+       (ts-tree-panel-set! ts #f))
+      ((eq? key 'tab)
+       (trp-filter-set! tp (case (trp-filter tp) ((all) 'prompts) ((prompts) 'branches) (else 'all)))
+       (trp-refilter! tp ss sel-id))
+      ((eq? key 'shift-tab)
+       (trp-filter-set! tp (case (trp-filter tp) ((all) 'branches) ((branches) 'prompts) (else 'all)))
+       (trp-refilter! tp ss sel-id))
+      ((or (eq? key 'enter) (eq? key 'ctrl-f))
+       (if (> cnt 0)
+           (tui-tree-apply! ts (vector-ref (list-ref shown (trp-index tp)) 0) (eq? key 'ctrl-f))
+           (ts-tree-panel-set! ts #f)))
+      ((eq? key 'up)
+       (when (> cnt 0) (trp-index-set! tp (modulo (- (trp-index tp) 1) cnt))))
+      ((eq? key 'down)
+       (when (> cnt 0) (trp-index-set! tp (modulo (+ (trp-index tp) 1) cnt))))
+      ((eq? key 'left)  (jump-branch! -1))
+      ((eq? key 'right) (jump-branch! 1))
+      ((eq? key 'page-up)
+       (when (> cnt 0) (trp-index-set! tp (max 0 (- (trp-index tp) 10)))))
+      ((eq? key 'page-down)
+       (when (> cnt 0) (trp-index-set! tp (min (- cnt 1) (+ (trp-index tp) 10)))))
+      ((eq? key 'ctrl-u)
+       (trp-query-set! tp "")
+       (trp-refilter! tp ss sel-id))
+      ((eq? key 'backspace)
+       (let ((q (trp-query tp)))
+         (when (> (string-length q) 0)
+           (trp-query-set! tp (substring q 0 (utf8-prev-index q (string-length q))))
+           (trp-refilter! tp ss sel-id))))
+      ((string? key)
+       (trp-query-set! tp (string-append (trp-query tp) key))
+       (trp-refilter! tp ss)))
+    (ts-dirty?-set! ts #t)))
 
 (define (tui-ensure-session! ts)
   (or (ts-session ts)
@@ -1867,7 +2386,9 @@
         ss)))
 
 (define (tui-any-panel-open? ts)
-  (or (ts-picker ts) (ts-model-panel ts) (ts-thinking-panel ts) (ts-jobs-panel ts) (ts-settings ts)))
+  (or (ts-picker ts) (ts-model-panel ts) (ts-thinking-panel ts)
+      (ts-jobs-panel ts) (ts-settings ts)
+      (ts-resume-panel ts) (ts-dir-prompt ts) (ts-tree-panel ts)))
 
 (define (tui-close-panels! ts)
   (when (ts-model-panel ts)
@@ -1876,7 +2397,10 @@
   (ts-thinking-panel-set! ts #f)
   (ts-jobs-panel-set! ts #f)
   (ts-settings-set! ts #f)
-  (ts-picker-set! ts #f))
+  (ts-picker-set! ts #f)
+  (ts-resume-panel-set! ts #f)
+  (ts-dir-prompt-set! ts #f)
+  (ts-tree-panel-set! ts #f))
 
 (define (tui-has-queued? ts)
   (or (pair? (ts-steer-queue ts)) (pair? (ts-followup-queue ts))))
@@ -2077,6 +2601,7 @@
     ("/login"      "[provider]" "sign in")
     ("/logout"     "[provider]" "sign out")
     ("/resume"     "[id]"       "open another session")
+    ("/tree"       ""           "branch or fork from an earlier turn")
     ("/name"       "[text]"     "name this session")
     ("/new"        ""           "start a new session")
     ("/clear"      ""           "start a new session")
@@ -3692,7 +4217,8 @@
                 (string-append
                  "`enter` send. while it works: steer, lands after the running command\n"
                  "`alt+enter` queue for when it is done · `up` take queued messages back\n"
-                 "`esc` cancel · `esc` or `ctrl+c` twice to leave\n"
+                 "`esc` cancel · `esc` twice on empty prompt: session tree (`/tree`)\n"
+                 "`ctrl+c` clear prompt (twice to leave) · `ctrl+d` leave\n"
                  "`ctrl+o` cycle commands: collapsed · compact · expanded · `ctrl+t` toggle thoughts\n"
                  "`ctrl+p` cycle `Σ` diffs: collapsed · files · expanded\n"
                  "click a command for output & file delta, or `Σ` for post-turn diffs\n"
@@ -3746,8 +4272,10 @@
            (tui-open-resume-picker! ts)
            (let ((dir (session-find arg)))
              (if dir
-                 (tui-resume! ts dir)
+                 (tui-resume-or-ask-dir! ts dir)
                  (tui-append-item! ts (vector 'notice (string-append "No session matches `" arg "`") #t))))))
+      ((string=? cmd "/tree")
+       (tui-open-tree-panel! ts))
       ((string=? cmd "/name")
        (let ((ss (tui-ensure-session! ts)))
          (if (> (string-length arg) 0)
@@ -4185,6 +4713,12 @@
      (values (jp-render ts cols (max 8 (- rows 2))) #f #f))
     ((ts-settings ts)
      (values (settings-render ts cols) #f #f))
+    ((ts-dir-prompt ts)
+     (values (dir-prompt-render ts cols) #f #f))
+    ((ts-resume-panel ts)
+     (values (rp-render (ts-resume-panel ts) cols (max 8 (- rows 2))) #f #f))
+    ((ts-tree-panel ts)
+     (values (trp-render (ts-tree-panel ts) cols (max 8 (- rows 2))) #f #f))
     ((ts-picker ts)
      (values (picker-render (ts-picker ts) cols (max 5 (- rows 2)) now) #f #f))
     (else
@@ -4686,6 +5220,12 @@
      (tui-handle-jobs-panel-key! ts key))
     ((ts-settings ts)
      (tui-handle-settings-key! ts key))
+    ((ts-dir-prompt ts)
+     (tui-handle-dir-prompt-key! ts key))
+    ((ts-resume-panel ts)
+     (tui-handle-resume-panel-key! ts key))
+    ((ts-tree-panel ts)
+     (tui-handle-tree-panel-key! ts key))
     ((ts-picker ts)
      (tui-handle-picker-key! ts key))
     (else
@@ -4721,10 +5261,14 @@
               (if (and (pair? (ts-ctrl-c-ms ts))
                        (eq? (car (ts-ctrl-c-ms ts)) 'esc)
                        (<= (- (now-ms) (cdr (ts-ctrl-c-ms ts))) 1500))
-                  (ts-quit?-set! ts #t)
                   (begin
+                    (ts-ctrl-c-ms-set! ts #f)
+                    (tui-open-tree-panel! ts))
+                  (when (let ((ss (ts-session ts)))
+                          (and ss (or (pair? (ss-tree-nodes ss))
+                                      (> (vector-length (ss-items-vec ss)) 0))))
                     (ts-ctrl-c-ms-set! ts (cons 'esc (now-ms)))
-                    (tui-flash! ts "esc again to quit" 1500))))))
+                    (tui-flash! ts "esc again for tree" 1500))))))
           ((eq? key 'ctrl-l)
            (tui-open-models-panel! ts ""))
           ((eq? key 'ctrl-g)
@@ -4892,6 +5436,7 @@
                ((103 71) 'ctrl-g)
                ((107 75) 'ctrl-k)
                ((108 76) 'ctrl-l)
+               ((110 78) 'ctrl-n)
                ((111 79) 'ctrl-o)
                ((112 80) 'ctrl-p)
                ((115 83) 'ctrl-s)
@@ -4950,7 +5495,11 @@
                          (tui-handle-askpass-key! ts (str-replace-all norm "\n" "")))
                         ((ts-secret ts)
                          (tui-handle-secret-key! ts (str-replace-all norm "\n" "")))
-                        ((or (ts-jobs-panel ts) (ts-settings ts) (ts-egress-gate ts)) #f)
+                        ((or (ts-jobs-panel ts) (ts-settings ts) (ts-egress-gate ts) (ts-dir-prompt ts)) #f)
+                        ((ts-resume-panel ts)
+                         (tui-handle-resume-panel-key! ts (str-replace-all norm "\n" " ")))
+                        ((ts-tree-panel ts)
+                         (tui-handle-tree-panel-key! ts (str-replace-all norm "\n" " ")))
                         ((ts-model-panel ts)
                          (tui-handle-model-panel-key! ts (str-replace-all norm "\n" " ")))
                         ((ts-picker ts)
@@ -5038,6 +5587,12 @@
                           ((#\C) (tui-handle-key! ts 'right))
                           ((#\D) (tui-handle-key! ts 'left)))
                         (loop))))
+                   ((char=? (string-ref buf 1) #\escape)
+                    ;; Double Esc arriving in the same read chunk (non-Kitty terminals)
+                    (ts-in-buf-set! ts (substring buf 1))
+                    (ts-esc-pending-ms-set! ts #f)
+                    (tui-handle-key! ts 'esc)
+                    (loop))
                    (else
                     ;; Alt+key
                     (let ((c1 (string-ref buf 1)))
@@ -5069,6 +5624,7 @@
                 ((= b0 11) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-k) (loop))
                 ((= b0 12) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-l) (loop))
                 ((= b0 13) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'enter) (loop))
+                ((= b0 14) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-n) (loop))
                 ((= b0 15) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-o) (loop))
                 ((= b0 16) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-p) (loop))
                 ((= b0 19) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-s) (loop))
@@ -5207,8 +5763,7 @@
                     (not (ts-reverted-once? ts))
                     (> (vector-length (ss-prev-items-vec ss)) 0))
                (ts-reverted-once?-set! ts #t)
-               (ss-items-vec-set! ss (ss-prev-items-vec ss))
-               (session-write-transcript! ss)
+               (session-rollback-transcript! ss)
                (tui-append-item! ts (vector 'notice "API rejected edited transcript.json (HTTP 400); reverted automatically and retrying." #t))
                (tui-start-llm-turn! ts))
               ;; refused as too long: start over from a pointer to the record, and ask again

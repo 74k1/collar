@@ -50,7 +50,7 @@ collar kill $n                                 # the job and everything it start
 - exit status: 0 answered, 1 failed.
 - everything is a file:
   `~/.config/collar/config.sexp`,
-  `~/.local/state/collar/sessions/<id>/{transcript,meta}.json`,
+  `~/.local/state/collar/sessions/<id>/{transcript,tree,meta}.json`,
   `~/.local/state/collar/jobs/<n>/{cmd,session,pid,log,rc,wake}`.
 
 `man/collar.1` is the reference: `man -l man/collar.1`.
@@ -81,7 +81,7 @@ Thoughts appear dimmed inline with `⬩` and commands appear as compact one-line
 | `Enter` | send. While it works: steer, delivered after the running command |
 | `Alt+Enter` | queue for when the run is over |
 | `Up`, `Alt+Up` | take queued messages back into the prompt |
-| `Esc` | cancel the run; twice on an empty prompt to leave |
+| `Esc` | cancel the run; twice on an empty idle prompt to open `/tree` |
 | `Tab` | complete the command being typed; in panels, switch tabs; in shell mode, complete from `!` history |
 | `Ctrl+G` | write the prompt in `$VISUAL` or `$EDITOR` |
 | `Ctrl+V` | attach the image on the clipboard |
@@ -103,7 +103,7 @@ the start of the line leaves the mode.
 
 **Commands.** Type `/` and the commands are listed above the prompt with what each does;
 `Tab` completes, and `Enter` runs the one the list points at, so `/lo` and `Enter` is
-`/login`: `/models`, `/thinking`, `/login`, `/logout`, `/resume [id]`, `/name [text]`,
+`/login`: `/models`, `/thinking`, `/login`, `/logout`, `/resume [id]`, `/tree`, `/name [text]`,
 `/new`, `/clear`, `/jobs`, `/settings`, `/debug`, `/transcript`, `/help`, `/quit`.
 
 **Changes.** Collar snapshots the working tree via a strictly read-only Git object-store overlay inside `$COLLAR_SESSION/snap/` — it never invokes `jj`, never mutates `.git` or `.jj`, and never triggers GPG signing. Beneath the final answer, `Σ N files  +A -D` summarizes net edits; expanding an individual command also shows its per-tool file delta. Patches render with [Difftastic](https://difftastic.wilfred.me.uk/) (`difft`) by default when on `PATH` (falling back to colorized unified diff). Files exceeding 50 changed lines offer `[p] $PAGER`, `[e] $EDITOR`, or `[show inline]` instead of flooding scrollback. The model receives none of this.
@@ -162,8 +162,8 @@ conversation. If you used `--session` outside the session list, the command uses
 absolute directory path instead of an ID.
 
 The first prompt supplies the session name unless you set it with `/name`.
-In `/resume`, press `Tab` to switch between **Named** and **Automatic** without losing
-your filter. Older sessions without a recorded naming method appear under **Automatic**.
+In `/resume`, press `Tab` to switch between **Here** (this directory) and **All** (every directory) without losing your filter, press `Ctrl+N` to toggle explicitly named vs. unnamed sessions, and type to match either name or path. Resuming a session from another directory lets you either `cd` into the session's directory or fork it into a new session in the current directory (keeping the original untouched).
+Press `Esc` twice on an empty idle prompt (or run `/tree`) to browse turns and branches stored in sidecar `tree.json` (keeping `transcript.json` flat and provider-native): `Tab` filters `All` / `Prompts` / `Branches`, `Enter` rewinds or switches branches non-destructively (reloading user prompts into the editor), and `Ctrl+F` forks from that turn into a new standalone session.
 `collar -c` continues the latest one started in this directory, `collar -c <id>` a
 particular one (an id, the tail of an id, or a name), and `collar --resume` asks which.
 If a shell command runs `collar -p`, the child gets its own transcript and meter by default (add `--ephemeral --no-tools` for fast RLM fan-out workers); its USD spend rolls up into the parent session's cost total and budget guard via `COLLAR_COST_FILE`.

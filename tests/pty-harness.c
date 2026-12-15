@@ -317,6 +317,33 @@ static int run_smoke(char **argv) {
         goto fail;
     }
 
+    /* Esc Esc on empty idle prompt opens /tree with All/Prompts/Branches tabs */
+    len = 0; buf[0] = '\0';
+    write_all(master, "\x1b[27u\x1b[27u");
+    if (!read_until(master, buf, 262144, &len, "Branches", 2000) || !strstr(buf, "ctrl+f fork")) {
+        fprintf(stderr, "smoke FAIL: Esc Esc did not open /tree panel\n");
+        goto fail;
+    }
+    write_all(master, "\x1b[27u");
+    usleep(80000);
+
+    /* /resume opens Here/All tabs and Ctrl+N toggles named filter */
+    len = 0; buf[0] = '\0';
+    write_all(master, "/resume\r");
+    if (!read_until(master, buf, 262144, &len, "test-session", 2000) ||
+        !strstr(buf, "Here") || !strstr(buf, "All")) {
+        fprintf(stderr, "smoke FAIL: /resume did not render Here/All tabs with test-session\n");
+        goto fail;
+    }
+    len = 0; buf[0] = '\0';
+    write_all(master, "\x0e");
+    if (!read_until(master, buf, 262144, &len, "named only", 2000)) {
+        fprintf(stderr, "smoke FAIL: Ctrl+N in /resume did not toggle named filter\n");
+        goto fail;
+    }
+    write_all(master, "\x1b[27u");
+    usleep(80000);
+
     /* Clean exit via /quit */
     len = 0; buf[0] = '\0';
     write_all(master, "/quit\r");
