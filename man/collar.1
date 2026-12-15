@@ -25,6 +25,8 @@
 .Op Fl -json
 .Nm
 .Cm bg
+.Op Fl w | Fl -wake
+.Op Fl m Ar note
 .Ar command
 .Nm
 .Cm jobs
@@ -200,10 +202,23 @@ separated by tabs.
 With
 .Fl -json ,
 one object per line.
-.It Cm bg Ar command
+.It Cm bg Oo Fl w | Fl -wake Oc Oo Fl m Ar note Oc Ar command
 Start
 .Ar command
 in the background and print its number.
+With
+.Fl w
+.Pq or Fl -wake ,
+or
+.Fl m Ar note
+.Pq which implies Fl w ,
+the owning interactive session wakes automatically when the job exits (or queues a
+follow-up if already busy) with its exit status, optional
+.Ar note ,
+and redacted log tail, subject to any active
+.Fl -budget .
+Useful for waiting on slow builds or scheduling delayed self-checks
+.Pq e.g., Li collar bg -w -m 'check deploy' 'sleep 180' .
 One word is a command line, and the shell runs it.
 Several words are a program and its arguments and are run as they are, as
 after

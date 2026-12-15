@@ -2404,6 +2404,76 @@
         (tui-handle-slash! ts "/debug")
         (check-equal "/debug toggles back off" *debug-view?* #f)))
 
+    ;; 18d-ter. Background job --wake / -w [-m note] (opt-in session wakeups)
+    (let* ((cfg (load-config '()))
+           (_ (apply-config-sexp! cfg
+                '(collar-config-v1
+                   (default-provider . "remote")
+                   (default-model . "m")
+                   (providers . (("remote" . (("baseUrl" . "https://api.example.com/v1")
+                                              ("api" . "openai-chat")
+                                              ("apiKey" . "sk-ant-own-wake-key-99999999")
+                                              ("models" . ("m")))))))))
+           (ts (tui-state-new cfg 80 24 #f))
+           (ss (tui-ensure-session! ts))
+           (sdir (ss-dir ss)))
+      (set-environment-variable! "COLLAR_SESSION" sdir)
+      ;; Start a wake job with -m note printing a secret & normal line
+      (let* ((out (with-output-to-string
+                    (lambda ()
+                      (bg-main (list "-w" "-m" "check deploy"
+                                     "printf 'ready\\nAWS=AKIA9X8W7V6U5T4S3R2Q\\n'")))))
+             (wid (string->number (str-trim out)))
+             (plain-out (with-output-to-string (lambda () (bg-main (list "echo quiet-bg")))))
+             (pid2 (string->number (str-trim plain-out))))
+        (unset-environment-variable! "COLLAR_SESSION")
+        (check-true "collar bg -w -m starts a wake job" (and wid #t))
+        (when (and wid pid2)
+          (wait-main (list "-t" "5" (number->string wid) (number->string pid2)))
+          (let ((wj (job-read wid))
+                (pj (job-read pid2)))
+            (check-equal "wake job carries its -m note" (job-wake wj) "check deploy")
+            (check-equal "normal bg job has wake = #f" (job-wake pj) #f)
+            (let ((msg (tui-build-job-wake-message ts ss wj)))
+              (check-true "wake message includes job id, exit 0, note, log path, and output"
+                          (and (str-contains? msg (string-append "[job #" (number->string wid) " exit 0"))
+                               (str-contains? msg "note: check deploy")
+                               (str-contains? msg "ready")
+                               (str-contains? msg "/log")))
+              (check-true "wake message fails closed and redacts secrets on remote URLs"
+                          (and (not (str-contains? msg "AKIA9X8W7V6U5T4S3R2Q"))
+                               (str-contains? msg "[redacted: AWS access key]"))))
+            ;; Simulate busy session: tui-jobs-tick! queues the wake job as a follow-up, ignores plain job
+            (ts-phase-set! ts 'streaming)
+            (ts-jobs-set! ts (cons 0 2))
+            (tui-jobs-tick! ts (+ (now-ms) 2000))
+            (check-equal "busy session queues exactly the wake job into followup-queue"
+                         (length (ts-followup-queue ts)) 1)
+            (check-true "queued wake message contains note: check deploy"
+                        (str-contains? (car (ts-followup-queue ts)) "note: check deploy"))
+            ;; Simulate idle session with over-budget guard: appends dimmed generated user msg & enforces budget
+            (ts-followup-queue-set! ts '())
+            (ts-phase-set! ts 'idle)
+            (ss-budget-set! ss 0.01)
+            (ss-total-cost-set! ss 0.05)
+            (set-environment-variable! "COLLAR_SESSION" sdir)
+            (let* ((out3 (with-output-to-string (lambda () (bg-main (list "--wake" "echo wake-idle")))))
+                   (w3 (string->number (str-trim out3))))
+              (unset-environment-variable! "COLLAR_SESSION")
+              (when w3
+                (wait-main (list "-t" "5" (number->string w3)))
+                (ts-jobs-set! ts (cons 0 1))
+                (tui-jobs-tick! ts (+ (now-ms) 4000))
+                (check-true "idle wake appends dimmed generated user item and respects --budget"
+                            (and (any (lambda (it) (and (eq? (vector-ref it 0) 'user)
+                                                        (eq? (vector-ref it 2) #t)
+                                                        (str-contains? (vector-ref it 1) "wake-idle")))
+                                      (ts-items ts))
+                                 (any (lambda (it) (and (eq? (vector-ref it 0) 'notice)
+                                                        (str-contains? (vector-ref it 1) "Session budget reached")))
+                                      (ts-items ts))
+                                 #t))))))))
+
     ;; 18e. Optional Linux Landlock vault-shield verification (when kernel supports Landlock)
     (when (sys-landlock-supported?)
       (let* ((fake-home (make-pathname tmp "ll-home"))
