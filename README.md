@@ -59,7 +59,7 @@ collar kill $n                                 # the job and everything it start
 
 After [lazydsh](https://github.com/nuskey8/lazydsh): one column, no frames. The first character of a row says what the row is. An empty session shows the mark, a collar in braille, and nothing else; your first message takes its place.
 
-Thoughts appear dimmed inline with `⬩` and commands appear as compact one-line `$ command` rows (zero output lines by default). Press `Ctrl+O` to cycle commands through `collapsed`, `compact` (default), and `expanded` (output rail + per-tool file delta). Press `Ctrl+T` to toggle thoughts (`shown` / `hidden`). When both are collapsed, they join into one foldable row. Click any command for its output and per-tool file delta, or click `∑` beneath the final answer to inspect net `+add -del` changes.
+Thoughts appear dimmed inline with `⬩` and commands appear as compact one-line `$ command` rows (zero output lines by default). Press `Ctrl+O` to cycle commands through `collapsed`, `compact` (default), and `expanded` (output rail + per-tool file delta). Press `Ctrl+T` to toggle thoughts (`shown` / `hidden`). When both are collapsed, they join into one foldable row. Click any command for its output and per-tool file delta, or click `Σ` beneath the final answer to inspect net `+add -del` changes.
 
 | you see | it answers |
 |---|---|
@@ -67,7 +67,7 @@ Thoughts appear dimmed inline with `⬩` and commands appear as compact one-line
 | `⬩ thought` | dimmed, italicized reasoning (toggle with `Ctrl+T`, click to fold one) |
 | `▪ $ cmd` / `× $ cmd` / `◦ $ cmd` | compact command status (ok, failed, running); click to expand output & file delta |
 | `▸ 2 thoughts · 6 commands · 1 failed · 4.5s` | joined work summary when both commands and thoughts are collapsed |
-| `▸ ∑ 3 files  +157 -30` | post-turn net diff summary beneath the final answer (`difftastic` by default; `>50` lines offer `$PAGER` / `$EDITOR`) |
+| `▸ Σ 3 files  +157 -30` | post-turn net diff summary beneath the final answer (`difftastic` by default; `>50` lines offer `$PAGER` / `$EDITOR`) |
 | `! command` and its output | what you ran yourself, and the model will see |
 | `!! command` and its output | what you ran yourself, and the model will not |
 | a dim `┃ text` | a note from collar itself |
@@ -81,7 +81,7 @@ Thoughts appear dimmed inline with `⬩` and commands appear as compact one-line
 | `Enter` | send. While it works: steer, delivered after the running command |
 | `Alt+Enter` | queue for when the run is over |
 | `Up`, `Alt+Up` | take queued messages back into the prompt |
-| `Esc` | cancel the run |
+| `Esc` | cancel the run; twice on an empty prompt to leave |
 | `Tab` | complete the command being typed; in panels, switch tabs; in shell mode, complete from `!` history |
 | `Ctrl+G` | write the prompt in `$VISUAL` or `$EDITOR` |
 | `Ctrl+V` | attach the image on the clipboard |
@@ -90,7 +90,7 @@ Thoughts appear dimmed inline with `⬩` and commands appear as compact one-line
 | `Alt+O` | all that the last command printed, in `$PAGER`; the run goes on behind it |
 | `Alt+P` / `Alt+E` | open the active changed file's diff in `$PAGER` or the file in `$EDITOR` |
 | `Ctrl+T` | toggle thoughts: `shown` (default) · `hidden` (persisted) |
-| a click | expand or fold a burst, command, `∑` summary, file, `[p] $PAGER` / `[e] $EDITOR` / `[show inline]` offer, or thought |
+| a click | expand or fold a burst, command, `Σ` summary, file, `[p] $PAGER` / `[e] $EDITOR` / `[show inline]` offer, or thought |
 | `Ctrl+L` | model picker (`Custom` / `Recent` / `Name` tabs): `Ctrl+F` favourite, `Alt+↑↓` order, `←→` thinking slider, `Ctrl+S` default, `Alt+R` refresh |
 | `Alt+M` | cycle favourite (or recent) models without opening `/models` |
 | `Ctrl+C` | clear the prompt; twice to leave. `Ctrl+D` leaves |
@@ -103,9 +103,9 @@ the start of the line leaves the mode.
 **Commands.** Type `/` and the commands are listed above the prompt with what each does;
 `Tab` completes, and `Enter` runs the one the list points at, so `/lo` and `Enter` is
 `/login`: `/models`, `/thinking`, `/login`, `/logout`, `/resume [id]`, `/name [text]`,
-`/clear`, `/jobs`, `/settings`, `/debug`, `/transcript`, `/help`, `/quit`.
+`/new`, `/clear`, `/jobs`, `/settings`, `/debug`, `/transcript`, `/help`, `/quit`.
 
-**Changes.** Collar snapshots the working tree via a strictly read-only Git object-store overlay inside `$COLLAR_SESSION/snap/` — it never invokes `jj`, never mutates `.git` or `.jj`, and never triggers GPG signing. Beneath the final answer, `∑ N files  +A -D` summarizes net edits; expanding an individual command also shows its per-tool file delta. Patches render with [Difftastic](https://difftastic.wilfred.me.uk/) (`difft`) by default when on `PATH` (falling back to colorized unified diff). Files exceeding 50 changed lines offer `[p] $PAGER`, `[e] $EDITOR`, or `[show inline]` instead of flooding scrollback. The model receives none of this.
+**Changes.** Collar snapshots the working tree via a strictly read-only Git object-store overlay inside `$COLLAR_SESSION/snap/` — it never invokes `jj`, never mutates `.git` or `.jj`, and never triggers GPG signing. Beneath the final answer, `Σ N files  +A -D` summarizes net edits; expanding an individual command also shows its per-tool file delta. Patches render with [Difftastic](https://difftastic.wilfred.me.uk/) (`difft`) by default when on `PATH` (falling back to colorized unified diff). Files exceeding 50 changed lines offer `[p] $PAGER`, `[e] $EDITOR`, or `[show inline]` instead of flooding scrollback. The model receives none of this.
 
 **Images.** `Ctrl+V` attaches the image on the clipboard; a pasted or dropped path of an
 image file attaches the file. Either leaves `[Image #1]` in the prompt and a row above it

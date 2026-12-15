@@ -334,7 +334,7 @@ rows, a diamond
 before dimmed reasoning,
 .Sq ▸ / Sq ▾
 for foldable regions, and
-.Sq ∑
+.Sq Σ
 beneath the final answer for net working-copy changes.
 Additional chrome styles
 .Pq Cm buckle , heel , choker
@@ -371,7 +371,7 @@ single foldable row:
 Failed commands remain visible with their exit status.
 After one second a running command shows its elapsed time and timeout.
 Click a command row to unfold its output and per-tool file delta; click a
-.Sq ∑
+.Sq Σ
 summary beneath the final answer to inspect per-file
 .Li +add -del
 counts and patches (see
@@ -407,7 +407,8 @@ Queue the message for when the run is over.
 .It Up
 In an empty prompt: take queued messages back.
 .It Esc
-Cancel the run.
+Cancel the run, close a panel, clear selection, or press twice on an empty
+idle prompt to leave.
 .It Tab
 Complete the command being typed.
 In shell mode: complete from the commands you ran with
@@ -460,7 +461,7 @@ or the file itself in
 .Ev VISUAL / EDITOR .
 .It A click
 Expand or fold a work burst, a command, the post-turn
-.Sq ∑
+.Sq Σ
 summary, a changed file, a large-diff inline offer
 .Pq Li [p] $PAGER , Li [e] $EDITOR , Li [show inline] ,
 or a thought.
@@ -514,7 +515,7 @@ Named lists sessions you named with
 Automatic includes older sessions with no record of how they got their name.
 .It /name Op Ar text
 Name this session, or print its id and name.
-.It /clear
+.It /clear , /new
 Start a new session.
 .It /jobs
 The session's background jobs, and the end of the picked one's log.
@@ -607,7 +608,7 @@ is mutated,
 .Xr jj 1
 is never invoked, and GPG signing is never triggered.
 Beneath the final assistant message, a collapsible
-.Li ∑ N files +A -D
+.Li Σ N files +A -D
 row summarizes net changes; expanding an individual command also displays its
 per-tool file delta.
 .Pp

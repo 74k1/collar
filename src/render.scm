@@ -144,10 +144,10 @@
 ;; #(user-rail out-rail ok-glyph fail-glyph run-glyph thought-glyph caret-shut caret-open diff-sigil tag-mode?)
 (define (style-glyphs #!optional (st *style*))
   (case st
-    ((buckle) #("▌" "╎" "▪" "×" "◦" "⬩" "▸" "▾" "∑" #f))
+    ((buckle) #("▌" "╎" "▪" "×" "◦" "⬩" "▸" "▾" "Σ" #f))
     ((heel)   #("▏" " " "·" "!" "·" "›" "+" "-" "Δ" #f))
-    ((choker) #("USR" "│" "CMD" "ERR" "RUN" "THK" "▸" "▾" "∑" #t))
-    (else     #("┃" "│" "▪" "×" "◦" "⬩" "▸" "▾" "∑" #f))))
+    ((choker) #("USR" "│" "CMD" "ERR" "RUN" "THK" "▸" "▾" "Σ" #t))
+    (else     #("┃" "│" "▪" "×" "◦" "⬩" "▸" "▾" "Σ" #f))))
 
 (define (sg-user g)      (vector-ref g 0))
 (define (sg-out g)       (vector-ref g 1))

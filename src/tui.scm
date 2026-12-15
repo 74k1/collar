@@ -631,7 +631,7 @@
          (values (cons (truncate-to-width head width "…") body)
                  '((0 . file))))))))
 
-;; Post-turn ∑ diff summary row rendered beneath the final assistant message.
+;; Post-turn Σ diff summary row rendered beneath the final assistant message.
 (define (changes-head-row files open? width)
   (receive (tot-a tot-d) (vcs-totals files)
     (let* ((g (style-glyphs))
@@ -677,29 +677,16 @@
              tfiles)
         '())))
 
-;; Under a command, on one dim rail: the command in full when its row had to cut it,
-;; then max-out lines of what it printed, plus per-tool file deltas if any.
-;; A failure is at the end of the output and so is anything still running, so those show the tail.
+;; Under a command, on one dim rail: max-out lines of what it printed, plus per-tool
+;; file deltas if any. A failure is at the end of the output and so is anything still
+;; running, so those show the tail.
 ;; -> (values rows more), more: which of the rows counts the lines not shown, or #f
-(define (render-tool-body item width cut? max-out)
+(define (render-tool-body item width max-out)
   (let* ((dim (lambda (s) (theme-fg 'dim s)))
          (rail (gutter 'body))
          (inner (max 8 (- width (gutter-width) 1)))
          (st (vector-ref item 5))
          (err? (or (vector-ref item 7) (eq? st 'error)))
-         (cmd-rows
-          (if cut?
-              (let loop ((ls (str-split-lines (str-replace-all (vector-ref item 3) "\t" "   "))) (first? #t) (acc '()))
-                (if (null? ls)
-                    (reverse acc)
-                    (let* ((wrapped (wrap-text-with-ansi (theme-fg 'text (car ls)) (max 4 (- inner 2))))
-                           (rows (if (null? wrapped) (list "") wrapped)))
-                      (loop (cdr ls) #f
-                            (append (reverse
-                                     (cons (string-append (if first? (dim "$ ") "  ") (car rows))
-                                           (map (lambda (r) (string-append "  " r)) (cdr rows))))
-                                    acc)))))
-              '()))
          (lines (tool-output-lines item))
          (total (length lines))
          (tail? (or err? (eq? st 'pending)))
@@ -718,15 +705,61 @@
                          ((not count-row) wrapped)
                          (tail? (cons count-row wrapped))
                          (else (append wrapped (list count-row)))))
-         (delta-rows (tool-delta-rows item inner))
-         (before (+ (length cmd-rows) (if (and (pair? cmd-rows) (pair? out-rows)) 1 0))))
+         (delta-rows (tool-delta-rows item inner)))
     (values
      (map (lambda (r) (truncate-to-width (string-append rail r) width ""))
-          (append cmd-rows
-                  (if (and (pair? cmd-rows) (pair? out-rows)) (list "") '())
-                  out-rows
-                  delta-rows))
-     (and count-row (if tail? before (+ before (length wrapped)))))))
+          (append out-rows delta-rows))
+     (and count-row (if tail? 0 (length wrapped))))))
+
+;; Wrapped full command header when expanded and the 1-line compact header had to cut it.
+;; Wraps directly from row 0 (with the gutter & `$ `) onto continuation rail lines, so the
+;; command is never duplicated.
+(define (tool-expanded-head-rows item width now)
+  (let* ((cmd (str-replace-all (vector-ref item 3) "\t" "   "))
+         (st (vector-ref item 5))
+         (err? (or (vector-ref item 7) (eq? st 'error)))
+         (mine (tool-mine item))
+         (mark (gutter (cond ((equal? mine "!!") 'private)
+                             (mine 'shared)
+                             ((eq? st 'pending) 'run)
+                             (err? 'err)
+                             (else 'ok))))
+         (rail (gutter 'body))
+         (dollar (if mine "" (theme-fg 'dim "$ ")))
+         (dollar-w (if mine 0 2))
+         (cont-pad (make-string dollar-w #\space))
+         (cmd-col (if err? 'strong 'tool-title))
+         (inner (max 4 (- width (gutter-width) dollar-w 1)))
+         (note (tool-row-note item err? now))
+         (note-w (visible-width note))
+         (wrapped-all
+          (let ((ls (append-map (lambda (l)
+                                  (let ((w (wrap-text-with-ansi (theme-fg cmd-col l) inner)))
+                                    (if (null? w) (list "") w)))
+                                (str-split-lines cmd))))
+            (if (null? ls) (list "") ls)))
+         (prefixed
+          (cons (string-append mark dollar (car wrapped-all))
+                (map (lambda (r) (string-append rail cont-pad r)) (cdr wrapped-all)))))
+    (if (zero? note-w)
+        (map (lambda (r) (truncate-to-width r width "…")) prefixed)
+        (let* ((rev (reverse prefixed))
+               (last-r (car rev))
+               (last-w (visible-width last-r))
+               (first-r (car prefixed))
+               (first-w (visible-width first-r)))
+          (cond
+            ((<= (+ last-w 2 note-w) (- width 1))
+             (let ((with-note (string-append last-r (make-string (max 2 (- width 1 note-w last-w)) #\space) note)))
+               (map (lambda (r) (truncate-to-width r width "…"))
+                    (reverse (cons with-note (cdr rev))))))
+            ((<= (+ first-w 2 note-w) (- width 1))
+             (let ((with-note (string-append first-r (make-string (max 2 (- width 1 note-w first-w)) #\space) note)))
+               (map (lambda (r) (truncate-to-width r width "…"))
+                    (cons with-note (cdr prefixed)))))
+            (else
+             (map (lambda (r) (truncate-to-width r width "…"))
+                  (append prefixed (list (string-append rail cont-pad note))))))))))
 
 ;; A command is a row: what it is in the gutter (▪ / × / ◦), `$ `, the command, and
 ;; at the right end how it went.
@@ -756,7 +789,7 @@
 
 ;; The rows of a command, and which of them are its handles:
 ;;   'compact  1-line `$ cmd` row, ZERO output lines (default stage 1)
-;;   'open     the command in full, 40 lines of output, and per-tool file delta
+;;   'open     the command in full (wrapped from row 0), 40 lines of output, and per-tool file delta
 ;;   'all      the same, with every line of output
 ;; Commands you ran yourself (! / !!) always show output (12 lines, click for all).
 ;; -> (values rows handles)
@@ -765,10 +798,15 @@
     (let ((mine (tool-mine item)))
       (if (and (eq? mode 'compact) (not mine))
           (values (list head) '(0))
-          (receive (body more)
-              (render-tool-body item width cut? (cond ((eq? mode 'all) 1000000) (mine 12) (else 40)))
-            (values (cons head body)
-                    (if more (list 0 (+ 1 more)) '(0))))))))
+          (let ((head-rows (if cut? (tool-expanded-head-rows item width now) (list head))))
+            (receive (body more)
+                (render-tool-body item width (cond ((eq? mode 'all) 1000000) (mine 12) (else 40)))
+              (let* ((sep (if (and (> (length head-rows) 1) (pair? body))
+                              (list (truncate-to-width (gutter 'body) width ""))
+                              '()))
+                     (prefix-len (+ (length head-rows) (length sep))))
+                (values (append head-rows sep body)
+                        (if more (list 0 (+ prefix-len more)) '(0))))))))))
 
 (define (render-user-item text generated? width)
   (let* ((prefix (gutter 'you (if generated? 'dim 'accent)))
@@ -2040,6 +2078,7 @@
     ("/logout"     "[provider]" "sign out")
     ("/resume"     "[id]"       "open another session")
     ("/name"       "[text]"     "name this session")
+    ("/new"        ""           "start a new session")
     ("/clear"      ""           "start a new session")
     ("/jobs"       ""           "what runs in the background")
     ("/settings"   ""           "what config.sexp holds")
@@ -3034,7 +3073,7 @@
       (ts-snap-set! ts (vector (shell-job-start! "changes" "sh" command 10 '()) kind changes tool-item)))))
 
 ;; Pin the active run's changes item directly beneath the latest transcript item
-;; (so post-turn ∑ renders below the final assistant message).
+;; (so post-turn Σ renders below the final assistant message).
 (define (tui-pin-changes-at-end! ts)
   (let ((changes (and (ts-run ts) (vector-ref (ts-run ts) 6))))
     (when (and changes (string? (vector-ref changes 1)))
@@ -3609,9 +3648,9 @@
                 (string-append
                  "`enter` send. while it works: steer, lands after the running command\n"
                  "`alt+enter` queue for when it is done · `up` take queued messages back\n"
-                 "`esc` cancel · `ctrl+c` twice to leave\n"
+                 "`esc` cancel · `esc` or `ctrl+c` twice to leave\n"
                  "`ctrl+o` cycle commands: collapsed · compact · expanded · `ctrl+t` toggle thoughts\n"
-                 "click a command for output & file delta, or `∑` for post-turn diffs\n"
+                 "click a command for output & file delta, or `Σ` for post-turn diffs\n"
                  "`ctrl+l` models · `alt+m` cycle favourite models · `tab` complete a command\n"
                  "`ctrl+g` write prompt in `$EDITOR` · `down` in empty prompt: jobs\n"
                  "`alt+o` last command output in `$PAGER` · `alt+p` / `alt+e` open active diff in pager/editor\n"
@@ -3675,7 +3714,7 @@
                    (session-write-transcript! ss))
                (ts-dirty?-set! ts #t))
              (tui-append-item! ts (vector 'notice (string-append "`" (session-id ss) "` " (ss-name ss)) #f)))))
-      ((string=? cmd "/clear")
+      ((or (string=? cmd "/clear") (string=? cmd "/new"))
        (ts-steer-queue-set! ts '())
        (ts-followup-queue-set! ts '())
        (tui-cancel-active! ts #t)
@@ -3926,7 +3965,7 @@
     (set! *row-handles* handles)
     (list->vector (reverse rows))))
 
-;; A click on a burst, ∑ diff header, file, large-diff offer, command or thought acts on it.
+;; A click on a burst, Σ diff header, file, large-diff offer, command or thought acts on it.
 (define (tui-click-row! ts row #!optional (col 0))
   (let ((h (assv row *row-handles*)))
     (and h
@@ -3954,22 +3993,24 @@
                    (tui-open-file-in-editor! ts target))
                   (else
                    (ts-flips-set! ts (cons (cons 'file-force target) (ts-flips ts)))
-                   (ts-follow-end?-set! ts #f)
+                   (ts-follow-end?-set! ts #t)
                    (ts-dirty?-set! ts #t))))
               #t)
              (else
-              (when (eq? kind 'file)
-                (change-patch-set! target #f)
-                (unless (flipped? (ts-flips ts) 'file target)
-                  (ts-active-diff-file-set! ts target)))
-              (ts-flips-set! ts (if (flipped? (ts-flips ts) kind target)
-                                    (filter (lambda (x) (not (same? x))) (ts-flips ts))
-                                    (cons f (ts-flips ts))))
-              (ts-follow-end?-set! ts #f)
-              (ts-dirty?-set! ts #t)
-              #t))))))
+              (let ((opening? (not (flipped? (ts-flips ts) kind target))))
+                (when (eq? kind 'file)
+                  (change-patch-set! target #f)
+                  (when opening?
+                    (ts-active-diff-file-set! ts target)))
+                (ts-flips-set! ts (if opening?
+                                      (cons f (ts-flips ts))
+                                      (filter (lambda (x) (not (same? x))) (ts-flips ts))))
+                ;; Opening Σ or a changed file auto-scrolls to the bottom so expanded files/diffs stay in view.
+                (ts-follow-end?-set! ts (and opening? (memq kind '(changes file)) #t))
+                (ts-dirty?-set! ts #t)
+                #t)))))))
 
-;; Ctrl+O and Ctrl+T reset only their own overrides. Open ∑ / files stay open.
+;; Ctrl+O and Ctrl+T reset only their own overrides. Open Σ / files stay open.
 ;; Clear selection so shrinking the transcript never leaves stale row coordinates.
 (define (tui-set-detail! ts level)
   (set! *detail* (modulo (+ level 3) 3))
@@ -4591,10 +4632,12 @@
               (ed-text-set! ed "") (ed-cursor-set! ed 0) (ts-dirty?-set! ts #t))
              ((ts-shell-mode ts)
               (ts-shell-mode-set! ts #f) (ts-dirty?-set! ts #t))
-             ((and (ts-ctrl-c-ms ts) (<= (- (now-ms) (ts-ctrl-c-ms ts)) 1500))
+             ((and (pair? (ts-ctrl-c-ms ts))
+                   (eq? (car (ts-ctrl-c-ms ts)) 'ctrl-c)
+                   (<= (- (now-ms) (cdr (ts-ctrl-c-ms ts))) 1500))
               (ts-quit?-set! ts #t))
              (else
-              (ts-ctrl-c-ms-set! ts (now-ms))
+              (ts-ctrl-c-ms-set! ts (cons 'ctrl-c (now-ms)))
               (tui-flash! ts "ctrl+c again to quit" 1500))))
           ((eq? key 'ctrl-d)
            (when (= (string-length (ed-text ed)) 0)
@@ -4606,7 +4649,15 @@
              ((or (not (eq? (ts-phase ts) 'idle)) (ts-login-session ts)) (tui-cancel-active! ts))
              ((and (ts-shell-mode ts) (= (string-length (ed-text ed)) 0))
               (ts-shell-mode-set! ts #f) (ts-dirty?-set! ts #t))
-             ((ts-sel-anchor ts) (tui-clear-selection! ts) (ts-dirty?-set! ts #t))))
+             ((ts-sel-anchor ts) (tui-clear-selection! ts) (ts-dirty?-set! ts #t))
+             ((= (string-length (ed-text ed)) 0)
+              (if (and (pair? (ts-ctrl-c-ms ts))
+                       (eq? (car (ts-ctrl-c-ms ts)) 'esc)
+                       (<= (- (now-ms) (cdr (ts-ctrl-c-ms ts))) 1500))
+                  (ts-quit?-set! ts #t)
+                  (begin
+                    (ts-ctrl-c-ms-set! ts (cons 'esc (now-ms)))
+                    (tui-flash! ts "esc again to quit" 1500))))))
           ((eq? key 'ctrl-l)
            (tui-open-models-panel! ts ""))
           ((eq? key 'ctrl-g)

@@ -1386,6 +1386,18 @@
                        (str-contains? (cadr rows) "exit 2 · 14s"))))
     (let ((rows (map strip-terminal-sequences (tool-rows failed 'open))))
       (check-equal "expanded command shows its output on the rail" (cddr rows) '(" │ one" " │ boom")))
+    ;; Long truncated command wraps directly from row 0 when expanded without duplicating `$ cmd`
+    (let* ((long-cmd "wc -l src/*.scm src/*.h 2>/dev/null | sort -n | tail -20; echo ---; ls tests/ 2>/dev/null | head -30")
+           (long-it (make-tool-item "c-long" "bash" long-cmd 120 'success "89 src/goal.scm\n" #f #f))
+           (c-rows (map strip-terminal-sequences (cdr (tool-rows long-it 'compact))))
+           (o-rows (map strip-terminal-sequences (cdr (tool-rows long-it 'open)))))
+      (check-equal "long compact command is 1 truncated row" (length c-rows) 1)
+      (check-true "long compact command ends with ellipsis" (str-suffix? "…" (car c-rows)))
+      (check-equal "expanded long command wraps from row 0 with only one `$ ` prefix (no duplicate)"
+                   (length (filter (lambda (r) (str-contains? r "$ ")) o-rows)) 1)
+      (check-true "expanded long command keeps tail of command and output"
+                  (and (any (lambda (r) (str-contains? r "head -30")) o-rows)
+                       (any (lambda (r) (str-contains? r "89 src/goal.scm")) o-rows) #t)))
     (receive (head cut?) (tool-head-row failed 20 0)
       (check-true "the exit code survives a narrow terminal" (str-contains? (strip-terminal-sequences head) "exit 2"))))
   (let* ((mine (make-tool-item "user" "!" "ls" 120 'success "a\nb\n\n" #f #f))
@@ -1727,7 +1739,7 @@
     (check-equal "settings opens the label picker" (pk-title (ts-picker ts)) "thinking label")
     (tui-handle-key! ts 'esc))
 
-  ;;; 16b. Transcript: compact commands, inline thoughts, joined collapse, post-turn ∑ & >50L offer
+  ;;; 16b. Transcript: compact commands, inline thoughts, joined collapse, post-turn Σ & >50L offer
   (let* ((cfg (load-config '()))
          (ts (tui-state-new cfg 80 24 #f))
          (a (vector 'assistant "" "first thought" ""))
@@ -1751,9 +1763,9 @@
       (check-true "compact commands render 1-line ▪ $ cmd with zero output"
                   (and (member " ▪ $ make test" rows)
                        (not (any (lambda (r) (str-contains? r "│ 1")) rows))))
-      (check-true "post-turn ∑ summary appears beneath the final answer"
+      (check-true "post-turn Σ summary appears beneath the final answer"
                   (let ((ans-i (row-with rows "done"))
-                        (sum-i (row-with rows "∑ 2 files")))
+                        (sum-i (row-with rows "Σ 2 files")))
                     (and (>= ans-i 0) (> sum-i ans-i)
                          (str-contains? (list-ref rows sum-i) "+83 -13")))))
     ;; Click compact command -> expands output rail AND per-tool file delta
@@ -1764,13 +1776,13 @@
         (check-true "clicking compact command reveals per-tool file delta"
                     (and (any (lambda (r) (str-contains? r "│ ± x  +3 -1")) rows) #t)))
       (tui-click-row! ts c1-row))
-    ;; Click post-turn ∑ summary -> reveals file rows; big file (>50L) shows PAGER/EDITOR offer
-    (let ((sum-row (row-with (plain) "∑ 2 files")))
+    ;; Click post-turn Σ summary -> reveals file rows; big file (>50L) shows PAGER/EDITOR offer
+    (let ((sum-row (row-with (plain) "Σ 2 files")))
       (tui-click-row! ts sum-row)
       (let* ((rows (plain))
              (f-row (row-with rows "± x"))
              (big-row (row-with rows "± big.scm")))
-        (check-true "clicking ∑ lists changed files with +A -D" (and (> f-row sum-row) (> big-row f-row)))
+        (check-true "clicking Σ lists changed files with +A -D" (and (> f-row sum-row) (> big-row f-row)))
         ;; Small file expands patch inline
         (tui-click-row! ts f-row)
         (change-patch-set! file "- a\n+ b")
@@ -2094,7 +2106,7 @@
            (check-true "narrow folded failures keep the exit code and fit"
                        (and (str-contains? (strip-terminal-sequences (list-ref rows 2)) "exit 7")
                             (not (any (lambda (line) (> (visible-width line) 28)) rows))))
-           (check-true "post-turn ∑ handle expands in every chrome style"
+           (check-true "post-turn Σ handle expands in every chrome style"
                        (and (tui-click-row! ts 4) (flipped? (ts-flips ts) 'changes (cadr (ts-items ts))))))
          (for-each
           (lambda (name error-code)
@@ -2472,7 +2484,40 @@
                                  (any (lambda (it) (and (eq? (vector-ref it 0) 'notice)
                                                         (str-contains? (vector-ref it 1) "Session budget reached")))
                                       (ts-items ts))
-                                 #t))))))))
+                                 #t)))))))
+
+    ;; 18d-quater. /new alias, auto-scroll on Σ / file expansion, and double-Esc quit on empty prompt
+    (let* ((ts (tui-state-new (load-config '()) 80 24 #f))
+           (f1 (make-file-change "+" '("a.txt") "a1" "b1" 1 0 #f))
+           (ch (vector 'changes "a1" "b1" (list f1))))
+      (tui-append-item! ts ch)
+      (ts-content-vec-set! ts (tui-build-transcript-lines ts 80))
+      (ts-follow-end?-set! ts #f)
+      (let* ((rows (map strip-terminal-sequences (vector->list (ts-content-vec ts))))
+             (sr (let loop ((xs rows) (i 0))
+                   (cond ((null? xs) -1)
+                         ((str-contains? (car xs) "1 file") i)
+                         (else (loop (cdr xs) (+ i 1)))))))
+        (tui-click-row! ts sr)
+        (check-equal "clicking Σ to expand auto-scrolls to bottom" (ts-follow-end? ts) #t)
+        (ts-content-vec-set! ts (tui-build-transcript-lines ts 80))
+        (ts-follow-end?-set! ts #f)
+        (tui-click-row! ts (+ sr 1))
+        (check-equal "clicking a changed file to expand auto-scrolls to bottom" (ts-follow-end? ts) #t))
+      ;; /new clears session identically to /clear
+      (tui-handle-slash! ts "/new")
+      (check-equal "/new clears transcript items like /clear" (ts-items ts) '())
+      ;; Double-Esc with text in prompt does NOT quit; double-Esc on empty prompt quits
+      (editor-insert! (ts-editor ts) "draft")
+      (tui-handle-key! ts 'esc)
+      (tui-handle-key! ts 'esc)
+      (check-equal "double-Esc does not quit while prompt has text" (ts-quit? ts) #f)
+      (ed-text-set! (ts-editor ts) "")
+      (ed-cursor-set! (ts-editor ts) 0)
+      (tui-handle-key! ts 'esc)
+      (check-equal "first Esc on empty prompt arms quit without quitting" (ts-quit? ts) #f)
+      (tui-handle-key! ts 'esc)
+      (check-equal "second Esc on empty prompt quits the harness" (ts-quit? ts) #t)))
 
     ;; 18e. Optional Linux Landlock vault-shield verification (when kernel supports Landlock)
     (when (sys-landlock-supported?)
