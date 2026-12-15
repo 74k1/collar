@@ -31,16 +31,21 @@
     "       collar wait [-t seconds] [n...]   return when they have ended, with their status\n"
     "       collar kill [-s signal] <n...>    signal a job and everything it started\n"
     "       collar secret NAME [why]          ask you for a value the model will not see\n"
+    "       collar askpass [prompt]           one-shot password prompt (SUDO_ASKPASS / SSH_ASKPASS)\n"
     "       collar goal [-n attempts] <check> [options] -p <prompt>\n"
     "                                         run collar until the check passes\n\n"
     "  -p, --print <prompt>     run headless\n"
     "      --json               with a prompt: one JSON object per event (pipe it to jq)\n"
+    "      --ephemeral          delete the session directory when the headless run exits\n"
+    "      --no-tools           omit the shell tool for a single-turn completion\n"
     "  -c, --continue [id]      continue the latest session of this directory, or <id>\n"
     "      --resume [id]        the same; fullscreen and without an id it asks which\n"
     "  -m, --model <id>\n"
     "      --provider <name>    anthropic | openrouter | codex | claude-code | openai | <custom>\n"
     "      --thinking <level>   off | minimal | low | medium | high | xhigh | max\n"
     "      --base-url <url>\n"
+    "      --budget <usd>       stop before dispatching a turn once session spend reaches <usd>\n"
+    "      --leash <mode>       off | vault-shield | workspace (Linux Landlock sandbox)\n"
     "  -s, --shell <name>       the one tool (default bash)\n"
     "      --session <dir>      use this directory as the session\n"
     "      --spinner <name|random>, --label <text|random>, --no-nsfw\n"
@@ -72,6 +77,8 @@
      (kill-main (cdr args)))
     ((and (pair? args) (string=? (car args) "secret"))
      (secret-main (cdr args)))
+    ((and (pair? args) (string=? (car args) "askpass"))
+     (askpass-main (cdr args)))
     ((and (pair? args) (string=? (car args) "goal"))
      (goal-main (cdr args)))
     ((and (pair? args) (not (str-prefix? "-" (car args))))

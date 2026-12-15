@@ -8,7 +8,7 @@
 
 stdenv.mkDerivation {
   pname = "collar";
-  version = "0.4.0";
+  version = "0.5.0";
 
   # Only what a build reads, so that a change to anything else is not a reason to build again.
   src = lib.fileset.toSource {

@@ -12,12 +12,38 @@
         (chicken process-context)
         (chicken string))
 
-(define *collar-version* "0.4.0")
+(define *collar-version* "0.5.0")
 
 (define *thinking-levels* '("off" "minimal" "low" "medium" "high" "xhigh" "max"))
 
 (define (valid-thinking-level? s)
   (and (string? s) (if (member s *thinking-levels*) #t #f)))
+
+(define *leash-modes* '("off" "vault-shield" "workspace"))
+(define *egress-gate-modes* '("ask" "redact" "off"))
+(define *notify-modes* '("off" "unfocused" "always"))
+(define *panel-styles* '(frameless hairline dotted recessed))
+
+(define (valid-leash-mode? s)
+  (and (string? s) (if (member s *leash-modes*) #t #f)))
+
+(define (valid-egress-gate-mode? s)
+  (and (string? s) (if (member s *egress-gate-modes*) #t #f)))
+
+(define (valid-notify-mode? s)
+  (and (string? s) (if (member s *notify-modes*) #t #f)))
+
+(define (parse-positive-number v)
+  (cond
+    ((and (number? v) (> v 0)) (exact->inexact v))
+    ((string? v)
+     (let ((n (string->number (str-trim v))))
+       (and (number? n) (> n 0) (exact->inexact n))))
+    (else #f)))
+
+(define (nonempty-env var)
+  (let ((v (get-environment-variable var)))
+    (and (string? v) (> (string-length v) 0) v)))
 
 ;;; Runtime configuration record (plain vector/defstruct style)
 (define-record-type collar-config
@@ -25,7 +51,9 @@
                     spinner spinner-label nsfw copy-on-select
                     show-hardware-cursor default-timeout-s
                     providers secret-env session-dir print-prompt
-                    secrets-loaded? json? resume)
+                    secrets-loaded? json? resume
+                    budget ephemeral? no-tools? leash egress-gate
+                    bell notify progress? kitty-keys? secret-vals base16)
   collar-config?
   (name                 cfg-name                 cfg-name-set!)
   (shell                cfg-shell                cfg-shell-set!)
@@ -45,7 +73,18 @@
   (print-prompt         cfg-print-prompt         cfg-print-prompt-set!)
   (secrets-loaded?      cfg-secrets-loaded?      cfg-secrets-loaded?-set!)
   (json?                cfg-json?                cfg-json?-set!)
-  (resume               cfg-resume               cfg-resume-set!))
+  (resume               cfg-resume               cfg-resume-set!)
+  (budget               cfg-budget               cfg-budget-set!)
+  (ephemeral?           cfg-ephemeral?           cfg-ephemeral?-set!)
+  (no-tools?            cfg-no-tools?            cfg-no-tools?-set!)
+  (leash                cfg-leash                cfg-leash-set!)
+  (egress-gate          cfg-egress-gate          cfg-egress-gate-set!)
+  (bell                 cfg-bell                 cfg-bell-set!)
+  (notify               cfg-notify               cfg-notify-set!)
+  (progress?            cfg-progress?            cfg-progress?-set!)
+  (kitty-keys?          cfg-kitty-keys?          cfg-kitty-keys?-set!)
+  (secret-vals          cfg-secret-vals          cfg-secret-vals-set!)
+  (base16               cfg-base16               cfg-base16-set!))
 
 (define (xdg-dir env-var fallback-rel)
   (let ((v (get-environment-variable env-var)))
@@ -90,22 +129,51 @@
         (when (string? v) (cfg-base-url-set! cfg v)))
       (let ((v (sexp-ref body 'default-thinking #f)))
         (when (valid-thinking-level? v) (cfg-thinking-set! cfg v)))
+      (let ((b16 (sexp-ref body 'base16 #f)))
+        (when (and (list? b16) (pair? b16))
+          (cfg-base16-set! cfg b16)
+          (apply-base16-alist! b16)
+          (set-palette! "custom")))
       (let ((st (sexp-ref body 'settings #f)))
         (when (list? st)
           (let ((th (sexp-ref st "thinking" #f)))
             (when (valid-thinking-level? th) (cfg-thinking-set! cfg th)))
           (let ((sv (sexp-ref st "style" #f)))
-            (when (and (string? sv) (member sv '("tags" "rail"))) (set-style! (string->symbol sv))))
-          (set-palette! (sexp-ref st "palette" #f))
-          (let ((m (member (sexp-ref st "detail" #f) *detail-names*)))
-            (when m (set! *detail* (- (length *detail-names*) (length m)))))
+            (when (string? sv)
+              (cond
+                ((member sv '("leash" "buckle" "heel" "choker")) (set-style! (string->symbol sv)))
+                ((string=? sv "rail") (set-style! 'leash))
+                ((string=? sv "tags") (set-style! 'choker)))))
+          (let ((b16 (sexp-ref st "base16" #f)))
+            (when (and (list? b16) (pair? b16))
+              (cfg-base16-set! cfg b16)
+              (apply-base16-alist! b16)))
+          (let ((pv (sexp-ref st "palette" #f)))
+            (when (string? pv) (set-palette! pv)))
+          (let ((bg (assoc "themeBackground" st)))
+            (when (and bg (boolean? (cdr bg))) (set! *theme-bg?* (cdr bg))))
+          (let ((pn (sexp-ref st "panel" #f)))
+            (when (and (string? pn) (member pn '("frameless" "hairline" "dotted" "recessed")))
+              (set! *panel-style* (string->symbol pn))))
+          (let ((dv (assoc "debugView" st)))
+            (when (and dv (boolean? (cdr dv))) (set! *debug-view?* (cdr dv))))
+          (let ((dv (sexp-ref st "detail" #f)))
+            (when (string? dv)
+              (cond
+                ((or (string=? dv "collapsed") (string=? dv "quiet"))    (set! *detail* 0))
+                ((or (string=? dv "compact")   (string=? dv "commands")) (set! *detail* 1))
+                ((or (string=? dv "expanded")  (string=? dv "output"))   (set! *detail* 2)))))
           (let ((tv (assoc "showThoughts" st)))
             (when (and tv (boolean? (cdr tv))) (set! *show-thoughts?* (cdr tv))))
           (let ((fv (sexp-ref st "favourites" #f)))
             (when (and (list? fv) (null? (filter (lambda (x) (not (string? x))) fv)))
               (set! *favourites* fv)))
           (let ((dv (sexp-ref st "diff" #f)))
-            (when (string? dv) (set! *diff-by-difft?* (string=? dv "difftastic"))))
+            (when (string? dv)
+              (set! *diff-by-difft?* (string=? dv "difftastic"))))
+          (let ((dl (sexp-ref st "diffLimit" #f)))
+            (when (and (integer? dl) (>= dl 10) (<= dl 2000))
+              (set! *diff-inline-limit* dl)))
           (let ((wv (sexp-ref st "width" #f)))
             (when (integer? wv) (set! *measure* (and (>= wv 40) (<= wv 1000) wv))))
           (let ((sp (sexp-ref st "spinner" #f)))
@@ -120,18 +188,37 @@
             (when (and hc (boolean? (cdr hc))) (cfg-show-hardware-cursor-set! cfg (cdr hc))))
           (let ((to (sexp-ref st "defaultTimeoutS" #f)))
             (when (and (integer? to) (>= to 1) (<= to 86400))
-              (cfg-default-timeout-s-set! cfg to)))))
+              (cfg-default-timeout-s-set! cfg to)))
+          (let ((bu (assoc "budget" st)))
+            (when bu
+              (cfg-budget-set! cfg (if (eq? (cdr bu) #f) #f (parse-positive-number (cdr bu))))))
+          (let ((ls (sexp-ref st "leash" #f)))
+            (when (valid-leash-mode? ls) (cfg-leash-set! cfg ls)))
+          (let ((eg (sexp-ref st "egressGate" #f)))
+            (when (valid-egress-gate-mode? eg) (cfg-egress-gate-set! cfg eg)))
+          (let ((bl (sexp-ref st "bell" #f)))
+            (when (valid-notify-mode? bl) (cfg-bell-set! cfg bl)))
+          (let ((nt (sexp-ref st "notify" #f)))
+            (when (valid-notify-mode? nt) (cfg-notify-set! cfg nt)))
+          (let ((pr (assoc "progress" st)))
+            (when (and pr (boolean? (cdr pr))) (cfg-progress?-set! cfg (cdr pr))))
+          (let ((kk (assoc "kittyKeys" st)))
+            (when (and kk (boolean? (cdr kk))) (cfg-kitty-keys?-set! cfg (cdr kk))))))
       (let ((ps (sexp-ref body 'providers #f)))
         (when (list? ps) (cfg-providers-set! cfg ps)))
       (let ((se (sexp-ref body 'secret-env #f)))
         (when (list? se) (cfg-secret-env-set! cfg se))))))
 
 ;; Settings of the interface that belong to no session.
-(define *detail-names* '("quiet" "commands" "output"))
-(define *detail* 0)             ; of the work before an answer: 0 a count, 1 each command, 2 and its output
-(define *show-thoughts?* #f)    ; thoughts in full where they occur
+(define *detail-names* '("collapsed" "compact" "expanded"))
+(define *detail* 1)             ; 0 collapsed burst, 1 compact ($ cmd, zero output), 2 expanded (+ output & delta)
+(define *show-thoughts?* #t)    ; #t dimmed in full, #f hidden (strictly 2 states)
 (define *measure* #f)           ; the widest a line of text may be; #f: as wide as the terminal
-(define *diff-by-difft?* #f)    ; draw patches with difftastic if `difft` is on PATH
+(define *diff-by-difft?* #t)    ; draw patches with difftastic if `difft` is on PATH (default ON)
+(define *diff-inline-limit* 50) ; files over this many diff lines offer $PAGER / $EDITOR
+(define *panel-style* 'frameless) ; 'frameless | 'hairline (─) | 'dotted (┄) | 'recessed
+(define *theme-bg?* #f)         ; #f transparent terminal bg (btop-style), #t paint theme base00 bg
+(define *debug-view?* #f)       ; #t show persisted tok/s, TTFT, ms tool timings, timestamps & frame ms
 (define *favourites* '())       ; the models you starred, as "provider/id", in the order you gave them
 
 (define (write-user-config-body! body)
@@ -222,7 +309,9 @@
               #f #f #f "off"
               "random" "random"
               #t #t #f 120
-              '() '() #f #f #f #f #f)))
+              '() '() #f #f #f #f #f
+              #f #f #f "off" "ask"
+              "unfocused" "unfocused" #t #t '() #f)))
     ;; 1. Nix declared defaults
     (let ((decl (get-environment-variable "COLLAR_DECLARED_CONFIG")))
       (when (and decl (> (string-length decl) 0))
@@ -242,6 +331,12 @@
       (when (and bu (> (string-length bu) 0)) (cfg-base-url-set! cfg bu)))
     (let ((th (get-environment-variable "COLLAR_THINKING")))
       (when (valid-thinking-level? th) (cfg-thinking-set! cfg th)))
+    (let ((bd (get-environment-variable "COLLAR_BUDGET")))
+      (when bd
+        (let ((n (parse-positive-number bd)))
+          (when n (cfg-budget-set! cfg n)))))
+    (let ((ls (get-environment-variable "COLLAR_LEASH")))
+      (when (valid-leash-mode? ls) (cfg-leash-set! cfg ls)))
     ;; Inside a shell call these paths belong to the parent, not a new run.
     (let ((sd (get-environment-variable "COLLAR_SESSION")))
       (when (and sd (> (string-length sd) 0) (not (get-environment-variable "COLLAR_TRANSCRIPT")))
@@ -263,6 +358,18 @@
              (when (valid-thinking-level? (cadr xs))
                (cfg-thinking-set! cfg (cadr xs)))
              (loop (cddr xs)))
+            ((and (string=? a "--budget") (pair? (cdr xs)))
+             (let ((n (parse-positive-number (cadr xs))))
+               (when n (cfg-budget-set! cfg n)))
+             (loop (cddr xs)))
+            ((and (string=? a "--leash") (pair? (cdr xs)))
+             (when (valid-leash-mode? (cadr xs))
+               (cfg-leash-set! cfg (cadr xs)))
+             (loop (cddr xs)))
+            ((string=? a "--ephemeral")
+             (cfg-ephemeral?-set! cfg #t) (loop (cdr xs)))
+            ((string=? a "--no-tools")
+             (cfg-no-tools?-set! cfg #t) (loop (cdr xs)))
             ((string=? a "--json")
              (cfg-json?-set! cfg #t) (loop (cdr xs)))
             ((or (string=? a "-c") (string=? a "--continue") (string=? a "--resume"))
@@ -282,7 +389,9 @@
             (else (loop (cdr xs)))))))
     cfg))
 
-;;; Lazy secret & provider resolution (called only when actually making API calls)
+;;; Lazy secret & provider resolution (called only when actually making API calls).
+;;; Secrets loaded from secret-env files stay strictly in cfg-secret-vals and are
+;;; NEVER pushed into collar's process environment (so child shells never inherit them).
 
 (define (read-secret-file path)
   (let ((s (read-file-string path)))
@@ -291,20 +400,67 @@
 (define (cfg-ensure-secrets! cfg)
   (unless (cfg-secrets-loaded? cfg)
     (cfg-secrets-loaded?-set! cfg #t)
-    (for-each
-     (lambda (kv)
-       (when (and (pair? kv) (string? (car kv)) (string? (cdr kv)))
-         (unless (get-environment-variable (car kv))
+    (let ((loaded '()))
+      (for-each
+       (lambda (kv)
+         (when (and (pair? kv) (string? (car kv)) (string? (cdr kv)))
            (let ((val (read-secret-file (cdr kv))))
-             (when val (set-environment-variable! (car kv) val))))))
-     (cfg-secret-env cfg))))
+             (when val
+               (set! loaded (cons (cons (car kv) val) loaded))))))
+       (cfg-secret-env cfg))
+      (cfg-secret-vals-set! cfg loaded))))
 
-(define (cfg-resolve-custom-key pcfg)
+(define (cfg-secret-or-env cfg var)
+  (and (string? var)
+       (or (let ((p (and cfg (assoc var (cfg-secret-vals cfg)))))
+             (and p (string? (cdr p)) (> (string-length (cdr p)) 0) (cdr p)))
+           (nonempty-env var))))
+
+;; Names of env vars that belong to collar's own API credentials and must be
+;; stripped from child shell environments.
+(define (cfg-api-env-names cfg)
+  (let ((base '("ANTHROPIC_API_KEY" "OPENAI_API_KEY" "OPENROUTER_API_KEY" "COLLAR_API_KEY")))
+    (delete-duplicates
+     (append
+      base
+      (filter-map (lambda (kv) (and (pair? kv) (string? (car kv)) (car kv)))
+                  (cfg-secret-env cfg))
+      (filter-map (lambda (entry)
+                    (and (pair? entry) (list? (cdr entry))
+                         (let ((ke (sexp-ref (cdr entry) "apiKeyEnv" #f)))
+                           (and (string? ke) (> (string-length ke) 0) ke))))
+                  (cfg-providers cfg))))))
+
+;; Collect all known own API secret values (label . value) for mandatory egress scrubbing.
+(define (cfg-own-secrets cfg)
+  (cfg-ensure-secrets! cfg)
+  (let ((acc '()))
+    (define (add! label val)
+      (when (and (string? val) (>= (string-length val) 8))
+        (set! acc (cons (cons label val) acc))))
+    (for-each (lambda (kv) (add! (car kv) (cdr kv))) (cfg-secret-vals cfg))
+    (for-each (lambda (var) (add! var (nonempty-env var))) (cfg-api-env-names cfg))
+    (for-each
+     (lambda (entry)
+       (when (and (pair? entry) (list? (cdr entry)))
+         (let ((k (cfg-resolve-custom-key cfg (cdr entry))))
+           (add! (string-append (car entry) "-key") k))))
+     (cfg-providers cfg))
+    (for-each
+     (lambda (a)
+       (when (and (pair? a) (string? (car a)) (list? (cdr a)))
+         (add! (string-append (car a) "-key") (sexp-ref (cdr a) 'key #f))
+         (add! (string-append (car a) "-token") (sexp-ref (cdr a) 'access #f))
+         (add! (string-append (car a) "-refresh") (sexp-ref (cdr a) 'refresh #f))))
+     (auth-load))
+    acc))
+
+(define (cfg-resolve-custom-key cfg pcfg)
   (let* ((k-inline (sexp-ref pcfg "apiKey" #f))
          (k-inline-val
           (cond
             ((and (string? k-inline) (str-prefix? "$" k-inline) (> (string-length k-inline) 1))
-             (get-environment-variable (substring k-inline 1)))
+             (cfg-secret-or-env cfg (substring k-inline 1)))
             ((and (string? k-inline) (> (string-length (str-trim k-inline)) 0))
              (str-trim k-inline))
             (else #f)))
@@ -312,8 +468,8 @@
          (ke (sexp-ref pcfg "apiKeyEnv" #f)))
     (or k-inline-val
         (and kf (read-secret-file kf))
-        (and (string? ke) (get-environment-variable ke))
-        (get-environment-variable "COLLAR_API_KEY")
+        (and (string? ke) (cfg-secret-or-env cfg ke))
+        (cfg-secret-or-env cfg "COLLAR_API_KEY")
         "")))
 
 ;; Resolve active (values api-protocol base-url model api-key provider-name extra-headers).
@@ -336,13 +492,13 @@
                (mod (or (cfg-model cfg)
                         (and (pair? models) (string? (car models)) (car models))
                         "default"))
-               (key (cfg-resolve-custom-key pcfg)))
+               (key (cfg-resolve-custom-key cfg pcfg)))
           (values proto burl mod key pname '()))
-        (let* ((ak (get-environment-variable "ANTHROPIC_API_KEY"))
+        (let* ((ak (cfg-secret-or-env cfg "ANTHROPIC_API_KEY"))
                (or-auth (auth-get "openrouter"))
-               (ork (or (get-environment-variable "OPENROUTER_API_KEY")
+               (ork (or (cfg-secret-or-env cfg "OPENROUTER_API_KEY")
                         (and or-auth (sexp-ref or-auth 'key #f))))
-               (ok (get-environment-variable "OPENAI_API_KEY"))
+               (ok (cfg-secret-or-env cfg "OPENAI_API_KEY"))
                (has-codex? (and (auth-get "codex") #t))
                (has-cc? (and (auth-get "claude-code") #t))
                (chosen (or pname
@@ -500,12 +656,16 @@
     ((anthropic claude-code)  "an image block")
     (else                     "an image_url part")))
 
-(define (build-system-prompt shell-name transcript-path proto)
-  (string-append
-   "You are a coding agent. Your only tool is " shell-name "(command, timeout_s?).\n"
-   "Your context is in " transcript-path ". You can edit it. Changes take effect on the next turn.\n"
-   "To view an image, add it to the transcript as " (provider-image-part-name proto) ".\n"
-   "After each turn you get context size, token counts, estimated cost, elapsed time and job status.\n"
-   "`collar --help` lists local commands. In the fullscreen interface, use `collar secret NAME` to request credentials without putting them in the conversation. Later commands receive $NAME.\n"
-   "Reply without a tool call to return control to the user."
-   (load-agents-md-section)))
+(define (build-system-prompt shell-name transcript-path proto #!optional (no-tools? #f))
+  (if no-tools?
+      (string-append
+       "You are a coding assistant. Answer the prompt directly."
+       (load-agents-md-section))
+      (string-append
+       "You are a coding agent. Your only tool is " shell-name "(command, timeout_s?).\n"
+       "Your context is in " transcript-path ". You can edit it. Changes take effect on the next turn.\n"
+       "To view an image, add it to the transcript as " (provider-image-part-name proto) ".\n"
+       "After each turn you get context size, token counts, estimated cost, elapsed time and job status.\n"
+       "`collar --help` lists local commands. In the fullscreen interface, use `collar secret NAME` to request credentials without putting them in the conversation (later commands receive $NAME), and `sudo -A` or `collar askpass` when a command needs a password.\n"
+       "Reply without a tool call to return control to the user."
+       (load-agents-md-section))))

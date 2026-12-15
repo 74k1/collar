@@ -22,6 +22,21 @@
             shell = "bash"; # single shell tool: "bash", "nu", "zsh", "sh"
 
             settings = {
+              style = "leash";          # "leash" | "buckle" | "heel" | "choker"
+              palette = "default";      # "default" | "terminal" | Base16 preset | "custom"
+              themeBackground = false;  # false: transparent terminal bg (btop-style), true: theme base00
+              panel = "frameless";      # "frameless" | "hairline" | "recessed"
+              detail = "compact";       # "collapsed" | "compact" | "expanded"
+              showThoughts = true;
+              diff = "difftastic";      # "difftastic" | "unified"
+              diffLimit = 50;
+              bell = "unfocused";       # "off" | "unfocused" | "always"
+              notify = "unfocused";     # "off" | "unfocused" | "always"
+              progress = true;
+              kittyKeys = true;
+              egressGate = "ask";       # "ask" | "redact" | "off"
+              leash = "off";            # "off" | "vault-shield" | "workspace" (Linux Landlock)
+              # budget = 5.0;           # optional USD spend cap per session
               spinner = "random";
               spinnerLabel = "random";
               nsfw = true;
@@ -29,6 +44,9 @@
               showHardwareCursor = false;
               defaultTimeoutS = 120;
             };
+
+            # Optional Base16 theme (e.g. Stylix `config.lib.stylix.colors.withHashtag`):
+            # base16 = { base00 = "#07060b"; ... base0F = "#b967ff"; };
 
             # Secrets read lazily from runtime paths (agenix / sops-nix):
             # secretEnv.ANTHROPIC_API_KEY = "/run/agenix/anthropic";

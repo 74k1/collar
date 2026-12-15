@@ -22,6 +22,7 @@
 (foreign-declare "
 #define _GNU_SOURCE
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -43,6 +44,23 @@
 #include <time.h>
 #include <unistd.h>
 #include <wchar.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#ifdef __has_include
+#if __has_include(<linux/landlock.h>)
+#include <linux/landlock.h>
+#define COLLAR_HAS_LANDLOCK 1
+#endif
+#endif
+#ifndef O_PATH
+#ifdef __O_PATH
+#define O_PATH __O_PATH
+#else
+#define O_PATH 010000000
+#endif
+#endif
+#endif
 
 #ifndef COLLAR_DEFAULT_CURL
 #define COLLAR_DEFAULT_CURL \"curl\"
@@ -55,6 +73,9 @@
 static struct termios collar_saved_termios;
 static volatile sig_atomic_t collar_raw_active = 0;
 static volatile sig_atomic_t collar_alt_active = 0;
+static volatile sig_atomic_t collar_kitty_active = 0;
+static volatile sig_atomic_t collar_progress_active = 0;
+static volatile sig_atomic_t collar_pointer_active = 0;
 static volatile sig_atomic_t collar_exit_signal = 0;
 static volatile sig_atomic_t collar_term_flag = 0;
 static int collar_winch_pipe[2] = { -1, -1 };
@@ -97,9 +118,24 @@ static void collar_write_raw_fd(int fd, const char *buf, size_t len) {
 
 static void collar_restore_tty_async_safe(void) {
     if (collar_alt_active) {
+        if (collar_kitty_active) {
+            static const char kpop[] = \"\\x1b[<u\";
+            collar_write_raw_fd(STDOUT_FILENO, kpop, sizeof(kpop) - 1);
+            collar_kitty_active = 0;
+        }
+        if (collar_progress_active) {
+            static const char pclr[] = \"\\x1b]9;4;0;0\\x1b\\\\\";
+            collar_write_raw_fd(STDOUT_FILENO, pclr, sizeof(pclr) - 1);
+            collar_progress_active = 0;
+        }
+        if (collar_pointer_active) {
+            static const char ptr[] = \"\\x1b]22;\\x1b\\\\\";
+            collar_write_raw_fd(STDOUT_FILENO, ptr, sizeof(ptr) - 1);
+            collar_pointer_active = 0;
+        }
         static const char restore[] =
             \"\\x1b[?2026l\\x1b[?1006l\\x1b[?1004l\\x1b[?1003l\\x1b[?1002l\\x1b[?1000l\"
-            \"\\x1b[?2004l\\x1b[?7h\\x1b[0m\\x1b[?1049l\\x1b[23;2t\\x1b[?25h\";
+            \"\\x1b[?2004l\\x1b[?7h\\x1b[0m\\x1b[0 q\\x1b[?1049l\\x1b[23;2t\\x1b[?25h\";
         collar_write_raw_fd(STDOUT_FILENO, restore, sizeof(restore) - 1);
         collar_alt_active = 0;
     }
@@ -229,15 +265,225 @@ static int collar_poll_arrays(int *fds, int *events, int *revents, int nfds, int
     return r;
 }
 
+/* Optional Linux Landlock confinement for child shell processes (--leash).
+ * mode 0 = off, 1 = vault-shield (free fs except home credential vaults & auth.sexp),
+ * mode 2 = workspace (ro system/home minus vaults, rw only cwd/session/jobs/tmp).
+ * Runs inside the forked child right before execvp. Never touches parent state.
+ */
+#if defined(COLLAR_HAS_LANDLOCK) && defined(__NR_landlock_create_ruleset)
+static uint64_t collar_ll_file_mask(uint64_t handled) {
+    uint64_t m = LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_READ_FILE;
+#ifdef LANDLOCK_ACCESS_FS_TRUNCATE
+    m |= LANDLOCK_ACCESS_FS_TRUNCATE;
+#endif
+    return handled & m;
+}
+
+static void collar_ll_add_path(int rfd, const char *path, uint64_t access, uint64_t handled) {
+    if (!path || !path[0]) return;
+    int fd = open(path, O_PATH | O_CLOEXEC);
+    if (fd < 0) return;
+    struct stat st;
+    uint64_t allowed = access & handled;
+    if (fstat(fd, &st) == 0 && !S_ISDIR(st.st_mode))
+        allowed &= collar_ll_file_mask(handled);
+    if (allowed != 0) {
+        struct landlock_path_beneath_attr attr;
+        memset(&attr, 0, sizeof(attr));
+        attr.allowed_access = allowed;
+        attr.parent_fd = fd;
+        (void)syscall(__NR_landlock_add_rule, rfd, LANDLOCK_RULE_PATH_BENEATH, &attr, 0);
+    }
+    close(fd);
+}
+
+static int collar_str_in_list(const char *s, const char *const *list) {
+    for (int i = 0; list[i] != NULL; i++) {
+        if (strcmp(s, list[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+static int collar_path_is_prefix(const char *prefix, const char *path) {
+    size_t n = strlen(prefix);
+    if (n == 0) return 0;
+    if (strncmp(prefix, path, n) != 0) return 0;
+    return (path[n] == '\\0' || path[n] == '/' || (n == 1 && prefix[0] == '/'));
+}
+
+/* Walk directory `dir`, granting `access` to every child except those in `skip`,
+ * and recursively descending into `drill_target` when it is strictly inside a child. */
+static void collar_ll_allow_dir_except(int rfd, const char *dir, const char *const *skip,
+                                       const char *drill1, const char *drill2,
+                                       uint64_t access, uint64_t handled) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *de;
+    char child[PATH_MAX];
+    while ((de = readdir(d)) != NULL) {
+        if (strcmp(de->d_name, \".\") == 0 || strcmp(de->d_name, \"..\") == 0) continue;
+        if (skip && collar_str_in_list(de->d_name, skip)) continue;
+        int n = (strcmp(dir, \"/\") == 0)
+            ? snprintf(child, sizeof(child), \"/%s\", de->d_name)
+            : snprintf(child, sizeof(child), \"%s/%s\", dir, de->d_name);
+        if (n <= 0 || (size_t)n >= sizeof(child)) continue;
+        if ((drill1 && collar_path_is_prefix(child, drill1)) ||
+            (drill2 && collar_path_is_prefix(child, drill2))) {
+            continue;
+        }
+        collar_ll_add_path(rfd, child, access, handled);
+    }
+    closedir(d);
+}
+
+static void collar_ll_drill_ancestors(int rfd, const char *target,
+                                      const char *drill1, const char *drill2,
+                                      const char *skip_under,
+                                      uint64_t access, uint64_t handled) {
+    if (!target || target[0] != '/') return;
+    char prefix[PATH_MAX];
+    size_t len = strlen(target);
+    if (len >= sizeof(prefix)) return;
+    /* Walk each intermediate directory strictly between '/' and target. */
+    for (size_t i = 1; i < len; i++) {
+        if (target[i] == '/') {
+            memcpy(prefix, target, i);
+            prefix[i] = '\\0';
+            if (skip_under && collar_path_is_prefix(prefix, skip_under)) continue;
+            collar_ll_allow_dir_except(rfd, prefix, NULL, drill1, drill2, access, handled);
+        }
+    }
+}
+
+static int collar_apply_landlock(int mode, const char *cwd, const char *session_dir, const char *jobs_dir) {
+    if (mode <= 0) return 0;
+    long abi = syscall(__NR_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
+    if (abi < 1) return -1;
+    uint64_t handled =
+        LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_READ_FILE |
+        LANDLOCK_ACCESS_FS_READ_DIR | LANDLOCK_ACCESS_FS_REMOVE_DIR | LANDLOCK_ACCESS_FS_REMOVE_FILE |
+        LANDLOCK_ACCESS_FS_MAKE_CHAR | LANDLOCK_ACCESS_FS_MAKE_DIR | LANDLOCK_ACCESS_FS_MAKE_REG |
+        LANDLOCK_ACCESS_FS_MAKE_SOCK | LANDLOCK_ACCESS_FS_MAKE_FIFO | LANDLOCK_ACCESS_FS_MAKE_BLOCK |
+        LANDLOCK_ACCESS_FS_MAKE_SYM;
+#ifdef LANDLOCK_ACCESS_FS_REFER
+    if (abi >= 2) handled |= LANDLOCK_ACCESS_FS_REFER;
+#endif
+#ifdef LANDLOCK_ACCESS_FS_TRUNCATE
+    if (abi >= 3) handled |= LANDLOCK_ACCESS_FS_TRUNCATE;
+#endif
+    uint64_t ro = LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
+    uint64_t rw = handled;
+    uint64_t base_acc = (mode == 2) ? ro : rw;
+
+    struct landlock_ruleset_attr rattr;
+    memset(&rattr, 0, sizeof(rattr));
+    rattr.handled_access_fs = handled;
+    int rfd = (int)syscall(__NR_landlock_create_ruleset, &rattr, sizeof(rattr), 0);
+    if (rfd < 0) return -1;
+
+    const char *home = getenv(\"HOME\");
+    const char *xdg_state = getenv(\"XDG_STATE_HOME\");
+    char collar_state[PATH_MAX] = \"\";
+    if (xdg_state && xdg_state[0])
+        snprintf(collar_state, sizeof(collar_state), \"%s/collar\", xdg_state);
+    else if (home && home[0])
+        snprintf(collar_state, sizeof(collar_state), \"%s/.local/state/collar\", home);
+
+    const char *cs = collar_state[0] ? collar_state : NULL;
+
+    /* Top-level '/': allow everything except ancestors holding HOME or collar_state. */
+    collar_ll_allow_dir_except(rfd, \"/\", NULL, home, cs, base_acc, handled);
+
+    /* Walk every ancestor from '/' down to HOME, allowing sibling directories cleanly. */
+    if (home && home[0] == '/') {
+        collar_ll_drill_ancestors(rfd, home, home, cs, NULL, base_acc, handled);
+        static const char *const home_vaults[] = {
+            \".ssh\", \".gnupg\", \".aws\", \".kube\", \".netrc\",
+            \".password-store\", \".docker\", \".age\", \".config\", \".local\", NULL
+        };
+        collar_ll_allow_dir_except(rfd, home, home_vaults, NULL, NULL, base_acc, handled);
+
+        /* Inside $HOME/.config: allow non-vault subdirectories. */
+        char cfgdir[PATH_MAX];
+        snprintf(cfgdir, sizeof(cfgdir), \"%s/.config\", home);
+        static const char *const cfg_vaults[] = {
+            \"gh\", \"1Password\", \"op\", \"sops\", \"gcloud\", \"helm\", NULL
+        };
+        collar_ll_allow_dir_except(rfd, cfgdir, cfg_vaults, NULL, NULL, base_acc, handled);
+
+        /* Inside $HOME/.local and .local/state: allow everything except collar's auth.sexp / other sessions. */
+        char localdir[PATH_MAX], statedir[PATH_MAX];
+        snprintf(localdir, sizeof(localdir), \"%s/.local\", home);
+        snprintf(statedir, sizeof(statedir), \"%s/.local/state\", home);
+        static const char *const skip_state[] = { \"state\", NULL };
+        static const char *const skip_collar[] = { \"collar\", NULL };
+        collar_ll_allow_dir_except(rfd, localdir, skip_state, NULL, NULL, base_acc, handled);
+        collar_ll_allow_dir_except(rfd, statedir, skip_collar, NULL, NULL, base_acc, handled);
+    }
+
+    /* If collar_state lives outside HOME (e.g. custom XDG_STATE_HOME), drill its own ancestors. */
+    if (cs && cs[0] == '/' && !(home && collar_path_is_prefix(home, cs))) {
+        collar_ll_drill_ancestors(rfd, cs, home, cs, home, base_acc, handled);
+    }
+
+    /* Grant RW to workspace (unless it encloses HOME/collar_state), active session, jobs, temp and device nodes. */
+    if (cwd && cwd[0] &&
+        !(home && collar_path_is_prefix(cwd, home)) &&
+        !(cs && collar_path_is_prefix(cwd, cs))) {
+        collar_ll_add_path(rfd, cwd, rw, handled);
+    }
+    collar_ll_add_path(rfd, session_dir, rw, handled);
+    collar_ll_add_path(rfd, jobs_dir, rw, handled);
+    if (!(home && collar_path_is_prefix(\"/tmp\", home)) &&
+        !(cs && collar_path_is_prefix(\"/tmp\", cs))) {
+        collar_ll_add_path(rfd, \"/tmp\", rw, handled);
+    } else if (mode == 2) {
+        collar_ll_allow_dir_except(rfd, \"/tmp\", NULL, home, cs, rw, handled);
+    }
+    if (!(home && collar_path_is_prefix(\"/var/tmp\", home)) &&
+        !(cs && collar_path_is_prefix(\"/var/tmp\", cs))) {
+        collar_ll_add_path(rfd, \"/var/tmp\", rw, handled);
+    }
+    collar_ll_add_path(rfd, \"/dev/null\", rw, handled);
+    collar_ll_add_path(rfd, \"/dev/zero\", rw, handled);
+    collar_ll_add_path(rfd, \"/dev/urandom\", rw, handled);
+    collar_ll_add_path(rfd, \"/dev/tty\", rw, handled);
+    collar_ll_add_path(rfd, \"/dev/pts\", rw, handled);
+    collar_ll_add_path(rfd, \"/dev/shm\", rw, handled);
+
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0) { close(rfd); return -1; }
+    int rc = (int)syscall(__NR_landlock_restrict_self, rfd, 0);
+    close(rfd);
+    return rc;
+}
+#else
+static int collar_apply_landlock(int mode, const char *cwd, const char *session_dir, const char *jobs_dir) {
+    (void)mode; (void)cwd; (void)session_dir; (void)jobs_dir;
+    return -1;
+}
+#endif
+
+static int collar_landlock_supported(void) {
+#if defined(COLLAR_HAS_LANDLOCK) && defined(__NR_landlock_create_ruleset)
+    return syscall(__NR_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION) >= 1 ? 1 : 0;
+#else
+    return 0;
+#endif
+}
+
 /* Spawn child in its own process group.
  * argv_blob: NUL-separated strings, argc entries.
  * env_blob:  NUL-separated KEY=VAL strings, envc entries.
+ * sandbox_mode: 0=off, 1=vault-shield, 2=workspace (Linux Landlock).
  * out_res:   int[3] = { pid, read_fd, write_fd }.
  * Returns 0 on success, -1 on failure.
  */
-static int collar_proc_spawn(const char *argv_blob, int argv_len, int argc,
-                           const char *env_blob, int env_len, int envc,
-                           int merge_stderr, int want_stdin, int *out_res) {
+static int collar_proc_spawn_ex(const char *argv_blob, int argv_len, int argc,
+                                const char *env_blob, int env_len, int envc,
+                                int merge_stderr, int want_stdin,
+                                int sandbox_mode, const char *sb_cwd,
+                                const char *sb_session, const char *sb_jobs,
+                                int *out_res) {
     int out_pipe[2] = { -1, -1 };
     int in_pipe[2] = { -1, -1 };
     if (argc <= 0 || argc > 1024) return -1;
@@ -316,6 +562,9 @@ static int collar_proc_spawn(const char *argv_blob, int argv_len, int argc,
         int maxfd = (int)sysconf(_SC_OPEN_MAX);
         if (maxfd < 0 || maxfd > 1024) maxfd = 1024;
         for (int fd = 3; fd < maxfd; fd++) close(fd);
+        if (sandbox_mode > 0) {
+            (void)collar_apply_landlock(sandbox_mode, sb_cwd, sb_session, sb_jobs);
+        }
         execvp(argv[0], argv);
         _exit(127);
     }
@@ -516,6 +765,67 @@ static int collar_wcwidth(int cp) {
     collar_ensure_locale();
     int w = wcwidth((wchar_t)cp);
     return (w < 0) ? 1 : w;
+}
+
+static int collar_visible_width(const char *s, int len) {
+    int i = 0, w = 0;
+    const unsigned char *u = (const unsigned char *)s;
+    while (i < len) {
+        unsigned char b = u[i];
+        if (b >= 0x20 && b < 0x7f) {
+            w++;
+            i++;
+        } else if (b == 0x1b && i + 1 < len) {
+            unsigned char c1 = u[i + 1];
+            if (c1 == '[') {
+                int j = i + 2;
+                while (j < len && !(u[j] >= 0x40 && u[j] <= 0x7e)) j++;
+                i = (j < len) ? (j + 1) : len;
+            } else if (c1 == ']' || c1 == '_') {
+                int j = i + 2;
+                while (j < len) {
+                    if (u[j] == 0x07) { j++; break; }
+                    if (u[j] == 0x1b && j + 1 < len && u[j + 1] == 0x5c) { j += 2; break; }
+                    j++;
+                }
+                i = j;
+            } else {
+                i += 2;
+            }
+        } else if (b < 0x80) {
+            i++;
+        } else {
+            int cp = 0xfffd;
+            if ((b & 0xe0) == 0xc0 && i + 1 < len) {
+                cp = ((b & 0x1f) << 6) | (u[i + 1] & 0x3f);
+                i += 2;
+            } else if ((b & 0xf0) == 0xe0 && i + 2 < len) {
+                cp = ((b & 0x0f) << 12) | ((u[i + 1] & 0x3f) << 6) | (u[i + 2] & 0x3f);
+                i += 3;
+            } else if ((b & 0xf8) == 0xf0 && i + 3 < len) {
+                cp = ((b & 0x07) << 18) | ((u[i + 1] & 0x3f) << 12) | ((u[i + 2] & 0x3f) << 6) | (u[i + 3] & 0x3f);
+                i += 4;
+            } else {
+                i++;
+            }
+            w += collar_wcwidth(cp);
+        }
+    }
+    return w;
+}
+
+static int collar_localtime_hms(char *out, int outlen, int with_ms) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) < 0) return 0;
+    struct tm tm;
+    if (!localtime_r(&ts.tv_sec, &tm)) return 0;
+    if (with_ms) {
+        int ms = (int)(ts.tv_nsec / 1000000L);
+        return snprintf(out, (size_t)outlen, \"%02d:%02d:%02d.%03d\",
+                        tm.tm_hour, tm.tm_min, tm.tm_sec, ms);
+    }
+    return snprintf(out, (size_t)outlen, \"%02d:%02d:%02d\",
+                    tm.tm_hour, tm.tm_min, tm.tm_sec);
 }
 
 static int collar_self_exe(char *buf, int len) {
@@ -864,6 +1174,41 @@ static int collar_tcp_listen_loopback(int port, int *out_port) {
     return fd;
 }
 
+static int collar_mkfifo_0600(const char *path) {
+    if (mkfifo(path, 0600) < 0) return -1;
+    if (chmod(path, 0600) < 0) { unlink(path); return -1; }
+    return 0;
+}
+
+/* Open FIFO O_RDWR|O_NONBLOCK so read() returns EAGAIN (not spurious EOF) before the
+ * TUI opens the write end, enabling zero-CPU poll(2) wakeup with <1ms latency. */
+static int collar_open_rd_nb(const char *path) {
+    return open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+}
+
+static int collar_write_fifo_nb(const char *path, const char *data, int len) {
+    int fd = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return -1;
+    int off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, data + off, (size_t)(len - off));
+        if (n > 0) off += (int)n;
+        else if (n < 0 && errno == EINTR) continue;
+        else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            struct pollfd pfd = { .fd = fd, .events = POLLOUT, .revents = 0 };
+            if (poll(&pfd, 1, 200) <= 0) { close(fd); return -1; }
+        } else { close(fd); return -1; }
+    }
+    close(fd);
+    return 0;
+}
+
+static int collar_gethostname(char *buf, int len) {
+    if (gethostname(buf, (size_t)len) != 0) return 0;
+    buf[len - 1] = '\\0';
+    return (int)strlen(buf);
+}
+
 static int collar_tcp_accept_nb(int lfd) {
     for (;;) {
         int cfd = accept(lfd, NULL, NULL);
@@ -930,6 +1275,36 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
   (foreign-lambda* void ((bool active))
     "collar_alt_active = active ? 1 : 0;"))
 
+(define tty-set-kitty-active!
+  (foreign-lambda* void ((bool active))
+    "collar_kitty_active = active ? 1 : 0;"))
+
+(define tty-set-progress-active!
+  (foreign-lambda* void ((bool active))
+    "collar_progress_active = active ? 1 : 0;"))
+
+(define tty-set-pointer-active!
+  (foreign-lambda* void ((bool active))
+    "collar_pointer_active = active ? 1 : 0;"))
+
+(define (sys-landlock-supported?)
+  (not (= 0 ((foreign-lambda int "collar_landlock_supported")))))
+
+(define (sys-mkfifo! path)
+  (= 0 ((foreign-lambda int "collar_mkfifo_0600" nonnull-c-string) path)))
+
+(define (sys-open-rd-nb path)
+  ((foreign-lambda int "collar_open_rd_nb" nonnull-c-string) path))
+
+(define (sys-write-fifo-nb! path str)
+  (= 0 ((foreign-lambda int "collar_write_fifo_nb" nonnull-c-string scheme-pointer int)
+        path str (string-length str))))
+
+(define (sys-hostname)
+  (let* ((buf (make-string 256))
+         (n ((foreign-lambda int "collar_gethostname" scheme-pointer int) buf 256)))
+    (if (> n 0) (substring buf 0 n) "localhost")))
+
 (define (tty-size)
   (let* ((v (make-s32vector 2 0))
          (ok ((foreign-lambda* bool ((s32vector out))
@@ -985,7 +1360,8 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
 
 ;; Returns (vector pid read-fd write-fd) or #f on error.
 ;; env-alist entry: (cons "KEY" "VAL") sets KEY=VAL; (cons "KEY" #f) unsets KEY.
-(define (proc-spawn argv env-alist merge-stderr? want-stdin?)
+;; Optional sandbox-spec: #f or (vector mode-int cwd session-dir jobs-dir).
+(define (proc-spawn argv env-alist merge-stderr? want-stdin? #!optional (sandbox-spec #f))
   (let* ((argv-blob (pack-nul-strings argv))
          (env-strs (map (lambda (kv)
                           (if (cdr kv)
@@ -993,14 +1369,18 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
                               (car kv)))
                         env-alist))
          (env-blob (pack-nul-strings env-strs))
+         (sb-mode (if (vector? sandbox-spec) (vector-ref sandbox-spec 0) 0))
+         (sb-cwd  (if (vector? sandbox-spec) (or (vector-ref sandbox-spec 1) "") ""))
+         (sb-sess (if (vector? sandbox-spec) (or (vector-ref sandbox-spec 2) "") ""))
+         (sb-jobs (if (vector? sandbox-spec) (or (vector-ref sandbox-spec 3) "") ""))
          (res (make-s32vector 3 -1))
-         (rc ((foreign-lambda int "collar_proc_spawn"
+         (rc ((foreign-lambda int "collar_proc_spawn_ex"
                 scheme-pointer int int
                 scheme-pointer int int
-                bool bool s32vector)
+                bool bool int nonnull-c-string nonnull-c-string nonnull-c-string s32vector)
               argv-blob (string-length argv-blob) (length argv)
               env-blob (string-length env-blob) (length env-strs)
-              merge-stderr? want-stdin? res)))
+              merge-stderr? want-stdin? sb-mode sb-cwd sb-sess sb-jobs res)))
     (if (= rc 0)
         (vector (s32vector-ref res 0)
                 (s32vector-ref res 1)
@@ -1102,6 +1482,19 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
 ;;; Clocks, filesystem & fast git branch
 (define (now-ms)
   (inexact->exact (truncate ((foreign-lambda double "collar_now_ms")))))
+
+(define (now-ms-f)
+  ((foreign-lambda double "collar_now_ms")))
+
+(define (sys-wall-clock #!optional (with-ms? #f))
+  (let* ((buf (make-string 16))
+         (n ((foreign-lambda int "collar_localtime_hms" scheme-pointer int int)
+             buf 16 (if with-ms? 1 0))))
+    (if (> n 0) (substring buf 0 (min n 16)) "")))
+
+(define (sys-visible-width str)
+  ((foreign-lambda int "collar_visible_width" scheme-pointer int)
+   str (string-length str)))
 
 (define (now-epoch)
   (inexact->exact (truncate ((foreign-lambda* double () "C_return((double)time(NULL));")))))
@@ -1251,3 +1644,7 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
                        #f
                        (loop off)))))
               (else #f)))))))
+
+;; Unlock dynamic heap growth after the 4 MiB startup reservation (`csc -heap-size 4M`).
+;; Avoids the ~2ms major GC during top-level init while keeping large transcripts unbounded.
+((foreign-lambda* void () "C_heap_size_is_fixed = 0;"))

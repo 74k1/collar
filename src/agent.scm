@@ -46,11 +46,11 @@
   (timed-out?     sj-timed-out?     sj-timed-out?-set!)
   (done?          sj-done?          sj-done?-set!))
 
-(define (shell-job-start! call-id shell-name command timeout-s env-alist)
+(define (shell-job-start! call-id shell-name command timeout-s env-alist #!optional (sandbox-spec #f))
   (let* ((clamped-s (max 1 (min 86400 (if (and (integer? timeout-s) (> timeout-s 0)) timeout-s 120))))
          (now (now-ms))
          (argv (shell-command-argv shell-name command))
-         (proc (proc-spawn argv env-alist #t #f)))
+         (proc (proc-spawn argv env-alist #t #f sandbox-spec)))
     (if (not proc)
         (make-shell-job call-id command clamped-s -1 -1 now now
                         (list (string-append "collar: failed to exec " shell-name))
@@ -119,8 +119,9 @@
 
 ;; Save the retained output in $COLLAR_SESSION/logs/ if it exceeds the inline limit.
 ;; What the model gets never holds a secret of the session: see secret.scm.
-(define (shell-job-format-result sj session-dir cmd-seq)
-  (let* ((raw (secrets-redact (shell-job-output-string sj) (secrets-read session-dir)))
+(define (shell-job-format-result sj session-dir cmd-seq #!optional (extra-secrets '()))
+  (let* ((all-secrets (append extra-secrets (secrets-read session-dir)))
+         (raw (secrets-redact (shell-job-output-string sj) all-secrets))
          (len (string-length raw))
          (code (or (sj-exit-code sj) 0))
          (body
@@ -149,7 +150,7 @@
                       extra-headers thinking
                       shell-name start-ms turn-count items-vec last-hash prev-items-vec
                       context-tokens total-in total-cached total-out total-cost
-                      cmd-seq interactive? name named? created)
+                      cmd-seq interactive? name named? created budget)
   session-state?
   (dir             ss-dir)
   (transcript-path ss-transcript-path)
@@ -175,7 +176,20 @@
   (interactive?    ss-interactive?)
   (name            ss-name            ss-name-set!)
   (named?          ss-named?          ss-named?-set!)
-  (created         ss-created))
+  (created         ss-created)
+  (budget          ss-budget          ss-budget-set!))
+
+(define (session-over-budget? ss)
+  (let ((b (ss-budget ss)))
+    (and (number? b) (> b 0) (>= (ss-total-cost ss) b))))
+
+(define (session-sandbox-spec cfg ss)
+  (let ((mode (cond
+                ((equal? (cfg-leash cfg) "vault-shield") 1)
+                ((equal? (cfg-leash cfg) "workspace")    2)
+                (else 0))))
+    (and (> mode 0)
+         (vector mode (current-directory) (ss-dir ss) (jobs-dir)))))
 
 ;; Estimate USD cost from model family (list prices per 1M tokens).
 (define (estimate-cost-usd model in-tok cached-tok out-tok)
@@ -245,10 +259,15 @@
 ;; A prompt or /name can start several sessions in the same second after /clear.
 (define (session-create! cfg interactive?)
   (receive (proto base-url model api-key provider extra-hdrs) (cfg-resolve-endpoint cfg)
-    (let* ((sdir (or (cfg-session-dir cfg)
-                     (let ((base (make-pathname (sessions-root)
-                                  (string-append "s-" (number->string (now-epoch)) "-" (number->string (sys-getpid))))))
-                       (mkdir-p-mode! (sessions-root) #o700)
+    (let* ((root (if (and (cfg-ephemeral? cfg) (not (cfg-session-dir cfg)))
+                     (or (get-environment-variable "TMPDIR") "/tmp")
+                     (sessions-root)))
+           (sdir (or (cfg-session-dir cfg)
+                     (let ((base (make-pathname root
+                                  (string-append (if (cfg-ephemeral? cfg) "collar-eph-" "s-")
+                                                 (number->string (now-epoch)) "-"
+                                                 (number->string (sys-getpid))))))
+                       (mkdir-p-mode! root #o700)
                        (let claim ((dir base) (n 1))
                          (cond ((mkdir-new! dir) dir)
                                ((file-exists? dir) (claim (string-append base "-" (number->string n)) (+ n 1)))
@@ -259,7 +278,7 @@
                           extra-hdrs (or (cfg-thinking cfg) "off")
                           (cfg-shell cfg) (now-ms) 0 (vector) #f (vector)
                           0 0 0 0 0.0
-                          0 interactive? "" #f (now-epoch)))))
+                          0 interactive? "" #f (now-epoch) (cfg-budget cfg)))))
 
 ;; Strip provider/model-bound thinking signatures when changing model or provider mid-session.
 (define (strip-anthropic-thinking-blocks items-vec)
@@ -414,7 +433,7 @@
                                           (cfg-shell cfg) (now-ms) (meta-int meta "turns" 0) items #f (vector)
                                           0 0 0 0 0.0
                                           0 interactive? (meta-str meta "name") (eq? (json-alist-ref meta "named" #f) #t)
-                                          (meta-int meta "created" (now-epoch)))))
+                                          (meta-int meta "created" (now-epoch)) (cfg-budget cfg))))
              (ss-context-tokens-set! ss (meta-int meta "context" 0))
              (ss-total-in-set! ss (meta-int meta "in" 0))
              (ss-total-cached-set! ss (meta-int meta "cached" 0))
@@ -532,9 +551,10 @@
     (string-append (number->string whole) "." pad fstr)))
 
 ;; Freehand Appendix B status footer:
-;; [harness] turn <t> | context <c> tokens | total in <i> (cached <k>) out <o> | $<d> | <m> min elapsed
+;; [harness] turn <t> | context <c> tokens | total in <i> (cached <k>) out <o> | $<d>[ / $<budget>] | <m> min elapsed
 (define (session-meter-line ss)
-  (let ((elapsed-min (/ (max 0 (- (now-ms) (ss-start-ms ss))) 60000.0)))
+  (let ((elapsed-min (/ (max 0 (- (now-ms) (ss-start-ms ss))) 60000.0))
+        (b (ss-budget ss)))
     (string-append
      "[harness] turn " (number->string (ss-turn-count ss))
      " | context " (number->string (ss-context-tokens ss)) " tokens"
@@ -542,6 +562,7 @@
      " (cached " (number->string (ss-total-cached ss)) ")"
      " out " (number->string (ss-total-out ss))
      " | $" (fmt-fixed (ss-total-cost ss) 4)
+     (if (and (number? b) (> b 0)) (string-append " / $" (fmt-fixed b 2)) "")
      " | " (fmt-fixed elapsed-min 1) " min elapsed")))
 
 ;;; Native transcript append helpers per protocol
@@ -704,24 +725,56 @@
       ;; A failed completion can cost tokens without adding a transcript item.
       (unless ok? (session-write-meta! ss)))))
 
+;; Fold any child `collar -p` costs logged into $COLLAR_SESSION/child-costs.log.
+(define (session-ingest-child-costs! ss)
+  (let ((cpath (make-pathname (ss-dir ss) "child-costs.log")))
+    (when (file-exists? cpath)
+      (let ((raw (handle-exceptions _ #f (read-file-string cpath))))
+        (handle-exceptions _ #f (delete-file cpath))
+        (when raw
+          (let ((extra (let loop ((ls (str-split-lines raw)) (acc 0.0))
+                         (if (null? ls)
+                             acc
+                             (let ((n (string->number (str-trim (car ls)))))
+                               (loop (cdr ls)
+                                     (if (and (number? n) (> n 0)) (+ acc n) acc)))))))
+            (when (> extra 0.0)
+              (ss-total-cost-set! ss (+ (ss-total-cost ss) extra))
+              (session-write-meta! ss))))))))
+
 ;; What every command of a session sees. The directory of this binary leads PATH, so
 ;; `collar bg` and the other commands use this binary.
-;; It also holds the session's secrets, each under its own name.
-(define (session-child-env ss)
-  (let ((self (self-exe-path)))
+;; Strips collar's own API keys from child shells, injects session secrets (from
+;; `collar secret`), and wires SUDO_ASKPASS / SSH_ASKPASS in interactive sessions.
+(define (session-child-env ss #!optional (cfg #f))
+  (let* ((self (self-exe-path))
+         (api-vars (if cfg
+                       (cfg-api-env-names cfg)
+                       '("ANTHROPIC_API_KEY" "OPENAI_API_KEY" "OPENROUTER_API_KEY" "COLLAR_API_KEY")))
+         (unsets (map (lambda (v) (cons v #f)) api-vars))
+         (askpass-env (if (ss-interactive? ss)
+                          (let ((ap (ensure-askpass-wrapper! (ss-dir ss))))
+                            `(("SUDO_ASKPASS" . ,ap)
+                              ("SSH_ASKPASS" . ,ap)
+                              ("SSH_ASKPASS_REQUIRE" . "force")))
+                          '()))
+         (cost-path (make-pathname (ss-dir ss) "child-costs.log")))
     (append
+     unsets
      (secrets-read (ss-dir ss))
+     askpass-env
      `(("COLLAR_SESSION"    . ,(ss-dir ss))
        ("COLLAR_UI"         . ,(if (ss-interactive? ss) "1" "0"))
-      ("COLLAR_TRANSCRIPT" . ,(ss-transcript-path ss))
-      ("COLLAR_SHELL"      . ,(ss-shell-name ss))
-      ("COLLAR_PROVIDER"   . ,(ss-provider ss))
-      ("COLLAR_MODEL"      . ,(ss-model ss))
-      ("COLLAR_BASE_URL"   . ,(ss-base-url ss))
-      ("COLLAR_JOBS"       . ,(jobs-dir))
-      ("COLLAR_BIN"        . ,self)
-      ("PATH"              . ,(string-append (or (pathname-directory self) ".") ":"
-                                             (or (get-environment-variable "PATH") "")))))))
+       ("COLLAR_TRANSCRIPT" . ,(ss-transcript-path ss))
+       ("COLLAR_SHELL"      . ,(ss-shell-name ss))
+       ("COLLAR_PROVIDER"   . ,(ss-provider ss))
+       ("COLLAR_MODEL"      . ,(ss-model ss))
+       ("COLLAR_BASE_URL"   . ,(ss-base-url ss))
+       ("COLLAR_JOBS"       . ,(jobs-dir))
+       ("COLLAR_COST_FILE"  . ,cost-path)
+       ("COLLAR_BIN"        . ,self)
+       ("PATH"              . ,(string-append (or (pathname-directory self) ".") ":"
+                                              (or (get-environment-variable "PATH") "")))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Headless (-p / --print) Freehand agent loop
@@ -733,98 +786,136 @@
   (newline)
   (flush-output))
 
+(define (agent-report-child-cost! usd)
+  (let ((cfile (nonempty-env "COLLAR_COST_FILE")))
+    (when (and cfile (number? usd) (> usd 0.0))
+      (handle-exceptions _ #f
+        (let ((p (open-output-file cfile #:append)))
+          (display (fmt-fixed usd 6) p)
+          (newline p)
+          (close-output-port p))))))
+
+(define (agent-scrub-headless-result cfg ss text)
+  (let* ((own (egress-scan-own text (cfg-own-secrets cfg)))
+         (t1 (if (pair? own) (egress-redact text own) text)))
+    (if (and (not (local-url? (ss-base-url ss)))
+             (string=? (cfg-egress-gate cfg) "redact"))
+        (let ((pats (egress-scan-patterns t1)))
+          (if (pair? pats) (egress-redact t1 pats) t1))
+        t1)))
+
 (define (agent-run-headless! cfg prompt)
-  (let ((ss (if (cfg-resume cfg)
-                (let ((dir (session-find (if (string? (cfg-resume cfg)) (cfg-resume cfg) #t))))
-                  (or (and dir (session-load! cfg dir #f))
-                      (begin (fprintf (current-error-port) "collar: no session to continue\n") (exit 1))))
-                (session-create! cfg #f))))
-    (model-used! (ss-provider ss) (ss-model ss))
-    (session-append-user! ss prompt)
-    (let turn-loop ((reverted-once? #f))
-      (let* ((sys-prompt (build-system-prompt (ss-shell-name ss) (ss-transcript-path ss) (ss-proto ss)))
-             (req (prov-build-request (ss-proto ss) (ss-model ss) sys-prompt
-                                      (ss-items-vec ss) (ss-shell-name ss)
-                                      provider: (ss-provider ss)
-                                      thinking: (ss-thinking ss)
-                                      session-id: (session-id ss)))
-             (res (prov-run-sync! (ss-proto ss) (ss-base-url ss)
-                                  (ss-api-key ss) req (ss-dir ss)
-                                  extra-headers: (ss-extra-headers ss))))
-        (session-record-usage! ss res)
-        (cond
-          ;; HTTP 400 after transcript edit: revert automatically & retry once (Appendix B)
-          ((and (not (cdr (assoc 'ok? res)))
-                (= (cdr (assoc 'status res)) 400)
-                (not reverted-once?)
-                (> (vector-length (ss-prev-items-vec ss)) 0))
-           (ss-items-vec-set! ss (ss-prev-items-vec ss))
-           (session-write-transcript! ss)
-           (turn-loop #t))
-          ;; refused as too long: the conversation is kept as a file and starts over from a pointer to it
-          ((and (not (cdr (assoc 'ok? res)))
-                (too-long-refusal? (cdr (assoc 'status res)) (cdr (assoc 'error res)))
-                (session-start-over! ss))
-           => (lambda (record)
-                (fprintf (current-error-port)
-                         "collar: the context was full; the conversation so far is kept in ~A\n" record)
-                (turn-loop reverted-once?)))
-          ((not (cdr (assoc 'ok? res)))
-           (when (cfg-json? cfg)
-             (emit-json! `(("type" . "error") ("message" . ,(format "~A" (cdr (assoc 'error res)))))))
-           (fprintf (current-error-port) "collar: ~A\n" (cdr (assoc 'error res)))
-           1)
-          (else
-           (let ((text (cdr (assoc 'text res)))
-                 (thinking (cdr (assoc 'thinking res)))
-                 (tcs (cdr (assoc 'tool-calls res)))
-                 (tblocks (let ((p (assoc 'thinking-blocks res))) (if p (cdr p) '()))))
-             (session-append-assistant! ss text thinking tcs tblocks)
-             (when (cfg-json? cfg)
-               (when (and (string? thinking) (> (string-length thinking) 0))
-                 (emit-json! `(("type" . "thinking") ("text" . ,thinking))))
-               (when (and (pair? tcs) (string? text) (> (string-length text) 0))
-                 (emit-json! `(("type" . "text") ("text" . ,text)))))
-             (if (pair? tcs)
-                 ;; Execute each shell tool call sequentially
-                 (let* ((env (session-child-env ss))
-                        (results
-                         (map (lambda (tc)
-                                (let* ((cid (vector-ref tc 0))
-                                       (args (vector-ref tc 2))
-                                       (cmd (or (json-alist-ref args "command" #f) ""))
-                                       (to (json-alist-ref args "timeout_s" (cfg-default-timeout-s cfg))))
-                                  (ss-cmd-seq-set! ss (+ (ss-cmd-seq ss) 1))
-                                  (let ((sj (shell-job-start! cid (ss-shell-name ss) cmd to env))
-                                        (fds (make-s32vector 1 0))
-                                        (evs (make-s32vector 1 POLLIN))
-                                        (revs (make-s32vector 1 0)))
-                                    (let wait-loop ()
-                                      (if (shell-job-pump! sj)
-                                          (let ((r (shell-job-format-result sj (ss-dir ss) (ss-cmd-seq ss))))
-                                            (when (cfg-json? cfg)
-                                              (emit-json! `(("type" . "sh") ("command" . ,cmd) ("timeout_s" . ,to)
-                                                            ("exit" . ,(or (sj-exit-code sj) -1)) ("result" . ,r))))
-                                            (cons cid r))
-                                          (begin
-                                            (if (>= (sj-fd sj) 0)
-                                                (begin
-                                                  (s32vector-set! fds 0 (sj-fd sj))
-                                                  (sys-poll fds evs revs 1 100))
-                                                (sys-poll fds evs revs 0 50))
-                                            (wait-loop)))))))
-                              tcs))
-                        (edit-status (session-check-transcript-edit! ss)))
-                   (session-append-tool-results! ss results (and (string? edit-status) edit-status))
-                   (turn-loop #f))
-                 ;; No tool call: the run is over.
-                 (begin
-                      (if (cfg-json? cfg)
-                          (emit-json! `(("type" . "done") ("text" . ,text) ("turns" . ,(ss-turn-count ss))
-                                        ("context" . ,(ss-context-tokens ss)) ("in" . ,(ss-total-in ss))
-                                        ("cached" . ,(ss-total-cached ss)) ("out" . ,(ss-total-out ss))
-                                        ("usd" . ,(ss-total-cost ss)) ("session" . ,(ss-dir ss))))
-                          (when (> (string-length text) 0)
-                            (display text)
-                            (unless (str-suffix? "\n" text) (newline))))
-                      0)))))))))
+  (let* ((ephemeral? (and (cfg-ephemeral? cfg) (not (cfg-session-dir cfg)) (not (cfg-resume cfg))))
+         (ss (if (cfg-resume cfg)
+                 (let ((dir (session-find (if (string? (cfg-resume cfg)) (cfg-resume cfg) #t))))
+                   (or (and dir (session-load! cfg dir #f))
+                       (begin (fprintf (current-error-port) "collar: no session to continue\n") (exit 1))))
+                 (session-create! cfg #f))))
+    (dynamic-wind
+      (lambda () #f)
+      (lambda ()
+        (model-used! (ss-provider ss) (ss-model ss))
+        (session-append-user! ss prompt)
+        (let turn-loop ((reverted-once? #f))
+          (session-ingest-child-costs! ss)
+          (if (session-over-budget? ss)
+              (let ((msg (string-append "budget exceeded ($" (fmt-fixed (ss-total-cost ss) 4)
+                                        " / $" (fmt-fixed (ss-budget ss) 2) ")")))
+                (when (cfg-json? cfg)
+                  (emit-json! `(("type" . "error") ("message" . ,msg))))
+                (fprintf (current-error-port) "collar: ~A\n" msg)
+                1)
+              (let* ((sys-prompt (build-system-prompt (ss-shell-name ss) (ss-transcript-path ss)
+                                                      (ss-proto ss) (cfg-no-tools? cfg)))
+                     (req (prov-build-request (ss-proto ss) (ss-model ss) sys-prompt
+                                              (ss-items-vec ss) (ss-shell-name ss)
+                                              provider: (ss-provider ss)
+                                              thinking: (ss-thinking ss)
+                                              session-id: (session-id ss)
+                                              no-tools?: (cfg-no-tools? cfg)))
+                     (res (prov-run-sync! (ss-proto ss) (ss-base-url ss)
+                                          (ss-api-key ss) req (ss-dir ss)
+                                          extra-headers: (ss-extra-headers ss))))
+                (session-record-usage! ss res)
+                (cond
+                  ;; HTTP 400 after transcript edit: revert automatically & retry once (Appendix B)
+                  ((and (not (cdr (assoc 'ok? res)))
+                        (= (cdr (assoc 'status res)) 400)
+                        (not reverted-once?)
+                        (> (vector-length (ss-prev-items-vec ss)) 0))
+                   (ss-items-vec-set! ss (ss-prev-items-vec ss))
+                   (session-write-transcript! ss)
+                   (turn-loop #t))
+                  ;; refused as too long: the conversation is kept as a file and starts over from a pointer to it
+                  ((and (not (cdr (assoc 'ok? res)))
+                        (too-long-refusal? (cdr (assoc 'status res)) (cdr (assoc 'error res)))
+                        (session-start-over! ss))
+                   => (lambda (record)
+                        (fprintf (current-error-port)
+                                 "collar: the context was full; the conversation so far is kept in ~A\n" record)
+                        (turn-loop reverted-once?)))
+                  ((not (cdr (assoc 'ok? res)))
+                   (when (cfg-json? cfg)
+                     (emit-json! `(("type" . "error") ("message" . ,(format "~A" (cdr (assoc 'error res)))))))
+                   (fprintf (current-error-port) "collar: ~A\n" (cdr (assoc 'error res)))
+                   1)
+                  (else
+                   (let ((text (cdr (assoc 'text res)))
+                         (thinking (cdr (assoc 'thinking res)))
+                         (tcs (if (cfg-no-tools? cfg) '() (cdr (assoc 'tool-calls res))))
+                         (tblocks (let ((p (assoc 'thinking-blocks res))) (if p (cdr p) '()))))
+                     (session-append-assistant! ss text thinking tcs tblocks)
+                     (when (cfg-json? cfg)
+                       (when (and (string? thinking) (> (string-length thinking) 0))
+                         (emit-json! `(("type" . "thinking") ("text" . ,thinking))))
+                       (when (and (pair? tcs) (string? text) (> (string-length text) 0))
+                         (emit-json! `(("type" . "text") ("text" . ,text)))))
+                     (if (pair? tcs)
+                         ;; Execute each shell tool call sequentially
+                         (let* ((env (session-child-env ss cfg))
+                                (sandbox (session-sandbox-spec cfg ss))
+                                (results
+                                 (map (lambda (tc)
+                                        (let* ((cid (vector-ref tc 0))
+                                               (args (vector-ref tc 2))
+                                               (cmd (or (json-alist-ref args "command" #f) ""))
+                                               (to (json-alist-ref args "timeout_s" (cfg-default-timeout-s cfg))))
+                                          (ss-cmd-seq-set! ss (+ (ss-cmd-seq ss) 1))
+                                          (let ((sj (shell-job-start! cid (ss-shell-name ss) cmd to env sandbox))
+                                                (fds (make-s32vector 1 0))
+                                                (evs (make-s32vector 1 POLLIN))
+                                                (revs (make-s32vector 1 0)))
+                                            (let wait-loop ()
+                                              (if (shell-job-pump! sj)
+                                                  (let* ((r0 (shell-job-format-result sj (ss-dir ss) (ss-cmd-seq ss)))
+                                                         (r (agent-scrub-headless-result cfg ss r0)))
+                                                    (when (cfg-json? cfg)
+                                                      (emit-json! `(("type" . "sh") ("command" . ,cmd) ("timeout_s" . ,to)
+                                                                    ("exit" . ,(or (sj-exit-code sj) -1)) ("result" . ,r))))
+                                                    (cons cid r))
+                                                  (begin
+                                                    (if (>= (sj-fd sj) 0)
+                                                        (begin
+                                                          (s32vector-set! fds 0 (sj-fd sj))
+                                                          (sys-poll fds evs revs 1 100))
+                                                        (sys-poll fds evs revs 0 50))
+                                                    (wait-loop)))))))
+                                      tcs))
+                                (edit-status (session-check-transcript-edit! ss)))
+                           (session-append-tool-results! ss results (and (string? edit-status) edit-status))
+                           (turn-loop #f))
+                         ;; No tool call: the run is over.
+                         (begin
+                           (if (cfg-json? cfg)
+                               (emit-json! `(("type" . "done") ("text" . ,text) ("turns" . ,(ss-turn-count ss))
+                                             ("context" . ,(ss-context-tokens ss)) ("in" . ,(ss-total-in ss))
+                                             ("cached" . ,(ss-total-cached ss)) ("out" . ,(ss-total-out ss))
+                                             ("usd" . ,(ss-total-cost ss)) ("session" . ,(ss-dir ss))))
+                               (when (> (string-length text) 0)
+                                 (display text)
+                                 (unless (str-suffix? "\n" text) (newline))))
+                           0)))))))))
+      (lambda ()
+        (agent-report-child-cost! (ss-total-cost ss))
+        (when (and ephemeral? (directory-exists? (ss-dir ss)))
+          (handle-exceptions _ #f (delete-directory (ss-dir ss) #t)))))))

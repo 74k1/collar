@@ -1,5 +1,6 @@
-;;;; render.scm — snqn truecolor theme, ANSI Shadow logo, Markdown renderer,
-;;;; clean-copy markers, and cell-aware box-table selection/extraction.
+;;;; render.scm — Base16 truecolor & ANSI-16 themes, chrome styles, ANSI mark,
+;;;; thinking slider, Markdown renderer (with OSC-8 links), clean-copy markers,
+;;;; and cell-aware box-table selection/extraction.
 ;;;;
 ;;;; Co-located by design so emitted clean-copy markers and selection extraction
 ;;;; stay permanently in lockstep. Fenced code blocks use `lines` style only.
@@ -10,82 +11,67 @@
         (chicken string))
 
 ;;; ---------------------------------------------------------------------------
-;;; snqn truecolor palette (from ../pi-agent/themes/snqn.json)
+;;; Base16 16-slot palette architecture (Stylix-compatible) & ANSI-16 terminal
 ;;; ---------------------------------------------------------------------------
 
-(define *snqn-palette*
-  '((bg        . #(7   6   11))
-    (bg-alt    . #(28  27  40))
-    (bg-dim    . #(50  50  70))
-    (dim       . #(76  75  105))
-    (muted     . #(114 112 142))
-    (text      . #(191 189 202))
-    (strong    . #(235 233 241))
-    (bright    . #(245 243 250))
-    (error     . #(254 88  124))
-    (warning   . #(255 131 124))
-    (change    . #(252 230 111))
-    (success   . #(98  255 144))
-    (literal   . #(98  255 144))
-    (teal      . #(88  231 226))
-    (accent    . #(114 133 254))
-    (purple    . #(140 107 255))
-    (comment   . #(185 103 255))
-    ;; Semantic aliases matching snqn.json
-    (user-bg          . #(28  27  40))
-    (sel-bg           . #(50  50  70))
-    (tool-title       . #(235 233 241))
-    (tool-out         . #(114 112 142))
-    (thinking         . #(76  75  105))
-    (thinking-off     . #(50  50  70))
-    (thinking-minimal . #(76  75  105))
-    (thinking-low     . #(114 133 254))
-    (thinking-medium  . #(88  231 226))
-    (thinking-high    . #(185 103 255))
-    (thinking-xhigh   . #(140 107 255))
-    (thinking-max     . #(254 88  124))))
+(define *base16-slot-names*
+  '("base00" "base01" "base02" "base03" "base04" "base05" "base06" "base07"
+    "base08" "base09" "base0A" "base0B" "base0C" "base0D" "base0E" "base0F"))
 
-;; The tags style: black, white, and four signals.
-(define *tags-palette*
-  '((bg        . #(0   0   0))
-    (bg-alt    . #(17  17  17))
-    (bg-dim    . #(42  42  42))
-    (dim       . #(74  74  74))
-    (muted     . #(138 138 138))
-    (text      . #(208 208 208))
-    (strong    . #(255 255 255))
-    (bright    . #(255 255 255))
-    (error     . #(255 42  109))
-    (warning   . #(255 122 0))
-    (change    . #(255 230 0))
-    (success   . #(182 255 0))
-    (literal   . #(182 255 0))
-    (teal      . #(0   229 255))
-    (accent    . #(0   229 255))
-    (purple    . #(199 125 255))
-    (comment   . #(255 79  216))
-    (user-bg          . #(17  17  17))
-    (sel-bg           . #(42  42  42))
-    (tool-title       . #(255 255 255))
-    (tool-out         . #(138 138 138))
-    (thinking         . #(90  90  90))
-    (thinking-off     . #(42  42  42))
-    (thinking-minimal . #(74  74  74))
-    (thinking-low     . #(0   229 255))
-    (thinking-medium  . #(182 255 0))
-    (thinking-high    . #(255 230 0))
-    (thinking-xhigh   . #(255 122 0))
-    (thinking-max     . #(255 42  109))))
-
-;; Named palettes share a role map, independent of the gutter layout.
+;; Explicit Base16 slot -> UI role map (16 entries matching *base16-slot-names*).
+;; base00 bg        base01 bg-alt    base02 sel/off   base03 dim/thought
+;; base04 muted     base05 text      base06 strong    base07 bright
+;; base08 error/max base09 warning   base0A change    base0B success/literal
+;; base0C teal/med  base0D accent/lo base0E purple/xh base0F comment/high
 (define *palette-roles*
   '((bg) (bg-alt user-bg) (bg-dim sel-bg thinking-off) (dim thinking thinking-minimal)
     (muted tool-out) (text) (strong tool-title) (bright)
     (error thinking-max) (warning) (change) (success literal)
     (teal thinking-medium) (accent thinking-low) (purple thinking-xhigh) (comment thinking-high)))
 
+(define *velvet-steel-hexes*
+  '(#x07060b #x1c1b28 #x323246 #x4c4b69 #x72708e #xbfbdca #xebe9f1 #xf5f3fa
+    #xfe587c #xff837c #xfce66f #x62ff90 #x58e7e2 #x7285fe #x8c6bff #xb967ff))
+
+(define *leather-brass-hexes*
+  '(#x110e0c #x1f1a16 #x312821 #x5e5043 #x948373 #xd4c5b5 #xefe5d8 #xfcf6ee
+    #xe05555 #xde8844 #xd8a95b #x7db878 #x63b2a6 #xc99a5b #xb07ca8 #x9a6d5c))
+
+(define *ink-crimson-hexes*
+  '(#x0c0a0d #x18131a #x2c2230 #x5c4f61 #x918398 #xd8d0dc #xf2ecf5 #xffffff
+    #xe83a5b #xf07b54 #xeac35a #x65cf8a #x54b8c8 #xe83a5b #xb46be8 #xd45a8b))
+
+(define *obsidian-orchid-hexes*
+  '(#x050507 #x121218 #x252532 #x54546b #x8989a4 #xd0d0df #xf3f3f8 #xffffff
+    #xff2a6d #xff7a00 #xffe600 #xb6ff00 #x00e5ff #x00e5ff #xc77dff #xff4fd8))
+
+(define (hex24->rgb hex)
+  (vector (quotient hex 65536) (modulo (quotient hex 256) 256) (modulo hex 256)))
+
+(define (base16-ints->palette hexes)
+  (apply append
+         (map (lambda (roles hex)
+                (let ((rgb (hex24->rgb hex)))
+                  (map (lambda (role) (cons role rgb)) roles)))
+              *palette-roles* hexes)))
+
+(define (base16-hex->int s)
+  (and (string? s)
+       (let* ((t (str-trim s))
+              (h (if (and (> (string-length t) 0) (char=? (string-ref t 0) #\#))
+                     (substring t 1)
+                     t)))
+         (and (= (string-length h) 6)
+              (let ((n (string->number h 16)))
+                (and (integer? n) (>= n 0) (<= n #xffffff) n))))))
+
 (define *palettes*
-  '(("default") ("terminal")
+  `(("default")
+    ("terminal")
+    ("Velvet & Steel"    . ,*velvet-steel-hexes*)
+    ("Leather & Brass"   . ,*leather-brass-hexes*)
+    ("Ink & Crimson"     . ,*ink-crimson-hexes*)
+    ("Obsidian & Orchid" . ,*obsidian-orchid-hexes*)
     ("Nord"             #x2e3440 #x3b4252 #x434c5e #x78869e #xa3b1c6 #xd8dee9 #xe5e9f0 #xeceff4
                         #xbf616a #xd08770 #xebcb8b #xa3be8c #x8fbcbb #x88c0d0 #xb48ead #x81a1c1)
     ("Gruvbox Dark"     #x282828 #x3c3836 #x504945 #x928374 #xbdae93 #xebdbb2 #xfbf1c7 #xfdf4c1
@@ -95,27 +81,84 @@
     ("Solarized Light"  #xfdf6e3 #xeee8d5 #xd5ceb9 #x839496 #x657b83 #x586e75 #x073642 #x002b36
                         #xdc322f #xcb4b16 #xb58900 #x859900 #x2aa198 #x268bd2 #x6c71c4 #xd33682)))
 
-(define *style* 'rail)
-(define *palette* *snqn-palette*)
+(define *style-names* '(leash buckle heel choker))
+(define *style* 'leash)
+(define *custom-base16-palette* #f)
 (define *palette-name* "default")
+(define *palette* (base16-ints->palette *velvet-steel-hexes*))
+
+(define (style-default-hexes style)
+  (case style
+    ((buckle) *leather-brass-hexes*)
+    ((heel)   *ink-crimson-hexes*)
+    ((choker) *obsidian-orchid-hexes*)
+    (else     *velvet-steel-hexes*)))
+
+(define (apply-base16-alist! alist)
+  (when (and (list? alist) (pair? alist))
+    (let ((hexes
+           (map (lambda (slot fallback)
+                  (let* ((p (or (assoc slot alist)
+                                (assoc (string-downcase slot) alist)
+                                (assoc (string->symbol slot) alist)))
+                         (v (and p (cdr p))))
+                    (or (and (integer? v) (>= v 0) (<= v #xffffff) v)
+                        (base16-hex->int v)
+                        fallback)))
+                *base16-slot-names*
+                *velvet-steel-hexes*)))
+      (set! *custom-base16-palette* (base16-ints->palette hexes))
+      (when (string=? *palette-name* "custom")
+        (set! *palette* *custom-base16-palette*)
+        (set! *startup-header-cache* #f)))))
+
+(define (available-palette-names)
+  (append (map car *palettes*)
+          (if *custom-base16-palette* '("custom") '())))
 
 (define (set-palette! name)
-  (let ((entry (assoc name *palettes*)))
-    (when entry
-      (set! *palette-name* (car entry))
-      (set! *palette*
-        (if (null? (cdr entry))
-            (if (eq? *style* 'rail) *snqn-palette* *tags-palette*)
-            (apply append
-                   (map (lambda (roles hex)
-                          (let ((rgb (vector (quotient hex 65536) (modulo (quotient hex 256) 256) (modulo hex 256))))
-                            (map (lambda (role) (cons role rgb)) roles)))
-                        *palette-roles* (cdr entry)))))
-      (set! *startup-header-cache* #f))))
+  (cond
+    ((and (string? name) (string=? name "custom") *custom-base16-palette*)
+     (set! *palette-name* "custom")
+     (set! *palette* *custom-base16-palette*)
+     (set! *startup-header-cache* #f))
+    (else
+     (let ((entry (assoc name *palettes*)))
+       (when entry
+         (set! *palette-name* (car entry))
+         (set! *palette*
+           (if (null? (cdr entry))
+               (base16-ints->palette (style-default-hexes *style*))
+               (base16-ints->palette (cdr entry))))
+         (set! *startup-header-cache* #f))))))
 
 (define (set-style! name)
-  (set! *style* (if (eq? name 'tags) 'tags 'rail))
-  (set-palette! *palette-name*))
+  (let ((norm (cond
+                ((memq name *style-names*) name)
+                ((eq? name 'tags) 'choker)
+                (else 'leash))))
+    (set! *style* norm)
+    (set-palette! *palette-name*)))
+
+;; Chrome glyph vector per style:
+;; #(user-rail out-rail ok-glyph fail-glyph run-glyph thought-glyph caret-shut caret-open diff-sigil tag-mode?)
+(define (style-glyphs #!optional (st *style*))
+  (case st
+    ((buckle) #("▌" "╎" "▪" "×" "◦" "⬩" "▸" "▾" "∑" #f))
+    ((heel)   #("▏" " " "·" "!" "·" "›" "+" "-" "Δ" #f))
+    ((choker) #("USR" "│" "CMD" "ERR" "RUN" "THK" "▸" "▾" "∑" #t))
+    (else     #("┃" "│" "▪" "×" "◦" "⬩" "▸" "▾" "∑" #f))))
+
+(define (sg-user g)      (vector-ref g 0))
+(define (sg-out g)       (vector-ref g 1))
+(define (sg-ok g)        (vector-ref g 2))
+(define (sg-fail g)      (vector-ref g 3))
+(define (sg-run g)       (vector-ref g 4))
+(define (sg-thought g)   (vector-ref g 5))
+(define (sg-shut g)      (vector-ref g 6))
+(define (sg-open g)      (vector-ref g 7))
+(define (sg-diff g)      (vector-ref g 8))
+(define (sg-tag-mode? g) (vector-ref g 9))
 
 (define (palette-rgb slot)
   (let ((p (assq slot *palette*)))
@@ -133,22 +176,68 @@
                  (number->string (vector-ref rgb 1)) ";"
                  (number->string (vector-ref rgb 2)) "m"))
 
+;; Terminal ANSI-16 mode uses terminal defaults (39/49) for text/bg so both light
+;; and dark terminals remain legible and transparent, emitting zero RGB escapes.
 (define (theme-code slot background?)
   (if (string=? *palette-name* "terminal")
-      (let ((fg (case slot
-                  ((bg bg-alt user-bg) 30)
-                  ((dim bg-dim sel-bg thinking thinking-off) 90)
-                  ((error thinking-max) 91)
-                  ((success literal) 92)
-                  ((warning change thinking-high) 93)
-                  ((accent thinking-low) 94)
-                  ((purple comment thinking-xhigh) 95)
-                  ((teal thinking-medium) 96)
-                  ((bright strong) 97)
-                  ((muted tool-out thinking-minimal) 37)
-                  (else 39))))
-        (string-append "\x1b[" (number->string (if background? (+ fg 10) fg)) "m"))
+      (if background?
+          (let ((bg (case slot
+                      ((bg bg-alt user-bg) 49)
+                      ((bg-dim sel-bg) 100)
+                      ((error thinking-max) 41)
+                      ((success literal) 42)
+                      ((warning change thinking-high) 43)
+                      ((accent thinking-low) 44)
+                      ((purple comment thinking-xhigh) 45)
+                      ((teal thinking-medium) 46)
+                      (else 49))))
+            (string-append "\x1b[" (number->string bg) "m"))
+          (let ((fg (case slot
+                      ((bg text strong tool-title bright) 39)
+                      ((bg-alt user-bg bg-dim sel-bg dim muted tool-out
+                        thinking thinking-off thinking-minimal) 90)
+                      ((error thinking-max) 31)
+                      ((success literal) 32)
+                      ((warning change thinking-high) 33)
+                      ((accent thinking-low) 34)
+                      ((purple comment thinking-xhigh) 35)
+                      ((teal thinking-medium) 36)
+                      (else 39))))
+            (string-append "\x1b[" (number->string fg) "m")))
       ((if background? rgb-bg-code rgb-fg-code) (palette-rgb slot))))
+
+;; btop-style screen background: "" when transparent (default) or terminal palette,
+;; or theme base00 background SGR when *theme-bg?* is enabled.
+(define (theme-screen-bg-code)
+  (if (and *theme-bg?* (not (string=? *palette-name* "terminal")))
+      (theme-code 'bg #t)
+      ""))
+
+(define (theme-panel-bg-code)
+  (cond
+    ((string=? *palette-name* "terminal") "")
+    ((eq? *panel-style* 'recessed) (theme-code 'bg-alt #t))
+    (else (theme-screen-bg-code))))
+
+;; Paint a full-row background code across `line`, re-applying `bg-code` after any
+;; full SGR reset (\x1b[0m / \x1b[m) or background reset (\x1b[49m) so solid theme
+;; backgrounds never develop dark gaps after nested ANSI resets.
+(define (apply-row-bg line bg-code)
+  (if (or (not (string? bg-code)) (string=? bg-code ""))
+      line
+      (let ((len (string-length line)))
+        (let loop ((i 0) (acc (list bg-code)))
+          (if (>= i len)
+              (apply string-append (reverse acc))
+              (let ((esc-end (ansi-seq-end line i)))
+                (if esc-end
+                    (let ((seq (substring line i esc-end)))
+                      (if (or (string=? seq "\x1b[0m")
+                              (string=? seq "\x1b[m")
+                              (string=? seq "\x1b[49m"))
+                          (loop esc-end (cons bg-code (cons seq acc)))
+                          (loop esc-end (cons seq acc))))
+                    (loop (+ i 1) (cons (string (string-ref line i)) acc)))))))))
 
 ;; Reset foreground only (\x1b[39m) so outer bold / background stays intact.
 (define (theme-fg slot text)
@@ -157,7 +246,9 @@
       (string-append (theme-code slot #f) text "\x1b[39m")))
 
 (define (theme-bg slot text)
-  (string-append (theme-code slot #t) text "\x1b[49m"))
+  (let ((restore (let ((sb (theme-screen-bg-code)))
+                   (if (string=? sb "") "\x1b[49m" sb))))
+    (string-append (theme-code slot #t) text restore)))
 
 (define (theme-bold text)      (string-append "\x1b[1m" text "\x1b[22m"))
 (define (theme-italic text)    (string-append "\x1b[3m" text "\x1b[23m"))
@@ -400,23 +491,27 @@
 
 (define (render-mark-row row)
   (let* ((s (car row)) (cls (cdr row)) (n (string-length cls)))
-    (let loop ((i 0) (bi 0) (run "") (cur #\0) (acc ""))
-      (define (flush)
-        (cond ((string=? run "") acc)
-              ((char=? cur #\0) (string-append acc run))
-              (else (string-append acc (theme-fg (case cur
-                                                   ((#\1) 'accent)
-                                                   ((#\2) 'dim)
-                                                   ((#\5) 'muted)
-                                                   (else 'strong))
-                                                 run)))))
+    (let loop ((i 0) (bi 0) (run-start 0) (cur #\0) (acc '()))
+      (define (flush end-bi acc)
+        (if (= run-start end-bi)
+            acc
+            (let ((seg (substring s run-start end-bi)))
+              (cons (if (char=? cur #\0)
+                        seg
+                        (theme-fg (case cur
+                                    ((#\1) 'accent)
+                                    ((#\2) 'dim)
+                                    ((#\5) 'muted)
+                                    (else 'strong))
+                                  seg))
+                    acc))))
       (if (= i n)
-          (flush)
-          (receive (cp next) (utf8-decode-at s bi)
-            (let ((ch (substring s bi next)) (c (string-ref cls i)))
+          (apply string-append (reverse (flush bi acc)))
+          (receive (_ next) (utf8-decode-at s bi)
+            (let ((c (string-ref cls i)))
               (if (char=? c cur)
-                  (loop (+ i 1) next (string-append run ch) cur acc)
-                  (loop (+ i 1) next ch c (flush)))))))))
+                  (loop (+ i 1) next run-start cur acc)
+                  (loop (+ i 1) next bi c (flush bi acc)))))))))
 
 (define (mark-width rows)
   (apply max (map (lambda (r) (string-length (cdr r))) rows)))
@@ -1112,6 +1207,39 @@
 ;;; Markdown inline & block parser + renderer (`lines` fenced code blocks)
 ;;; ---------------------------------------------------------------------------
 
+(define (safe-http-url? url)
+  (and (string? url)
+       (or (str-prefix? "https://" url) (str-prefix? "http://" url))
+       (> (string-length url) 8)
+       (let loop ((i 0))
+         (or (= i (string-length url))
+             (let ((b (char->integer (string-ref url i))))
+               (and (> b 32) (< b 127) (loop (+ i 1))))))))
+
+;; Emit an OSC-8 clickable hyperlink (empty params so it never collides with
+;; clean-copy id=pc* markers). Only safe http(s) URLs are emitted.
+(define (osc8-link url label)
+  (if (safe-http-url? url)
+      (string-append "\x1b]8;;" url "\x07" label "\x1b]8;;\x07")
+      label))
+
+(define (md-scan-bare-url text start)
+  (let ((len (string-length text)))
+    (if (not (or (and (<= (+ start 8) len) (string=? (substring text start (+ start 8)) "https://"))
+                 (and (<= (+ start 7) len) (string=? (substring text start (+ start 7)) "http://"))))
+        #f
+        (let loop ((j start))
+          (if (or (>= j len)
+                  (let ((c (string-ref text j)))
+                    (or (char-whitespace? c) (memv c '(#\< #\> #\" #\' #\` #\] #\) )))))
+              ;; Trim trailing sentence punctuation
+              (let trim ((e j))
+                (if (and (> e start)
+                         (memv (string-ref text (- e 1)) '(#\. #\, #\; #\: #\! #\?)))
+                    (trim (- e 1))
+                    (and (> e (+ start 8)) e)))
+              (loop (+ j 1)))))))
+
 (define (render-inline-md text)
   (let ((len (string-length text)))
     (let loop ((i 0) (acc '()))
@@ -1151,7 +1279,7 @@
                      (loop (+ close 1)
                            (cons (theme-italic (render-inline-md (substring text (+ i 1) close))) acc))
                      (loop (+ i 1) (cons "*" acc)))))
-              ;; Link [label](url)
+              ;; Link [label](url) with OSC-8 hyperlink
               ((char=? c #\[)
                (let ((rb (str-index-of text "](" (+ i 1))))
                  (if rb
@@ -1161,13 +1289,18 @@
                                  (url (substring text (+ rb 2) rp)))
                              (loop (+ rp 1)
                                    (cons (string-append
-                                          (theme-fg 'accent (theme-underline lbl))
+                                          (osc8-link url (theme-fg 'accent (theme-underline lbl)))
                                           (theme-fg 'dim " (")
-                                          (theme-fg 'teal url)
+                                          (osc8-link url (theme-fg 'teal url))
                                           (theme-fg 'dim ")"))
                                          acc)))
                            (loop (+ i 1) (cons "[" acc))))
                      (loop (+ i 1) (cons "[" acc)))))
+              ;; Bare http:// or https:// URL with OSC-8 hyperlink
+              ((and (char=? c #\h) (md-scan-bare-url text i))
+               => (lambda (end)
+                    (let ((url (substring text i end)))
+                      (loop end (cons (osc8-link url (theme-fg 'teal (theme-underline url))) acc)))))
               (else
                (loop (+ i 1) (cons (string c) acc)))))))))
 

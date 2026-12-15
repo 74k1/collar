@@ -24,8 +24,8 @@
         (chicken process-context)
         (chicken string))
 
-;; The rail style is the default; the tags style has its own section.
-(set-style! 'rail)
+;; The leash style is the default; buckle, heel, and choker have their own tests.
+(set-style! 'leash)
 
 ;; Nothing below reads or writes your own settings, state or data.
 (define *test-tmp*
@@ -555,26 +555,34 @@
     (when (and (file-exists? collar-bin) (file-exists? mock-bin))
       (let ((run-with-mock
              (lambda (port scenario max-reqs fn)
-               (let* ((cap (make-pathname tmp (string-append "cap-" scenario)))
+               (let* ((cap (make-pathname tmp (string-append "cap-" scenario "-" (number->string port))))
                       (proc (proc-spawn (list mock-bin (number->string port) scenario cap (number->string max-reqs))
                                         '() #t #f)))
                  (when proc
                    (let ((pid (vector-ref proc 0))
                          (rfd (vector-ref proc 1)))
-                     ;; Wait for READY line
-                     (let wait-ready ((tries 0) (acc ""))
-                       (when (and (< tries 40) (not (str-contains? acc "READY")))
-                         (let ((c (fd-read-nb rfd 256)))
-                           (if (and (string? c) (> (string-length c) 0))
-                               (wait-ready tries (string-append acc c))
-                               (let ((fds (make-s32vector 1 rfd)) (evs (make-s32vector 1 POLLIN)) (revs (make-s32vector 1 0)))
-                                 (sys-poll fds evs revs 1 50)
-                                 (wait-ready (+ tries 1) acc))))))
-                     (let ((res (fn cap)))
-                       (proc-kill-group! pid SIGTERM)
-                       (fd-close! rfd)
-                       (proc-wait-nb pid)
-                       res))))))
+                     (dynamic-wind
+                       (lambda () #f)
+                       (lambda ()
+                         ;; Wait for READY line
+                         (let wait-ready ((tries 0) (acc ""))
+                           (when (and (< tries 40) (not (str-contains? acc "READY")))
+                             (let ((c (fd-read-nb rfd 256)))
+                               (if (and (string? c) (> (string-length c) 0))
+                                   (wait-ready tries (string-append acc c))
+                                   (let ((fds (make-s32vector 1 rfd)) (evs (make-s32vector 1 POLLIN)) (revs (make-s32vector 1 0)))
+                                     (sys-poll fds evs revs 1 50)
+                                     (wait-ready (+ tries 1) acc))))))
+                         (fn cap))
+                       (lambda ()
+                         (proc-kill-group! pid SIGTERM)
+                         (fd-close! rfd)
+                         (let reap ((n 0))
+                           (unless (or (proc-wait-nb pid) (>= n 20))
+                             (sleep-ms 10) (reap (+ n 1))))
+                         (unless (proc-wait-nb pid)
+                           (proc-kill-group! pid SIGKILL)
+                           (proc-wait-nb pid)))))))))
             (capture-cmd
              (lambda (argv env)
                (let ((proc (proc-spawn argv env #t #f)))
@@ -1371,18 +1379,18 @@
   (let ((failed (make-tool-item "c1" "bash" "make test" 120 'error "one\nboom\n" #t #f)))
     (vector-set! failed 9 14000)
     (vector-set! failed 10 2)
-    (let ((rows (map strip-terminal-sequences (tool-rows failed 'preview))))
-      (check-true "a failed command says how it ended" (str-contains? (cadr rows) "exit 2 · 14s"))
-      (check-equal "folded, a command shows the end of what it printed" (cddr rows) '("   one" "   boom")))
-    (vector-set! failed 6 "1\n2\n3\n4\n5\n")
-    (check-equal "three rows at most, the first a count"
-                 (cddr (map strip-terminal-sequences (tool-rows failed 'preview)))
-                 '("   … 3 lines above" "   4" "   5"))
-    (receive (head cut?) (tool-head-row failed 17 0)
+    (let ((rows (map strip-terminal-sequences (tool-rows failed 'compact))))
+      (check-equal "compact command shows 1 row with zero output" (length rows) 2)
+      (check-true "a failed command says how it ended and shows $ prefix"
+                  (and (str-contains? (cadr rows) "$ make test")
+                       (str-contains? (cadr rows) "exit 2 · 14s"))))
+    (let ((rows (map strip-terminal-sequences (tool-rows failed 'open))))
+      (check-equal "expanded command shows its output on the rail" (cddr rows) '(" │ one" " │ boom")))
+    (receive (head cut?) (tool-head-row failed 20 0)
       (check-true "the exit code survives a narrow terminal" (str-contains? (strip-terminal-sequences head) "exit 2"))))
   (let* ((mine (make-tool-item "user" "!" "ls" 120 'success "a\nb\n\n" #f #f))
-         (rows (map strip-terminal-sequences (tool-rows mine 'preview))))
-    (check-equal "a command of your own shows what it printed, without the blank end" (length rows) 4)
+         (rows (map strip-terminal-sequences (tool-rows mine 'compact))))
+    (check-equal "a command of your own always shows what it printed, without the blank end" (length rows) 4)
     (check-true "its mark is the one you typed" (str-prefix? " ! ls" (cadr rows)))
     (check-true "its output hangs on a rail" (str-contains? (caddr rows) "│ a")))
   (let* ((cfg (load-config '()))
@@ -1415,9 +1423,9 @@
     (check-equal "and gives the rows back with the first thing said" (vector-length (tui-build-transcript-lines ts 80)) 2)
     (check-true "the answer starts where commands do"
                 (str-prefix? "   answer" (strip-terminal-sequences (car (render-markdown "answer" 60 (gutter-width))))))
-    (check-equal "a thought in full stands under the mark that folds it"
+    (check-equal "a thought in full stands under the ⬩ small diamond mark"
                  (map strip-terminal-sequences (thought-rows "a thought\nand more" #t 60))
-                 '(" ▾ a thought" "   and more"))
+                 '(" ⬩ a thought" "   and more"))
     (check-equal "manually folding a visible thought leaves no line count"
                  (map strip-terminal-sequences (thought-rows "a thought\nand more" #f 60))
                  '(" ▸ thought"))
@@ -1469,15 +1477,21 @@
     (set! *shell-path* found))
   (check-true "a snapshot id is hex" (vcs-id? "a0fdca92b653d79dc183763280733af4a181b615"))
   (check-true "nothing else is one" (not (vcs-id? "a0fdca92b653d79dc183763280733af4a181b61; x")))
-  (let ((repo (make-pathname tmp "repo")))
+  (let ((repo (make-pathname tmp "repo"))
+        (jjonly (make-pathname tmp "jjonly")))
     (mkdir-p-mode! (make-pathname repo ".git") #o700)
     (mkdir-p-mode! (make-pathname (list repo "a") "b") #o700)
-    (check-equal "git is found from a directory below" (vcs-detect (make-pathname (list repo "a") "b")) 'git)
-    (mkdir-p-mode! (make-pathname repo ".jj") #o700)
-    (check-equal "jj wins where both are" (vcs-detect (make-pathname (list repo "a") "b")) 'jj)
+    (let ((d (vcs-detect (make-pathname (list repo "a") "b"))))
+      (check-true "git is found from a directory below" (and (vector? d) (string=? (vcs-root d) repo))))
+    (mkdir-p-mode! (make-pathname jjonly ".jj/repo/store/git/objects") #o700)
+    (let ((d (vcs-detect jjonly)))
+      (check-true "non-colocated jj finds backing git store directly without invoking jj"
+                  (and (vector? d) (string=? (vcs-root d) jjonly)
+                       (str-suffix? "/.jj/repo/store/git" (vcs-git-dir d)))))
     (check-equal "no version control, nothing to ask" (vcs-detect "/") #f))
   (when (find-in-path "git")
     (let* ((repo (make-pathname tmp "gitrepo"))
+           (sdir (make-pathname tmp "gitrepo-snap"))
            (run (lambda (cmd)
                   (let ((sj (shell-job-start! "t" "sh" (string-append "cd '" repo "' && " cmd) 20 '())))
                     (let loop ((n 0))
@@ -1486,25 +1500,28 @@
                           (begin (sleep-ms 25) (loop (+ n 1)))))))))
       (mkdir-p-mode! repo #o700)
       (run "git init -q . && printf 'one\\ntwo\\n' > a.txt")
-      (let ((a (run (vcs-snapshot-command 'git))))
-        (run "printf 'one\\n2\\n' > a.txt && printf 'x\\n' > b.txt")
-        (let ((b (run (vcs-snapshot-command 'git))))
-          (check-true "a git snapshot is an id" (vcs-id? a))
+      (let* ((vcs (vcs-detect repo))
+             (a (run (vcs-snapshot-command vcs sdir))))
+        (run "printf 'one\\n2\\nthree\\n' > a.txt && printf 'x\\n' > b.txt")
+        (let ((b (run (vcs-snapshot-command vcs sdir))))
+          (check-true "read-only overlay snapshot is an id" (vcs-id? a))
           (check-true "a changed working copy is another" (and (vcs-id? b) (not (equal? a b))))
-          (let ((files (vcs-files (run (vcs-names-command 'git a b)) a b)))
+          (let ((files (vcs-files (run (vcs-names-command vcs sdir a b)) a b)))
             (check-equal "the files between two snapshots, and what happened to each"
-                         (map (lambda (f) (cons (change-mark f) (change-paths f))) files)
-                         '(("±" "a.txt") ("+" "b.txt")))
-            (let ((patch (run (vcs-diff-command 'git (car files) #f))))
+                         (map (lambda (f) (list (change-mark f) (change-paths f) (change-added f) (change-deleted f))) files)
+                         '(("±" ("a.txt") 2 1) ("+" ("b.txt") 1 0)))
+            (receive (ta td) (vcs-totals files)
+              (check-equal "vcs-totals sums +A -D accurately" (list ta td) '(3 1)))
+            (let ((patch (run (vcs-diff-command vcs sdir (car files) #f))))
               (check-true "a patch covers only its file" (and (str-contains? patch "two") (not (str-contains? patch "b.txt"))))))
-          (check-equal "the real index is left alone" (run "git status --porcelain") "?? a.txt\n?? b.txt")))))
+          (check-equal "the real index is left untouched" (run "git status --porcelain") "?? a.txt\n?? b.txt")))))
 
-  ;; Exercise the same asynchronous reader as the screen, in disposable working copies.
+  ;; Exercise the same asynchronous reader as the screen, in disposable Git & JJ working copies (zero jj invocations!).
   (for-each
-   (lambda (vcs)
-     (when (find-in-path (symbol->string vcs))
+   (lambda (kind)
+     (when (and (find-in-path "git") (or (eq? kind 'git) (find-in-path "jj")))
        (let* ((cwd (current-directory))
-              (repo (make-pathname tmp (symbol->string vcs)))
+              (repo (make-pathname tmp (string-append "overlay-" (symbol->string kind))))
               (ts (tui-state-new (load-config '()) 80 24 #f))
               (path "a 'file' [1]*.txt")
               (changes (vector 'changes #f #f '())))
@@ -1518,10 +1535,11 @@
            (wait-for-changes))
          (mkdir-p-mode! repo #o700)
          (change-directory repo)
-         (let ((init (shell-job-start! "init" "sh" (if (eq? vcs 'jj) "JJ_EDITOR=false jj git init ." "git init -q .") 10 '())))
+         (let ((init (shell-job-start! "init" "sh" (if (eq? kind 'jj) "JJ_EDITOR=false jj git init ." "git init -q .") 10 '())))
            (let loop () (unless (shell-job-pump! init) (sleep-ms 10) (loop)))
            (check-equal "initialize an isolated working copy" (sj-exit-code init) 0))
-         (ts-vcs-set! ts vcs)
+         (ts-vcs-set! ts (vcs-detect repo))
+         (check-true "vcs-detect finds overlay target" (vector? (ts-vcs ts)))
          (write-file-atomic! path "before\n" #o644)
          (tui-snap-start! ts 'base changes)
          (wait-for-changes)
@@ -1566,18 +1584,21 @@
          (change-directory cwd))))
    '(git jj))
 
+  (save-user-setting! "diff" "unified")
+  (load-config '())
+  (check-true "config.sexp persists unified diff" (not *diff-by-difft?*))
   (save-user-setting! "diff" "difftastic")
   (load-config '())
-  (check-true "config.sexp keeps which program draws a diff" *diff-by-difft?*)
-  (save-user-setting! "diff" "own")
-  (load-config '())
-  (check-true "and the version control's own is the default" (not *diff-by-difft?*))
+  (check-true "config.sexp persists difftastic diff" *diff-by-difft?*)
   (check-equal "the diff of one file does not name it a second time"
                (diff-without-its-title "Added regular file a/b.scm:\n   1: x\n" "a/b.scm") "   1: x\n")
-  (let ((files (vcs-files "D\x00old.txt\x00R100\x00a\x00b\x00A\x00name\twith\nbreaks\x00" "base" "latest")))
-    (check-equal "one expandable row per file, including renames and control characters"
-                 (map (lambda (f) (strip-terminal-sequences (car (file-rows f #f 60)))) files)
-                 '(" ▸ - old.txt" " ▸ ± a → b" " ▸ + name with breaks"))
+  (let ((files (vcs-files "D\x00old.txt\x00R100\x00a\x00b\x00A\x00name\twith\nbreaks\x00\x010\t4\told.txt\x002\t1\t\x00a\x00b\x005\t0\tname\twith\nbreaks\x00" "base" "latest")))
+    (check-equal "one expandable row per file with +/- stats, including renames and control chars"
+                 (map (lambda (f)
+                        (receive (rs _hs) (file-rows f #f #f 60)
+                          (strip-terminal-sequences (car rs))))
+                      files)
+                 '(" ▸ - old.txt  -4" " ▸ ± a → b  +2 -1" " ▸ + name with breaks  +5"))
     (check-equal "tabs and newlines in the path are not field separators"
                  (change-paths (last files)) '("name\twith\nbreaks")))
   (let* ((esc (string (integer->char 27)))
@@ -1655,114 +1676,152 @@
                (json-alist-ref (vector-ref (user-content-with-images 'codex "see" '(("image/png" . "QUJD"))) 1) "type" #f)
                "input_image")
 
-  ;;; 16. Settings
+  ;;; 16. Tabbed Settings (Appearance, Transcript, Terminal, Agent & Safety)
   (let* ((cfg (load-config '()))
          (ts (tui-state-new cfg 80 24 #f))
          (was (cfg-copy-on-select cfg)))
     (tui-open-settings! ts)
-    (check-true "the settings panel lists what config.sexp holds"
-                (and (any (lambda (r)
-                            (let ((row (strip-terminal-sequences r)))
-                              (and (str-contains? row "a command may run for") (str-suffix? "2m 0s" row))))
-                          (settings-render ts 80))
-                     #t))
+    (let ((rendered (map strip-terminal-sequences (settings-render ts 80))))
+      (check-true "settings tab bar renders all 4 tabs"
+                  (and (any (lambda (r) (and (str-contains? r "Appearance") (str-contains? r "Transcript")
+                                             (str-contains? r "Terminal") (str-contains? r "Agent & Safety")))
+                            rendered) #t))
+      (check-true "Appearance tab includes btop-style background toggle"
+                  (and (any (lambda (r) (and (str-contains? r "background") (str-contains? r "transparent"))) rendered) #t)))
+    ;; Row 1: palette cycling & persistence
     (for-each (lambda (k) (tui-handle-key! ts k)) '(down enter))
-    (check-equal "the first alternative uses ANSI colors" *palette-name* "terminal")
-    (for-each
-     (lambda (name)
-       (set-palette! "default")
-       (load-config '())
-       (check-equal "the palette persists" *palette-name* name)
-       (tui-handle-key! ts 'right))
-     '("terminal" "Nord" "Gruvbox Dark" "Catppuccin Mocha" "Solarized Light"))
-    (check-equal "the palette wraps back to the layout default" *palette-name* "default")
+    (check-equal "first alternative palette uses ANSI terminal colors" *palette-name* "terminal")
+    (set-palette! "default")
+    (load-config '())
+    (check-equal "the palette persists" *palette-name* "terminal")
     (tui-handle-key! ts 'left)
-    (check-equal "left cycles palettes in reverse" *palette-name* "Solarized Light")
+    (check-equal "left returns to default palette" *palette-name* "default")
+    ;; Row 2: btop-style transparent vs theme background toggle
+    (for-each (lambda (k) (tui-handle-key! ts k)) '(down enter))
+    (check-equal "background toggles to theme" *theme-bg?* #t)
+    (set! *theme-bg?* #f)
+    (load-config '())
+    (check-equal "themeBackground persists in config.sexp" *theme-bg?* #t)
     (tui-handle-key! ts 'enter)
-    (for-each (lambda (k) (tui-handle-key! ts k)) '(down down down down down down enter))
-    (check-equal "enter changes the row it is on" (cfg-copy-on-select cfg) (not was))
-    (check-equal "and the change is kept in config.sexp"
-                 (cfg-copy-on-select (load-config '())) (not was))
+    (check-equal "background toggles back to transparent" *theme-bg?* #f)
+    ;; Tab to Terminal (tab 2) and toggle copy on select (row 0)
+    (for-each (lambda (k) (tui-handle-key! ts k)) '(tab tab enter))
+    (check-equal "Terminal tab enter toggles copyOnSelect" (cfg-copy-on-select cfg) (not was))
+    (check-equal "and the change is kept in config.sexp" (cfg-copy-on-select (load-config '())) (not was))
     (tui-handle-key! ts 'enter)
-    (for-each (lambda (k) (tui-handle-key! ts k)) '(down down right))
-    (check-equal "right moves a number up its steps" (cfg-default-timeout-s cfg) 300)
+    ;; Tab to Agent & Safety (tab 3), row 2 = command timeout
+    (for-each (lambda (k) (tui-handle-key! ts k)) '(tab down down right))
+    (check-equal "right moves timeout up its steps" (cfg-default-timeout-s cfg) 300)
+    (tui-handle-key! ts 'left)
+    ;; Row 3 = session budget
+    (for-each (lambda (k) (tui-handle-key! ts k)) '(down right))
+    (check-equal "budget steps to $0.50 and persists" (cfg-budget (load-config '())) 0.5)
     (tui-handle-key! ts 'left)
     (tui-handle-key! ts 'esc)
-    (check-equal "esc closes the panel" (ts-settings ts) #f)
+    (check-equal "esc closes settings panel" (ts-settings ts) #f)
     (check-true "spinner and label are settings, not slash commands"
                 (not (or (assoc "/spinner" *slash-commands*) (assoc "/label" *slash-commands*))))
     (tui-open-settings! ts)
+    ;; Row 4 = spinner, Row 5 = thinking label
     (for-each (lambda (k) (tui-handle-key! ts k)) '(down down down down down enter))
     (check-equal "settings opens the label picker" (pk-title (ts-picker ts)) "thinking label")
     (tui-handle-key! ts 'esc))
 
-  ;;; 16b. Work is counted; a click on a first row unfolds it
+  ;;; 16b. Transcript: compact commands, inline thoughts, joined collapse, post-turn ∑ & >50L offer
   (let* ((cfg (load-config '()))
          (ts (tui-state-new cfg 80 24 #f))
          (a (vector 'assistant "" "first thought" ""))
          (c1 (make-tool-item "c1" "bash" "make test" 120 'success "1\n2\n3\n4\n5\n" #f #f))
          (c2 (make-tool-item "c2" "bash" "sed -i s/a/b/ x" 120 'error "boom\n" #t #f))
          (b (vector 'assistant "done" "second thought" ""))
-         (file (make-file-change "±" '("x") "a" "b" #f))
-         (changes (vector 'changes "a" "b" (list file)))
+         (file (make-file-change "±" '("x") "a" "b" 3 1 #f))
+         (big-file (make-file-change "±" '("big.scm") "a" "b" 80 12 #f))
+         (changes (vector 'changes "a" "b" (list file big-file)))
          (plain (lambda () (map strip-terminal-sequences (vector->list (tui-build-transcript-lines ts 80))))))
     (vector-set! c2 9 1500)
     (vector-set! c2 10 2)
-    (for-each (lambda (it) (tui-append-item! ts it)) (list (vector 'user "go" #f) a c1 c2 changes b))
-    (set! *detail* 0)
-    (set! *show-thoughts?* #f)
-    (check-equal "only failed commands and net files are visible below a folded run"
-                 (map (lambda (r) (one-line-summary r 80)) (plain))
-                 '("" "┃ go" "" "▸ 2 commands · 1 failed · 1.5s · 1 file" "✗ sed -i s/a/b/ x exit 2 · 1.5s"
-                   "boom" "▸ ± x" "" "done"))
-    (tui-click-row! ts 6)
-    (change-patch-set! file "- a\n+ b")
-    (check-equal "the file expands independently of the commands" (take (drop (plain) 6) 3) '(" ▾ ± x" "   - a" "   + b"))
-    (tui-click-row! ts 6)
-    (check-equal "closing a file releases the patch" (change-patch file) #f)
-    (check-equal "a click on a row that heads nothing does nothing" (tui-click-row! ts 1) #f)
-    ;; the mouse: press and release in one place, on the row of the count
-    (ts-content-vec-set! ts (tui-build-transcript-lines ts 80))
-    (tui-handle-mouse! ts 0 6 3 #f)
-    (tui-handle-mouse! ts 0 6 3 #t)
-    (check-true "a click on the count unfolds the run" (flipped? (ts-flips ts) 'block c1))
-    (check-true "and selects nothing" (not (ts-sel-anchor ts)))
-    (check-equal "each command with the end of its output, no hidden thought rows"
-                 (map (lambda (r) (one-line-summary r 80)) (plain))
-                 '("" "┃ go" "" "▾ 2 commands · 1 failed · 1.5s · 1 file"
-                   "✓ make test" "… 3 lines above" "4" "5" ""
-                   "✗ sed -i s/a/b/ x exit 2 · 1.5s" "boom" "▸ ± x" "" "done"))
-    (check-true "the view no longer follows the end" (not (ts-follow-end? ts)))
-    (tui-click-row! ts 4)
-    (check-equal "a click on a command shows all it printed" (list-ref (plain) 5) " │ 1")
-    (check-equal "the row that counts the hidden lines is a handle too"
-                 (begin (tui-click-row! ts 4) (plain) (tui-click-row! ts 5) (list-ref (plain) 5))
-                 " │ 1")
-    (tui-click-row! ts 3)
-    (check-equal "a second click on the count folds the run again" (length (plain)) 9)
-    (tui-set-detail! ts 1)
-    (check-true "ctrl+o shows every command and counts nothing"
-                (and (member " ✓ make test" (plain)) (not (any (lambda (r) (str-contains? r "commands")) (plain)))))
-    (tui-set-detail! ts 2)
-    (check-true "once more, and each command is in full" (and (member " │ 5" (plain)) #t))
+    (vector-set! c1 13 (list (make-file-change "±" '("x") "a" "b" 3 1 #f)))
+    ;; Order matches runtime: changes pinned BENEATH final assistant answer `b`
+    (for-each (lambda (it) (tui-append-item! ts it)) (list (vector 'user "go" #f) a c1 c2 b changes))
+    ;; Default stage: compact commands (*detail*=1) + thoughts shown (*show-thoughts?*= #t)
+    (set! *detail* 1)
+    (set! *show-thoughts?* #t)
+    (let ((rows (plain)))
+      (check-true "thoughts render dimmed inline with ⬩" (and (member " ⬩ first thought" rows) #t))
+      (check-true "compact commands render 1-line ▪ $ cmd with zero output"
+                  (and (member " ▪ $ make test" rows)
+                       (not (any (lambda (r) (str-contains? r "│ 1")) rows))))
+      (check-true "post-turn ∑ summary appears beneath the final answer"
+                  (let ((ans-i (row-with rows "done"))
+                        (sum-i (row-with rows "∑ 2 files")))
+                    (and (>= ans-i 0) (> sum-i ans-i)
+                         (str-contains? (list-ref rows sum-i) "+83 -13")))))
+    ;; Click compact command -> expands output rail AND per-tool file delta
+    (let ((c1-row (row-with (plain) "make test")))
+      (tui-click-row! ts c1-row)
+      (let ((rows (plain)))
+        (check-true "clicking compact command reveals output rail" (and (member " │ 1" rows) #t))
+        (check-true "clicking compact command reveals per-tool file delta"
+                    (and (any (lambda (r) (str-contains? r "│ ± x  +3 -1")) rows) #t)))
+      (tui-click-row! ts c1-row))
+    ;; Click post-turn ∑ summary -> reveals file rows; big file (>50L) shows PAGER/EDITOR offer
+    (let ((sum-row (row-with (plain) "∑ 2 files")))
+      (tui-click-row! ts sum-row)
+      (let* ((rows (plain))
+             (f-row (row-with rows "± x"))
+             (big-row (row-with rows "± big.scm")))
+        (check-true "clicking ∑ lists changed files with +A -D" (and (> f-row sum-row) (> big-row f-row)))
+        ;; Small file expands patch inline
+        (tui-click-row! ts f-row)
+        (change-patch-set! file "- a\n+ b")
+        (check-true "small file renders patch inline" (and (any (lambda (r) (str-contains? r "- a")) (plain)) #t))
+        (tui-click-row! ts f-row)
+        (check-equal "closing a file releases the patch" (change-patch file) #f)
+        ;; Large file (>50L) offers $PAGER / $EDITOR / [show inline] instead of flooding scrollback
+        (let ((br (row-with (plain) "± big.scm")))
+          (tui-click-row! ts br)
+          (let ((rows2 (plain)))
+            (check-true "file over diffLimit shows $PAGER / $EDITOR / [show inline] offer"
+                        (and (any (lambda (r) (and (str-contains? r "[p] $PAGER")
+                                                   (str-contains? r "[e] $EDITOR")
+                                                   (str-contains? r "[show inline]")))
+                                  rows2) #t))
+            ;; Clicking [show inline] flips file-force
+            (let ((off-r (row-with rows2 "[show inline]")))
+              (tui-click-row! ts off-r (+ (col-of rows2 off-r "[show inline]") 2))
+              (check-true "clicking [show inline] forces inline patch display"
+                          (flipped? (ts-flips ts) 'file-force big-file))))))
+      (tui-click-row! ts sum-row))
+    ;; Joined collapse: *detail*=0 AND *show-thoughts?*=#f joins thoughts + commands into 1 row + blank padding before answer
     (tui-set-detail! ts 0)
-    (tui-set-show-thoughts! ts #t)
-    (check-equal "thoughts that are shown stand where they occur, outside the count"
-                 (list (list-ref (plain) 3) (list-ref (plain) 5))
-                 '(" ▾ first thought" " ▸ 2 commands · 1 failed · 1.5s · 1 file"))
     (tui-set-show-thoughts! ts #f)
+    (let* ((rows (plain))
+           (blk-r (row-with rows "2 thoughts"))
+           (ans-r (row-with rows "done")))
+      (check-true "joined collapse merges thought count and command count"
+                  (and (>= blk-r 0)
+                       (str-contains? (list-ref rows blk-r) "2 thoughts · 2 commands · 1 failed · 1.5s")))
+      (check-true "failed command stays visible below joined collapse"
+                  (and (any (lambda (r) (and (str-contains? r "× $ sed -i s/a/b/ x") (str-contains? r "exit 2"))) rows) #t))
+      (check-equal "guaranteed blank padding row exists directly before final answer"
+                   (list-ref rows (- ans-r 1)) "")
+      ;; Click joined collapse row via mouse -> unfolds commands
+      (ts-content-vec-set! ts (tui-build-transcript-lines ts 80))
+      (tui-handle-mouse! ts 0 6 blk-r #f)
+      (tui-handle-mouse! ts 0 6 blk-r #t)
+      (check-true "clicking joined collapse unfolds commands" (flipped? (ts-flips ts) 'block c1))
+      (check-true "and selects nothing" (not (ts-sel-anchor ts))))
+    (tui-set-detail! ts 2)
+    (check-true "ctrl+o expanded shows full command output rail" (and (member " │ 5" (plain)) #t))
+    (tui-set-detail! ts 0)
     (let ((c3 (make-tool-item "c3" "bash" "sleep 9" 120 'pending "" #f (now-ms))))
       (tui-append-item! ts c3)
-      (check-equal "a command that has only just started is counted and has no row: it may be over at once"
-                   (car (reverse (plain))) " ▸ 1 command")
+      (check-true "a command that just started is counted under collapsed mode"
+                  (str-prefix? " ▸ 1 command" (car (reverse (plain)))))
       (vector-set! c3 8 (- (now-ms) 2500))
-      (check-true "once it has run for a second it has a row under the count"
+      (check-true "once it has run for a second it shows ◦ $ cmd with timer"
                   (let ((rows (reverse (plain))))
-                    (and (str-prefix? " · sleep 9" (car rows)) (str-suffix? "2s / 120s" (car rows))
-                         (string=? (cadr rows) " ▸ 1 command")))))
-    (let ((a (tui-build-transcript-lines ts 80))
-          (b (tui-build-transcript-lines ts 80)))
-      (check-true "the rows of what a run changed are drawn once and kept" (eq? (vector-ref a 6) (vector-ref b 6))))
+                    (and (str-prefix? " ◦ $ sleep 9" (car rows)) (str-suffix? "2s / 120s" (car rows))))))
     (tui-flash! ts "copied" 5000)
     (tui-flash! ts "spinner · dots" 5000)
     (check-equal "notes stack, the newest first"
@@ -1782,17 +1841,21 @@
     (tui-jobs-look-now! ts)
     (check-equal "when a command ends, the jobs are looked at now and not a second later" (car (ts-jobs ts)) 0))
   (check-equal "text is as wide as the terminal" (tui-text-width 200) 200)
-  (save-user-setting! "detail" "commands")
+  (save-user-setting! "detail" "compact")
   (save-user-setting! "showThoughts" #t)
   (save-user-setting! "width" 100)
   (load-config '())
-  (check-equal "config.sexp keeps how much of the work is shown" (list *detail* *show-thoughts?* *measure*) '(1 #t 100))
+  (check-equal "config.sexp keeps detail, thoughts, and measure" (list *detail* *show-thoughts?* *measure*) '(1 #t 100))
   (check-equal "and a measure narrows the text" (tui-text-width 200) 100)
-  (save-user-setting! "detail" "quiet")
+  (save-user-setting! "detail" "quiet") ;; legacy alias -> 0
   (save-user-setting! "showThoughts" #f)
   (save-user-setting! "width" 0)
   (load-config '())
-  (check-equal "no width is the terminal's" (list *detail* *show-thoughts?* *measure*) '(0 #f #f))
+  (check-equal "legacy detail alias and zero width work" (list *detail* *show-thoughts?* *measure*) '(0 #f #f))
+  ;; Restore defaults
+  (save-user-setting! "detail" "compact")
+  (save-user-setting! "showThoughts" #t)
+  (load-config '())
   (check-equal "an argument is shown as a shell would need it" (shell-word "sleep 40 && echo x") "'sleep 40 && echo x'")
   (check-equal "a plain one as it is" (shell-word "--flag=a/b.c") "--flag=a/b.c")
   (check-equal "a quote inside it survives" (shell-word "it's") "'it'\\''s'")
@@ -1976,6 +2039,8 @@
       (tui-handle-model-panel-key! ts 'alt-up)
       (check-equal "alt+up moves it up among the favourites" *favourites* '("local/zeta" "openai/astra"))
       (check-true "a favourite has a star and no number" (row-with "★ zeta"))
+      (check-true "models header uses idiomatic tabs and has no 'sort' notice"
+                  (and (row-with "Custom") (row-with "Recent") (row-with "Name") (not (row-with "sort"))))
       (check-true "the model in use says so, and the others when they were last used"
                   (and (row-with "in use") (row-with "now")
                        (row-with (fmt-ago (- (now-epoch) 500)))))
@@ -1987,62 +2052,96 @@
         (ts-in-buf-set! ts digits)
         (tui-drain-input! ts)
         (check-equal "Alt and a digit do not select a favourite or type text"
-                     (list (cfg-model cfg) (ed-text (ts-editor ts)) (ts-flash-msg ts)) (list before "" #f))))
+                     (list (cfg-model cfg) (ed-text (ts-editor ts)) (ts-flash-msg ts)) (list before "" #f))
+        ;; Alt+M cycles favourites cleanly (including OpenRouter ids containing '/')
+        (favourites-set! '("openrouter/anthropic/claude-sonnet-4.5" "openai/gpt-5"))
+        (tui-handle-key! ts 'alt-m)
+        (check-equal "Alt+M cycles to first favourite preserving nested model slash"
+                     (list (cfg-provider cfg) (cfg-model cfg)) '("openrouter" "anthropic/claude-sonnet-4.5"))
+        (tui-handle-key! ts 'alt-m)
+        (check-equal "Alt+M cycles to second favourite"
+                     (list (cfg-provider cfg) (cfg-model cfg)) '("openai" "gpt-5"))
+        ;; Alt+T is removed and does NOT cycle thinking
+        (let ((th-before (cfg-thinking cfg)))
+          (ts-in-buf-set! ts "\x1bt")
+          (tui-drain-input! ts)
+          (check-equal "Alt+T is removed and does not alter thinking level" (cfg-thinking cfg) th-before))))
     (favourites-set! '()))
 
+  ;;; 16e. Base16 palettes, custom Stylix base16, ANSI-16 terminal mode, and 4 chrome styles
   (for-each
    (lambda (style)
      (set-style! style)
      (let* ((ts (tui-state-new (load-config '()) 40 20 #f))
             (bad (make-tool-item "t" "sh" "make test" 60 'error "failed\n" #t #f))
-            (file (make-file-change "+" '("new.txt") "a" "b" #f)))
+            (file (make-file-change "+" '("new.txt") "a" "b" 4 0 #f)))
        (vector-set! bad 10 7)
+       (set! *detail* 0)
        (tui-append-item! ts bad)
        (tui-append-item! ts (vector 'changes "a" "b" (list file)))
-       (let ((default (tui-build-transcript-lines ts 26)))
+       (let ((default (tui-build-transcript-lines ts 28)))
          (set-palette! "terminal")
-         (let* ((rows (vector->list (tui-build-transcript-lines ts 26)))
+         (let* ((rows (vector->list (tui-build-transcript-lines ts 28)))
                 (all (str-join (append rows (render-startup-header "collar" 80)
                                        (render-thinking-slider 40 '("off" "high" "max") "max" "" 500)) "")))
-           (check-true "the terminal palette does not force RGB values"
+           (check-true "the terminal palette emits zero RGB values and uses clean ANSI-16 defaults"
                        (and (not (str-contains? all "38;2;")) (not (str-contains? all "48;2;"))
-                            (str-contains? all "\x1b[91m")))
+                            (not (str-contains? (theme-code 'bg #t) "40m"))
+                            (str-contains? (theme-code 'bg #t) "49m")
+                            (str-contains? (theme-code 'text #f) "39m")
+                            (str-contains? all "\x1b[31m")))
            (check-true "palette changes invalidate cached command rows" (not (string=? (vector-ref default 2) (list-ref rows 2))))
            (check-true "narrow folded failures keep the exit code and fit"
                        (and (str-contains? (strip-terminal-sequences (list-ref rows 2)) "exit 7")
-                            (not (any (lambda (line) (> (visible-width line) 26)) rows))))
-           (check-true "file handles work in both layouts" (and (tui-click-row! ts 4) (flipped? (ts-flips ts) 'file file))))
+                            (not (any (lambda (line) (> (visible-width line) 28)) rows))))
+           (check-true "post-turn ∑ handle expands in every chrome style"
+                       (and (tui-click-row! ts 4) (flipped? (ts-flips ts) 'changes (cadr (ts-items ts))))))
          (for-each
           (lambda (name error-code)
             (set-palette! name)
             (set-style! style)
-            (check-true "named palettes color cached failures in either layout"
-                        (str-contains? (vector-ref (tui-build-transcript-lines ts 26) 2) error-code))
-            (check-true "all semantic colors are defined" (not (any (lambda (role) (not (assq (car role) *palette*))) *snqn-palette*))))
-          '("Nord" "Gruvbox Dark" "Catppuccin Mocha" "Solarized Light")
-          '("38;2;191;97;106m" "38;2;251;73;52m" "38;2;243;139;168m" "38;2;220;50;47m"))
+            (check-true "named Base16 palettes color cached failures in every style"
+                        (str-contains? (vector-ref (tui-build-transcript-lines ts 28) 2) error-code)))
+          '("Nord" "Gruvbox Dark" "Catppuccin Mocha" "Solarized Light" "Velvet & Steel" "Leather & Brass")
+          '("38;2;191;97;106m" "38;2;251;73;52m" "38;2;243;139;168m" "38;2;220;50;47m"
+            "38;2;254;88;124m" "38;2;224;85;85m"))
+         ;; Custom Stylix Base16 mapping + btop-style row background helper
+         (apply-base16-alist! '(("base00" . "#102030") ("base08" . "aa1122") ("base0D" . "#336699")))
+         (set-palette! "custom")
+         (check-equal "custom base16 base00 maps to bg" (palette-rgb 'bg) #(16 32 48))
+         (check-equal "custom base16 base08 maps to error" (palette-rgb 'error) #(170 17 34))
+         (check-equal "custom base16 base0D maps to accent" (palette-rgb 'accent) #(51 102 153))
+         (set! *theme-bg?* #f)
+         (check-equal "transparent bg yields empty screen bg code" (theme-screen-bg-code) "")
+         (set! *theme-bg?* #t)
+         (check-equal "theme bg yields base00 RGB bg code" (theme-screen-bg-code) "\x1b[48;2;16;32;48m")
+         (check-true "apply-row-bg restores base00 after SGR resets"
+                     (str-contains? (apply-row-bg "a\x1b[0mb" (theme-screen-bg-code)) "\x1b[0m\x1b[48;2;16;32;48m"))
+         (set! *theme-bg?* #f)
          (set-palette! "default"))))
-   '(rail tags))
+   '(leash buckle heel choker))
 
-  ;;; 17. The tags style, and rows that are drawn once
+  ;;; 17. The choker style (legacy 'tags alias), and rows that are drawn once
   (set-style! 'tags)
+  (check-equal "legacy 'tags style maps to 'choker" *style* 'choker)
   (let* ((cfg (load-config '()))
          (ts (tui-state-new cfg 80 24 #f)))
     (receive (dock _r cur-c) (tui-render-dock ts 80 24 0)
-      (check-true "in the tags style the prompt is marked USR"
+      (check-true "in the choker style the prompt is marked USR"
                   (str-prefix? " USR " (strip-terminal-sequences (cadr dock))))
       (check-equal "and text starts after a gutter of five" cur-c 5)))
   (let ((ok (make-tool-item "c" "bash" "make" 120 'success "done\n" #f #f))
         (bad (make-tool-item "c" "bash" "make" 120 'error "boom\n" #t #f)))
-    (check-equal "a command that worked is tagged OK"
-                 (map strip-terminal-sequences (cdr (tool-rows ok 'preview)))
-                 '("  OK make" "     done"))
-    (check-true "a failure is tagged ERR"
-                (str-prefix? " ERR make" (strip-terminal-sequences (cadr (tool-rows bad 'preview))))))
+    (check-equal "choker compact command is tagged CMD with zero output"
+                 (map strip-terminal-sequences (cdr (tool-rows ok 'compact)))
+                 '(" CMD $ make"))
+    (check-true "choker failure is tagged ERR"
+                (str-prefix? " ERR $ make" (strip-terminal-sequences (cadr (tool-rows bad 'compact))))))
   (check-equal "an answer starts in the same column"
                (map strip-terminal-sequences (render-markdown "hi" 60 (gutter-width)))
                '("     hi"))
   (set-style! 'rail)
+  (check-equal "legacy 'rail style maps to 'leash" *style* 'leash)
   (let* ((cfg (load-config '()))
          (ts (tui-state-new cfg 80 24 #f)))
     (tui-append-item! ts (vector 'user "one" #f))
@@ -2105,7 +2204,227 @@
               (code (check-equal "the command returns once you have answered" code 0))
               ((< n 400) (sleep-ms 25) (reap (+ n 1)))
               (else (check-true "the command returned" #f)))))
-        (fd-close! (vector-ref proc 1))))))
+        (fd-close! (vector-ref proc 1))))
+
+    ;;; 18. Security isolation, Outbound Egress Gate, askpass FIFO, Budget, --no-tools/--ephemeral, Landlock & VT
+    ;; 18a. secret-env stays strictly in memory (never leaks into process env) and child env strips API keys
+    (let* ((sfile (make-pathname tmp "isolated-api-key.txt"))
+           (_ (write-file-atomic! sfile "sk-ant-isolated-secret-99999999\n" #o600))
+           (cfg (load-config '())))
+      (unset-environment-variable! "COLLAR_TEST_SECRET_VAR")
+      (apply-config-sexp! cfg `(collar-config-v1 (secret-env . (("COLLAR_TEST_SECRET_VAR" . ,sfile)))))
+      (cfg-ensure-secrets! cfg)
+      (check-equal "secret-env is NOT exported into process environment"
+                   (get-environment-variable "COLLAR_TEST_SECRET_VAR") #f)
+      (check-equal "cfg-secret-or-env reads in-memory secret cleanly"
+                   (cfg-secret-or-env cfg "COLLAR_TEST_SECRET_VAR") "sk-ant-isolated-secret-99999999")
+      (let* ((ss (session-create! cfg #t))
+             (cenv (session-child-env ss cfg)))
+        (check-equal "session-child-env unsets ANTHROPIC_API_KEY" (assoc "ANTHROPIC_API_KEY" cenv) '("ANTHROPIC_API_KEY" . #f))
+        (check-equal "session-child-env unsets custom secret-env var"
+                     (assoc "COLLAR_TEST_SECRET_VAR" cenv) '("COLLAR_TEST_SECRET_VAR" . #f))
+        (check-true "interactive session wires SUDO_ASKPASS & SSH_ASKPASS"
+                    (and (assoc "SUDO_ASKPASS" cenv) (assoc "SSH_ASKPASS" cenv)
+                         (equal? (cdr (assoc "SSH_ASKPASS_REQUIRE" cenv)) "force")))))
+
+    ;; 18b. Outbound Egress Secret Scanner & Redactor
+    (check-true "local-url? identifies localhost / 127.0.0.1 / cli://"
+                (and (local-url? "http://localhost:8080/v1")
+                     (local-url? "http://127.0.0.1:11434")
+                     (local-url? "cli://claude")
+                     (not (local-url? "https://api.anthropic.com"))
+                     (not (local-url? "https://openrouter.ai/api/v1"))))
+    (let* ((sample (string-append
+                    "ANTHROPIC_KEY=sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456\n"
+                    "AWS=AKIA9X8W7V6U5T4S3R2Q\n"
+                    "AWS_DOC=AKIAIOSFODNN7EXAMPLE\n"
+                    "GH=ghp_1234567890abcdefghijklmnopqrstuvwxyz\n"
+                    "DB_PASSWORD=super_secret_prod_pass_999\n"
+                    "SAFE_TOKEN=changeme_example_placeholder\n"
+                    "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAAb3NzaC1rZXk=\n-----END OPENSSH PRIVATE KEY-----\n"))
+           (findings (egress-scan-patterns sample))
+           (labels (map ef-label findings))
+           (redacted (egress-redact sample findings)))
+      (check-true "egress scanner catches Anthropic, AWS, GitHub, .env, and PEM keys"
+                  (and (member "Anthropic API key" labels)
+                       (member "AWS access key" labels)
+                       (member "GitHub token" labels)
+                       (member "env DB_PASSWORD" labels)
+                       (member "PEM private key" labels)
+                       (not (member "env SAFE_TOKEN" labels))))
+      (check-true "egress scanner ignores AWS documentation EXAMPLE placeholder"
+                  (str-contains? redacted "AKIAIOSFODNN7EXAMPLE"))
+      (check-true "egress-redact replaces secrets with clear labels"
+                  (and (str-contains? redacted "[redacted: Anthropic API key]")
+                       (str-contains? redacted "[redacted: PEM private key]")
+                       (not (str-contains? redacted "AKIA9X8W7V6U5T4S3R2Q"))))
+      (let ((allowed (egress-scan-patterns sample '("AKIA9X8W7V6U5T4S3R2Q"))))
+        (check-true "session-allowed secret is skipped by egress scanner"
+                    (not (member "AWS access key" (map ef-label allowed))))))
+
+    ;; 18c. collar askpass zero-disk 0600 FIFO end-to-end test
+    (when (file-exists? "build/collar")
+      (let* ((proc (proc-spawn (list "build/collar" "askpass" "-t" "8" "[sudo] password:")
+                               `(("COLLAR_SESSION" . ,session) ("COLLAR_UI" . "1")) #t #f))
+             (pid (vector-ref proc 0))
+             (rfd (vector-ref proc 1)))
+        (let wait ((n 0))
+          (let ((asks (if (directory-exists? (asks-dir session))
+                          (filter (lambda (f) (str-suffix? ".askpass" f)) (directory (asks-dir session)))
+                          '())))
+            (cond
+              ((pair? asks)
+               (let* ((req (make-pathname (asks-dir session) (car asks)))
+                      (fifo (string-append (substring req 0 (- (string-length req) 8)) ".fifo")))
+                 (check-equal "askpass request holds prompt text" (str-trim (read-file-string req)) "[sudo] password:")
+                 (check-true "askpass FIFO exists before answering" (file-exists? fifo))
+                 (tui-askpass-answer! (vector "[sudo] password:" fifo req "" "sudo -A id") #t "s3cr3t-pw!")))
+              ((< n 200) (sleep-ms 25) (wait (+ n 1)))
+              (else (check-true "askpass posted .askpass request" #f)))))
+        (let loop ((chunks '()) (n 0))
+          (let ((c (fd-read-nb rfd 1024)))
+            (cond
+              ((not c)
+               (fd-close! rfd)
+               (let ((code (let w ((k 0)) (or (proc-wait-nb pid) (and (< k 100) (sleep-ms 10) (w (+ k 1)))))))
+                 (check-equal "askpass exits 0 when answered" code 0)
+                 (check-equal "askpass prints password once on stdout" (apply string-append (reverse chunks)) "s3cr3t-pw!\n")))
+              ((string=? c "") (if (< n 200) (begin (sleep-ms 20) (loop chunks (+ n 1))) (fd-close! rfd)))
+              (else (loop (cons c chunks) n)))))))
+
+    ;; 18d. Cost budget, child cost roll-up, --no-tools, OSC-8 links & Kitty CSI decoder
+    (let* ((cfg (load-config '("--budget" "1.50" "--no-tools" "--ephemeral" "--leash" "vault-shield")))
+           (ss (session-create! cfg #f)))
+      (check-equal "CLI flags parse budget, no-tools, ephemeral, leash"
+                   (list (cfg-budget cfg) (cfg-no-tools? cfg) (cfg-ephemeral? cfg) (cfg-leash cfg))
+                   '(1.5 #t #t "vault-shield"))
+      (check-equal "not over budget initially" (session-over-budget? ss) #f)
+      (ss-total-cost-set! ss 0.75)
+      (check-true "meter includes / $budget" (str-contains? (session-meter-line ss) "$0.7500 / $1.50"))
+      ;; Simulate child RLM worker writing cost to child-costs.log
+      (write-file-atomic! (make-pathname (ss-dir ss) "child-costs.log") "0.800000\n" #o600)
+      (session-ingest-child-costs! ss)
+      (check-true "child cost roll-up triggers session-over-budget?" (session-over-budget? ss))
+      (when (directory-exists? (ss-dir ss)) (delete-directory (ss-dir ss) #t))
+      ;; --no-tools omits tools across all protocols
+      (for-each (lambda (proto)
+                  (let ((req (prov-build-request proto "m" "sys" #() "bash" no-tools?: #t)))
+                    (if (eq? proto 'claude-code)
+                        (check-equal "no-tools claude-code empty tool vec" (vector-length (cdr (assoc 'tools req))) 0)
+                        (check-equal (format "no-tools omits tools for ~A" proto) (assoc "tools" req) #f))))
+                '(anthropic openai-chat openai-responses codex claude-code)))
+
+    ;; OSC-8 links + wrap safety + Kitty CSI keyboard decoder
+    (let* ((md-link (render-inline-md "read [docs](https://example.com/guide)"))
+           (wrapped (wrap-text-with-ansi (osc8-link "https://example.com/a/very/long/path" "clickable-very-long-label-text") 14)))
+      (check-true "Markdown links emit OSC-8 hyperlinks" (str-contains? md-link "\x1b]8;;https://example.com/guide\x07"))
+      (check-true "wrapped OSC-8 link closes on line 1 and reopens on line 2"
+                  (and (>= (length wrapped) 2)
+                       (str-contains? (car wrapped) "\x1b]8;;\x07")
+                       (str-prefix? "\x1b]8;;https://example.com/a/very/long/path\x07" (cadr wrapped)))))
+    (check-equal "Kitty CSI 27u decodes to instant esc" (parse-kitty-csi "27u") 'esc)
+    (check-equal "Kitty CSI 9;2u decodes to shift-tab" (parse-kitty-csi "9;2u") 'shift-tab)
+    (check-equal "Kitty CSI 13;3u decodes to alt-enter" (parse-kitty-csi "13;3u") 'alt-enter)
+    (check-equal "Kitty CSI 99;5u decodes to ctrl-c" (parse-kitty-csi "99;5u") 'ctrl-c)
+    (check-equal "Kitty CSI 109;3u decodes to alt-m" (parse-kitty-csi "109;3u") 'alt-m)
+    (check-equal "Kitty CSI 116;5u decodes to ctrl-t" (parse-kitty-csi "116;5u") 'ctrl-t)
+    (check-equal "Kitty CSI 111;5u decodes to ctrl-o" (parse-kitty-csi "111;5u") 'ctrl-o)
+    (check-equal "Kitty CSI 116:84;6u decodes shifted ctrl-t" (parse-kitty-csi "116:84;6u") 'ctrl-t)
+    (check-equal "Kitty CSI key release (:3) is ignored" (parse-kitty-csi "116;5:3u") #f)
+    (check-equal "Kitty CSI Super modifier does not insert text" (parse-kitty-csi "116;9u") #f)
+    (check-equal "malformed Kitty CSI sequences fail closed without crashing"
+                 (map parse-kitty-csi '("u" ":u" ";5u" "116;:u" "116;;u"))
+                 '(#f #f #f #f #f))
+    (check-equal "Ctrl+O and Ctrl+T with unknown vcs and active selection never crash"
+                 (let ((ts (tui-state-new (load-config '()) 80 24 #f)))
+                   (ts-sel-anchor-set! ts (sel-pt 5 0 #f))
+                   (ts-sel-focus-set! ts (sel-pt 10 4 #f))
+                   (tui-handle-key! ts 'ctrl-t)
+                   (tui-handle-key! ts 'ctrl-o)
+                   (tui-changes-tick! ts)
+                   (list (ts-sel-anchor ts) (eq? (ts-vcs ts) 'unknown)))
+                 '(#f #t))
+    (check-equal "dynamic heap grows cleanly past 4 MiB startup reservation"
+                 (string-length (make-string (* 6 1024 1024) #\a))
+                 (* 6 1024 1024))
+
+    ;; 18d-bis. Prompt/dock separators (hairline ─ & dotted ┄), debug view telemetry, and C visible-width parity
+    (check-equal "C visible-width handles ASCII, CSI, OSC-8, APC, CJK, and Braille"
+                 (list (visible-width "hello")
+                       (visible-width "\x1b[38;2;114;133;254mhello\x1b[0m")
+                       (visible-width (osc8-link "https://example.com" "docs"))
+                       (visible-width (string-append CC-SKIP "abc"))
+                       (visible-width "漢字a")
+                       (visible-width "⬩▪×◦─┄"))
+                 '(5 5 4 3 5 6))
+    (let ((ts (tui-state-new (load-config '()) 80 24 #f)))
+      (set! *panel-style* 'hairline)
+      (receive (dock-h _ _) (tui-render-dock ts 40 24 (now-ms))
+        (check-equal "hairline prompt dock leads with ─ separator"
+                     (strip-terminal-sequences (car dock-h)) (str-repeat "─" 40)))
+      (set! *panel-style* 'dotted)
+      (receive (dock-d _ _) (tui-render-dock ts 40 24 (now-ms))
+        (check-equal "dotted prompt dock leads with ┄ separator"
+                     (strip-terminal-sequences (car dock-d)) (str-repeat "┄" 40)))
+      (set! *panel-style* 'frameless)
+      ;; Debug view: persisted tok/s, TTFT, exact ms tool timings, timestamps, footer stats
+      (let ((cmd-it (make-tool-item "toolu_0123456789ab" "bash" "echo fast" 30 'success "fast" #f (now-ms))))
+        (vector-set! cmd-it 9 42)
+        (vector-set! cmd-it 10 0)
+        (set! *debug-view?* #f)
+        (check-equal "sub-1s ok command has no note when debug view is off"
+                     (tool-row-note cmd-it #f (now-ms)) "")
+        (tui-handle-slash! ts "/debug")
+        (check-equal "/debug toggles debug view on and persists"
+                     (list *debug-view?* (begin (load-config '()) *debug-view?*)) '(#t #t))
+        (let ((note (strip-terminal-sequences (tool-row-note cmd-it #f (now-ms)))))
+          (check-true "debug view tool note shows HH:MM:SS.mmm, exact ms, exit 0, and call id"
+                      (and (str-contains? note "42ms")
+                           (str-contains? note "exit 0")
+                           (str-contains? note "toolu_01234…")
+                           (str-contains? note ":"))))
+        ;; Run stats persisted after run finishes
+        (tui-run-begin! ts)
+        (tui-run-delta! ts "hello world")
+        (tui-run-call-end! ts #(1000 500 200))
+        (vector-set! (ts-run ts) 3 2000) ;; 2000ms streaming -> 100.0 tok/s
+        (tui-run-end! ts #f)
+        (let* ((rows (map strip-terminal-sequences (vector->list (tui-build-transcript-lines ts 120))))
+               (footer (strip-terminal-sequences (tui-render-footer ts 120))))
+          (check-true "debug view keeps tok/s, ttft, cache %, and call count after run ends"
+                      (and (any (lambda (r) (and (str-contains? r "100.0 tok/s")
+                                                 (str-contains? r "ttft ")
+                                                 (str-contains? r "50% cached")
+                                                 (str-contains? r "1 call")))
+                                rows) #t))
+          (check-true "debug view footer shows last tok/s, viewport size, and frame ms"
+                      (and (str-contains? footer "100.0 tok/s")
+                           (str-contains? footer "80×24"))))
+        ;; Restore debug view off
+        (tui-handle-slash! ts "/debug")
+        (check-equal "/debug toggles back off" *debug-view?* #f)))
+
+    ;; 18e. Optional Linux Landlock vault-shield verification (when kernel supports Landlock)
+    (when (sys-landlock-supported?)
+      (let* ((fake-home (make-pathname tmp "ll-home"))
+             (ssh-dir (make-pathname fake-home ".ssh"))
+             (key-file (make-pathname ssh-dir "id_ed25519"))
+             (work-dir (make-pathname tmp "ll-work"))
+             (old-home (get-environment-variable "HOME")))
+        (mkdir-p-mode! ssh-dir #o700)
+        (mkdir-p-mode! work-dir #o700)
+        (write-file-atomic! key-file "TOP-SECRET-KEY\n" #o600)
+        (set-environment-variable! "HOME" fake-home)
+        (let* ((spec (vector 1 work-dir session (jobs-dir)))
+               (sj (shell-job-start! "ll" "sh"
+                                     (string-append "cat '" key-file "' 2>&1 || printf 'BLOCKED_OK'")
+                                     5 '() spec)))
+          (let w ((n 0)) (unless (or (shell-job-pump! sj) (> n 200)) (sleep-ms 15) (w (+ n 1))))
+          (let ((out (shell-job-output-string sj)))
+            (check-true "Landlock vault-shield blocks reading ~/.ssh/id_ed25519"
+                        (and (str-contains? out "BLOCKED_OK")
+                             (not (str-contains? out "TOP-SECRET-KEY"))))))
+        (if old-home (set-environment-variable! "HOME" old-home) (unset-environment-variable! "HOME"))))))
 
 (printf "\nTests completed: ~A passed, ~A failed\n" *tests-passed* *tests-failed*)
 (exit (if (= *tests-failed* 0) 0 1))

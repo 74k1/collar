@@ -157,7 +157,12 @@ static int run_smoke(char **argv) {
         fprintf(stderr, "smoke FAIL: missing alt-screen entry or window title\n");
         goto fail;
     }
-    if (!strstr(buf, "USR") && !strstr(buf, "\xe2\x94\x83")) { /* the prompt: USR, or the rail ┃ */
+    if (!strstr(buf, "\x1b]7;file://") || !strstr(buf, "\x1b[>1u")) {
+        fprintf(stderr, "smoke FAIL: missing OSC 7 cwd or Kitty keyboard entry sequence\n");
+        goto fail;
+    }
+    if (!strstr(buf, "USR") && !strstr(buf, "\xe2\x94\x83") &&
+        !strstr(buf, "\xe2\x96\x95") && !strstr(buf, "\xe2\x96\xb8")) { /* prompt rail/glyph: USR, ┃, ▕, ▸ */
         fprintf(stderr, "smoke FAIL: the prompt is missing from the initial frame\n");
         goto fail;
     }
@@ -202,9 +207,28 @@ static int run_smoke(char **argv) {
         goto fail;
     }
 
-    /* Open the spinner picker from settings and close it with Esc. */
+    /* Exercise Ctrl+T, Ctrl+O, and malformed Kitty CSI sequences without crashing */
+    write_all(master, "\x14\x0f\x1b[116;5u\x1b[111;5u\x1b[:u\x1b[116;:u\x1b[116;5:3u");
+    usleep(80000);
+
+    /* Open tabbed /settings, verify tabs & background toggle, open spinner picker (row 4), close with Esc. */
     len = 0; buf[0] = '\0';
-    write_all(master, "/settings\r\x1b[B\x1b[B\x1b[B\x1b[B\r");
+    write_all(master, "/settings\r");
+    if (!read_until(master, buf, 262144, &len, "background", 2000) || !strstr(buf, "Agent & Safety")) {
+        fprintf(stderr, "smoke FAIL: /settings did not render tabbed Appearance view\n");
+        goto fail;
+    }
+    /* Tab switches to Transcript, Shift+Tab back to Appearance */
+    len = 0; buf[0] = '\0';
+    write_all(master, "\t");
+    if (!read_until(master, buf, 262144, &len, "diff inline limit", 2000)) {
+        fprintf(stderr, "smoke FAIL: Tab in /settings did not switch to Transcript tab\n");
+        goto fail;
+    }
+    write_all(master, "\x1b[Z");
+    usleep(50000);
+    len = 0; buf[0] = '\0';
+    write_all(master, "\x1b[B\x1b[B\x1b[B\x1b[B\r");
     if (!read_until(master, buf, 262144, &len, "shuffle", 2000)) {
         fprintf(stderr, "smoke FAIL: settings did not open the spinner picker\n");
         goto fail;
@@ -212,11 +236,15 @@ static int run_smoke(char **argv) {
     write_all(master, "\x1b");
     usleep(80000);
 
-    /* Open the model picker with Ctrl+L, verify slider + save hint, close with Esc */
+    /* Open the model picker with Ctrl+L, verify tabs (no 'sort' notice) + slider + save hint, close with Esc */
     len = 0; buf[0] = '\0';
     write_all(master, "\x0c");
     if (!read_until(master, buf, 262144, &len, "ctrl+s save as default", 2000)) {
         fprintf(stderr, "smoke FAIL: Ctrl+L did not open the model picker\n");
+        goto fail;
+    }
+    if (!strstr(buf, "Custom") || !strstr(buf, "Recent") || strstr(buf, "sort")) {
+        fprintf(stderr, "smoke FAIL: /models should use idiomatic tabs without 'sort' label\n");
         goto fail;
     }
     write_all(master, "\x1b");
@@ -292,8 +320,8 @@ static int run_smoke(char **argv) {
     /* Clean exit via /quit */
     len = 0; buf[0] = '\0';
     write_all(master, "/quit\r");
-    if (!read_until(master, buf, 262144, &len, "\x1b[?1049l\x1b[23;2t", 2000)) {
-        fprintf(stderr, "smoke FAIL: missing alt-screen exit or title restore on /quit\n");
+    if (!read_until(master, buf, 262144, &len, "\x1b[?1049l\x1b[23;2t", 2000) || !strstr(buf, "\x1b[<u")) {
+        fprintf(stderr, "smoke FAIL: missing alt-screen exit, Kitty pop, or title restore on /quit\n");
         goto fail;
     }
 

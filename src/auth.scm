@@ -778,9 +778,9 @@
          (custom-names (filter-map (lambda (p) (and (pair? p) (string? (car p)) (car p)))
                                    (cfg-providers cfg)))
          (env-provs (filter identity
-                            (list (and (get-environment-variable "ANTHROPIC_API_KEY") "anthropic")
-                                  (and (get-environment-variable "OPENROUTER_API_KEY") "openrouter")
-                                  (and (get-environment-variable "OPENAI_API_KEY") "openai")
+                            (list (and (cfg-secret-or-env cfg "ANTHROPIC_API_KEY") "anthropic")
+                                  (and (cfg-secret-or-env cfg "OPENROUTER_API_KEY") "openrouter")
+                                  (and (cfg-secret-or-env cfg "OPENAI_API_KEY") "openai")
                                   (and (auth-find-bin "claude") "claude-code"))))
          (all-provs (delete-duplicates (append (if cur-prov (list cur-prov) '())
                                                custom-names logged env-provs)))
@@ -931,7 +931,7 @@
                 (pcfg (cdr entry))
                 (api (or (sexp-ref pcfg "api" "openai-chat") "openai-chat"))
                 (burl (sexp-ref pcfg "baseUrl" #f))
-                (key (cfg-resolve-custom-key pcfg)))
+                (key (cfg-resolve-custom-key cfg pcfg)))
            (hash-table-set! seen pname #t)
            (when (and (wanted? pname)
                       (string? burl) (> (string-length burl) 0) (string? key) (> (string-length key) 0))
@@ -947,7 +947,7 @@
     (unless (or (hash-table-ref/default seen "openrouter" #f) (not (wanted? "openrouter")))
       (let* ((cred (auth-get "openrouter"))
              (key (or (and cred (sexp-ref cred 'key #f))
-                      (get-environment-variable "OPENROUTER_API_KEY"))))
+                      (cfg-secret-or-env cfg "OPENROUTER_API_KEY"))))
         (when (and (string? key) (> (string-length key) 0))
           (add-job! "openrouter" (catalog-spawn-curl "openrouter" 'openrouter
                                         "https://openrouter.ai/api/v1/models/user"
@@ -969,13 +969,13 @@
         (add-job! "claude-code" (catalog-spawn-claude-code))))
     ;; Anthropic env key
     (unless (or (hash-table-ref/default seen "anthropic" #f) (not (wanted? "anthropic")))
-      (let ((ak (get-environment-variable "ANTHROPIC_API_KEY")))
+      (let ((ak (cfg-secret-or-env cfg "ANTHROPIC_API_KEY")))
         (when (and ak (> (string-length ak) 0))
           (add-job! "anthropic" (catalog-spawn-curl "anthropic" 'anthropic "https://api.anthropic.com/v1/models"
                                         `(("x-api-key" . ,ak) ("anthropic-version" . "2023-06-01")))))))
     ;; OpenAI env key
     (unless (or (hash-table-ref/default seen "openai" #f) (not (wanted? "openai")))
-      (let ((ok (get-environment-variable "OPENAI_API_KEY")))
+      (let ((ok (cfg-secret-or-env cfg "OPENAI_API_KEY")))
         (when (and ok (> (string-length ok) 0))
           (add-job! "openai" (catalog-spawn-curl "openai" 'openai "https://api.openai.com/v1/models"
                                         `(("Authorization" . ,(string-append "Bearer " ok))))))))

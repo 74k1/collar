@@ -114,10 +114,10 @@
 ;;; Build JSON request payload for the active provider protocol.
 ;;; items-vec: vector of provider-native message/input objects.
 (define (prov-build-request proto model system-prompt items-vec shell-name
-                            #!key (provider #f) (thinking "off") (session-id #f))
+                            #!key (provider #f) (thinking "off") (session-id #f) (no-tools? #f))
   (let ((th (if (string? thinking) thinking "off"))
         (max-tokens 16384)
-        (tools (vector (prov-tool-schema proto shell-name))))
+        (tools (if no-tools? #() (vector (prov-tool-schema proto shell-name)))))
     (case proto
       ((claude-code)
        `((model      . ,model)
@@ -135,8 +135,8 @@
             ("max_tokens" . ,mtok)
             ("system" . ,system-prompt)
             ("messages" . ,items-vec)
-            ("stream" . #t)
-            ("tools" . ,tools))
+            ("stream" . #t))
+          (if no-tools? '() `(("tools" . ,tools)))
           (if budget
               `(("thinking" . (("type" . "enabled") ("budget_tokens" . ,budget))))
               '()))))
@@ -147,8 +147,8 @@
             ("instructions" . ,system-prompt)
             ("input" . ,items-vec)
             ("store" . #f)
-            ("stream" . #t)
-            ("tools" . ,tools))
+            ("stream" . #t))
+          (if no-tools? '() `(("tools" . ,tools)))
           (if eff
               `(("reasoning" . (("effort" . ,eff) ("summary" . "auto"))))
               '()))))
@@ -159,8 +159,8 @@
             ("instructions" . ,system-prompt)
             ("input" . ,items-vec)
             ("max_output_tokens" . ,max-tokens)
-            ("stream" . #t)
-            ("tools" . ,tools))
+            ("stream" . #t))
+          (if no-tools? '() `(("tools" . ,tools)))
           (if eff
               `(("reasoning" . (("effort" . ,eff) ("summary" . "auto"))))
               '()))))
@@ -196,8 +196,8 @@
             ("messages" . ,msgs)
             ("max_tokens" . ,max-tokens)
             ("stream" . #t)
-            ("stream_options" . (("include_usage" . #t)))
-            ("tools" . ,tools))
+            ("stream_options" . (("include_usage" . #t))))
+          (if no-tools? '() `(("tools" . ,tools)))
           reason-fields))))))
 
 ;;; Streaming request handle
@@ -629,9 +629,11 @@
                                 "--include-partial-messages"
                                 "--tools" ""
                                 "--permission-mode" "dontAsk"
-                                "--strict-mcp-config"
-                                "--mcp-config" mcp-cfg
-                                "--setting-sources" ""
+                                "--strict-mcp-config")
+                          (if (> (vector-length tools-vec) 0)
+                              (list "--mcp-config" mcp-cfg)
+                              '())
+                          (list "--setting-sources" ""
                                 "--settings" "{\"disableAllHooks\":true}"
                                 "--disable-slash-commands"
                                 "--max-turns" "1"

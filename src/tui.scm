@@ -28,6 +28,8 @@
 (define TERM-MOUSE-BTN    "\x1b[?1000h\x1b[?1002h\x1b[?1006h")
 (define TERM-MOUSE-ALL    "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h")
 (define TERM-MOUSE-OFF    "\x1b[?1006l\x1b[?1004l\x1b[?1003l\x1b[?1002l\x1b[?1000l")
+(define TERM-KITTY-ON     "\x1b[>1u")
+(define TERM-KITTY-OFF    "\x1b[<u")
 (define TERM-SYNC-BEGIN   "\x1b[?2026h")
 (define TERM-SYNC-END     "\x1b[?2026l")
 (define TERM-CURSOR-HIDE  "\x1b[?25l")
@@ -42,6 +44,89 @@
             (str-prefix? "screen" term))
         TERM-MOUSE-BTN
         TERM-MOUSE-ALL)))
+
+;; OSC 7 current working directory reporting (zero subprocesses via gethostname(2)).
+(define (tui-osc7-seq)
+  (let ((host (terminal-label (sys-hostname)))
+        (cwd (terminal-label (current-directory))))
+    (string-append "\x1b]7;file://" host (url-encode-path cwd) "\x1b\\")))
+
+(define (url-encode-path s)
+  (let ((len (string-length s))
+        (hex "0123456789ABCDEF"))
+    (define (safe-byte? b)
+      (or (and (>= b 65) (<= b 90))
+          (and (>= b 97) (<= b 122))
+          (and (>= b 48) (<= b 57))
+          (= b 47) (= b 45) (= b 95) (= b 46) (= b 126) (= b 58)))
+    ;; Fast path: zero allocations when path needs no escaping (typical ASCII paths).
+    (let scan ((i 0))
+      (cond
+        ((>= i len) s)
+        ((safe-byte? (char->integer (string-ref s i))) (scan (+ i 1)))
+        (else
+         (let loop ((j i) (acc (if (> i 0) (list (substring s 0 i)) '())))
+           (if (>= j len)
+               (apply string-append (reverse acc))
+               (let* ((c (string-ref s j))
+                      (b (char->integer c)))
+                 (if (safe-byte? b)
+                     (loop (+ j 1) (cons (string c) acc))
+                     (loop (+ j 1)
+                           (cons (string #\% (string-ref hex (quotient b 16))
+                                         (string-ref hex (modulo b 16)))
+                                 acc)))))))))))
+
+(define (tui-enter-alt-seq cfg)
+  (let ((kitty? (cfg-kitty-keys? cfg)))
+    (tty-set-kitty-active! kitty?)
+    (string-append TERM-ENTER-ALT TERM-NO-AUTOWRAP TERM-BRACKET-ON
+                   TERM-FOCUS-ON (tui-mouse-enable-seq)
+                   (if kitty? TERM-KITTY-ON "")
+                   (tui-osc7-seq)
+                   "\x1b[2J\x1b[H" TERM-CURSOR-HIDE)))
+
+;; OSC 9;4 terminal tab progress bar: 'clear | 'indeterminate | 'paused | 'error
+(define (tui-emit-progress! ts state)
+  (let ((cfg (ts-cfg ts)))
+    (when (not (eq? state (ts-progress-state ts)))
+      (ts-progress-state-set! ts state)
+      (when (or (cfg-progress? cfg) (eq? state 'clear))
+        (let ((code (case state
+                      ((indeterminate) "3;0")
+                      ((paused)        "4;0")
+                      ((error)         "2;100")
+                      (else            "0;0"))))
+          (tty-set-progress-active! (not (eq? state 'clear)))
+          (tty-write-all (string-append "\x1b]9;4;" code "\x1b\\")))))))
+
+;; BEL and desktop notification (OSC 777 / OSC 9 / Kitty OSC 99), respecting focus state.
+(define (tui-alert! ts title body)
+  (let* ((cfg (ts-cfg ts))
+         (focused? (ts-focused? ts))
+         (fire? (lambda (mode)
+                  (or (string=? mode "always")
+                      (and (string=? mode "unfocused") (not focused?)))))
+         (t (terminal-label title))
+         (b (terminal-label body)))
+    (when (fire? (cfg-bell cfg))
+      (tty-write-all "\x07"))
+    (when (fire? (cfg-notify cfg))
+      (cond
+        ((nonempty-env "KITTY_WINDOW_ID")
+         (tty-write-all (string-append "\x1b]99;i=1:d=0;" t "\x1b\\"
+                                       "\x1b]99;i=1:d=1:p=body;" b "\x1b\\")))
+        ((or (nonempty-env "ITERM_SESSION_ID") (nonempty-env "WT_SESSION"))
+         (tty-write-all (string-append "\x1b]9;" t (if (> (string-length b) 0) (string-append ": " b) "") "\x1b\\")))
+        (else
+         (tty-write-all (string-append "\x1b]777;notify;" t ";" b "\x1b\\")))))))
+
+;; OSC 22 mouse pointer shape over interactive handles and scrollbar.
+(define (tui-set-pointer! ts pointer?)
+  (when (not (eq? pointer? (ts-pointer? ts)))
+    (ts-pointer?-set! ts pointer?)
+    (tty-set-pointer-active! pointer?)
+    (tty-write-all (if pointer? "\x1b]22;pointer\x1b\\" "\x1b]22;\x1b\\"))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Verified native clipboard + OSC 52 auto-copy
@@ -168,12 +253,23 @@
 
 ;; Paths and session names are data, not terminal escapes or OSC terminators.
 (define (terminal-label s)
-  (let ((s (strip-terminal-sequences s)))
-    (let loop ((i 0) (out '()))
-      (if (>= i (string-length s))
-          (apply string-append (reverse out))
-          (receive (cp next) (utf8-decode-at s i)
-            (loop next (cons (if (or (< cp 32) (<= 127 cp 159)) " " (utf8-encode-cp cp)) out)))))))
+  (let ((len (string-length s)))
+    ;; Fast path: printable ASCII without ESC/C0/DEL needs zero allocations.
+    (let scan ((i 0))
+      (if (>= i len)
+          s
+          (let ((b (char->integer (string-ref s i))))
+            (if (and (>= b 32) (< b 127))
+                (scan (+ i 1))
+                (let ((clean (strip-terminal-sequences s)))
+                  (let loop ((j 0) (out '()))
+                    (if (>= j (string-length clean))
+                        (apply string-append (reverse out))
+                        (receive (cp next) (utf8-decode-at clean j)
+                          (loop next (cons (if (or (< cp 32) (<= 127 cp 159))
+                                               " "
+                                               (utf8-encode-cp cp))
+                                           out))))))))))))
 
 ;; The last line. `left` is (#(rank text paint) ...) in the order shown. Drop the
 ;; highest rank first. Rank zero stays, with the path cut from the left if necessary.
@@ -206,56 +302,123 @@
 ;;; Transcript display items & tool rendering (../pi-agent/extensions/tui)
 ;;; ---------------------------------------------------------------------------
 
-;; The gutter. The first cells of a row say what the row is: in the rail style a glyph, in
-;; the tags style a word of three letters. Everything else starts in the column after.
-;; ▸ stands before what a click unfolds, ▾ before what a click folds again.
-(define (gutter-width) (if (eq? *style* 'tags) 5 3))
+;; The gutter. The first cells of a row say what the row is: in leash/buckle/heel a
+;; geometric glyph, in choker a 3-letter tag. Everything else starts in the column after.
+(define (gutter-width) (if (sg-tag-mode? (style-glyphs)) 5 3))
 (define (gutter-pad) (make-string (gutter-width) #\space))
 
 (define (gutter kind #!optional (colour 'accent))
-  (if (eq? *style* 'tags)
-      (case kind
-        ((you)      (string-append " " (theme-fg colour "USR") " "))
-        ((queued)   (string-append " " (theme-fg 'dim "QUE") " "))
-        ((ok)       (string-append " " (theme-fg 'success " OK") " "))
-        ((err)      (string-append " " (theme-bg 'error (theme-fg 'bg "ERR")) " "))
-        ((run)      (string-append " " (theme-fg 'accent "RUN") " "))
-        ((shared)   (string-append " " (theme-fg 'success "  !") " "))
-        ((private)  (string-append " " (theme-fg 'comment " !!") " "))
-        ((note)     (string-append " " (theme-fg 'dim "SYS") " "))
-        ((note-err) (string-append " " (theme-fg 'error "SYS") " "))
-        ((body)     (string-append " " (theme-fg 'dim "│") "   "))
-        ((shut)     (string-append "  " (theme-fg 'dim "▸") "  "))
-        ((open)     (string-append "  " (theme-fg 'dim "▾") "  "))
-        (else       "     "))
-      (case kind
-        ((you)      (string-append " " (theme-fg colour "┃") " "))
-        ((queued)   (string-append " " (theme-fg 'dim "┃") " "))
-        ((ok)       (string-append " " (theme-fg 'accent "✓") " "))
-        ((err)      (string-append " " (theme-fg 'error "✗") " "))
-        ((run)      (string-append " " (theme-fg 'dim "·") " "))
-        ((shared)   (string-append " " (theme-fg 'success "!") " "))
-        ((private)  (string-append (theme-fg 'change "!!") " "))
-        ((note)     (string-append " " (theme-fg 'dim "┃") " "))
-        ((note-err) (string-append " " (theme-fg 'error "┃") " "))
-        ((body)     (string-append " " (theme-fg 'dim "│") " "))
-        ((shut)     (string-append " " (theme-fg 'dim "▸") " "))
-        ((open)     (string-append " " (theme-fg 'dim "▾") " "))
-        (else       "   "))))
+  (let ((g (style-glyphs)))
+    (if (sg-tag-mode? g)
+        (case kind
+          ((you)      (string-append " " (theme-fg colour "USR") " "))
+          ((queued)   (string-append " " (theme-fg 'dim "QUE") " "))
+          ((ok)       (string-append " " (theme-fg 'success "CMD") " "))
+          ((err)      (string-append " " (theme-bg 'error (theme-fg 'bg "ERR")) " "))
+          ((run)      (string-append " " (theme-fg 'accent "RUN") " "))
+          ((thought)  (string-append " " (theme-fg 'dim "THK") " "))
+          ((shared)   (string-append " " (theme-fg 'success "  !") " "))
+          ((private)  (string-append " " (theme-fg 'comment " !!") " "))
+          ((note)     (string-append " " (theme-fg 'dim "SYS") " "))
+          ((note-err) (string-append " " (theme-fg 'error "SYS") " "))
+          ((body)     (string-append " " (theme-fg 'dim (sg-out g)) "   "))
+          ((shut)     (string-append "  " (theme-fg 'dim (sg-shut g)) "  "))
+          ((open)     (string-append "  " (theme-fg 'dim (sg-open g)) "  "))
+          ((diff)     (string-append "  " (theme-fg 'accent (sg-diff g)) "  "))
+          (else       "     "))
+        (case kind
+          ((you)      (string-append " " (theme-fg colour (sg-user g)) " "))
+          ((queued)   (string-append " " (theme-fg 'dim (sg-user g)) " "))
+          ((ok)       (string-append " " (theme-fg 'success (sg-ok g)) " "))
+          ((err)      (string-append " " (theme-fg 'error (sg-fail g)) " "))
+          ((run)      (string-append " " (theme-fg 'accent (sg-run g)) " "))
+          ((thought)  (string-append " " (theme-fg 'dim (sg-thought g)) " "))
+          ((shared)   (string-append " " (theme-fg 'success "!") " "))
+          ((private)  (string-append (theme-fg 'change "!!") " "))
+          ((note)     (string-append " " (theme-fg 'dim (sg-user g)) " "))
+          ((note-err) (string-append " " (theme-fg 'error (sg-user g)) " "))
+          ((body)     (string-append " " (theme-fg 'dim (sg-out g)) " "))
+          ((shut)     (string-append " " (theme-fg 'dim (sg-shut g)) " "))
+          ((open)     (string-append " " (theme-fg 'dim (sg-open g)) " "))
+          ((diff)     (string-append " " (theme-fg 'accent (sg-diff g)) " "))
+          (else       "   ")))))
+
+;; Shared idiomatic tab bar used across /settings, /models, and /resume.
+;; Renders 2 lines: title + tab labels, and an accent underline under the active tab.
+(define (render-tab-bar title tab-labels active-idx width)
+  (let* ((head-prefix (string-append " " (theme-fg 'strong (theme-bold title)) "   "))
+         (pfx-w (visible-width head-prefix)))
+    (let loop ((ts tab-labels) (i 0) (col pfx-w) (parts (list head-prefix)) (act-col 0) (act-w 0))
+      (if (null? ts)
+          (let* ((row1 (truncate-to-width (apply string-append (reverse parts)) width "…"))
+                 (under (if (> act-w 0)
+                            (string-append (make-string act-col #\space)
+                                           (theme-fg 'accent (str-repeat "─" act-w)))
+                            ""))
+                 (row2 (if (memq *panel-style* '(hairline dotted))
+                           (let* ((rc (if (eq? *panel-style* 'dotted) "┄" "─"))
+                                  (left-r (theme-fg 'dim (str-repeat rc (max 0 act-col))))
+                                  (mid-r  (theme-fg 'accent (str-repeat "─" (max 0 act-w))))
+                                  (rem    (max 0 (- width act-col act-w)))
+                                  (right-r (theme-fg 'dim (str-repeat rc rem))))
+                             (truncate-to-width (string-append left-r mid-r right-r) width ""))
+                           (truncate-to-width under width ""))))
+            (list row1 row2))
+          (let* ((lbl (car ts))
+                 (lw (visible-width lbl))
+                 (sel? (= i active-idx))
+                 (sep (if (= i 0) "" "   "))
+                 (sep-w (string-length sep))
+                 (tab-col (+ col sep-w))
+                 (styled (if sel? (theme-fg 'accent (theme-bold lbl)) (theme-fg 'muted lbl))))
+            (loop (cdr ts) (+ i 1) (+ tab-col lw)
+                  (cons styled (cons sep parts))
+                  (if sel? tab-col act-col)
+                  (if sel? lw act-w)))))))
+
+;; Optional dock separator / panel chrome:
+;; 'frameless (default) | 'hairline (─) | 'dotted (┄) | 'recessed.
+(define (dock-separator-row width)
+  (case *panel-style*
+    ((hairline) (theme-fg 'dim (str-repeat "─" (max 1 width))))
+    ((dotted)   (theme-fg 'dim (str-repeat "┄" (max 1 width))))
+    (else       "")))
+
+(define (wrap-panel-chrome lines width)
+  (case *panel-style*
+    ((hairline)
+     (cons (theme-fg 'dim (str-repeat "─" (max 1 width))) lines))
+    ((dotted)
+     (cons (theme-fg 'dim (str-repeat "┄" (max 1 width))) lines))
+    ((recessed)
+     (let ((bg (theme-panel-bg-code)))
+       (if (string=? bg "")
+           lines
+           (map (lambda (l)
+                  (let* ((lw (visible-width l))
+                         (pad (make-string (max 0 (- width lw)) #\space)))
+                    (string-append (apply-row-bg l bg) pad "\x1b[49m")))
+                lines))))
+    (else lines)))
 
 ;; Item forms:
 ;;   (vector 'user text generated?)
 ;;   (vector 'assistant text thinking thinking-label)
 ;;   (vector 'tool call-id who command timeout-s status output is-error?
-;;           start-ms run-ms end)
+;;           start-ms run-ms end snap-before snap-after tool-files start-wall)
 ;;     who:     the shell's name, or "!" / "!!" for a command you ran yourself
 ;;     status:  'pending | 'success | 'error
 ;;     end:     exit status, or 'timeout | 'cancelled
-;;   (vector 'changes base-id latest-id files)   ; one per run, after its last command
+;;     snap-before / snap-after: Git tree IDs before/after this command (or #f)
+;;     tool-files: #f (not fetched) | list of file-change for this tool call
+;;     start-wall: #f | "HH:MM:SS.mmm" wall-clock timestamp for debug view
+;;   (vector 'changes base-id latest-id files)   ; one per run, beneath final answer
+;;   (vector 'run-stats wall-hms dur-ms ttft-ms in-tok cached-tok out-tok stream-ms cost-usd calls proto tps)
 ;;   (vector 'notice text is-error?)
 
 (define (make-tool-item call-id who command timeout-s status output err? #!optional (start-ms (now-ms)))
-  (vector 'tool call-id who command timeout-s status output err? start-ms #f #f))
+  (vector 'tool call-id who command timeout-s status output err? start-ms #f #f #f #f #f
+          (and start-ms (sys-wall-clock #t))))
 
 (define (one-line-summary s max-w)
   (let* ((collapsed (str-trim (str-replace-all (str-replace-all (str-replace-all s "\r\n" " ") "\n" " ") "\t" " ")))
@@ -311,28 +474,59 @@
 (define (close-sgr line)
   (if (str-contains? line "\x1b") (string-append line "\x1b[0m") line))
 
+;; Precise duration for debug view: milliseconds under 1s, 2 decimals under 10s.
+(define (fmt-precise-ms ms)
+  (cond
+    ((< ms 1000)  (string-append (number->string (max 0 ms)) "ms"))
+    ((< ms 10000) (string-append (fmt-fixed (/ ms 1000.0) 2) "s"))
+    (else         (fmt-duration (quotient ms 1000)))))
+
 ;; What stands at the right end of a command's row: how long it has run against its
 ;; timeout while it runs, how long it took once that is worth a glance, how it failed.
+;; In debug view: always shows wall-clock HH:MM:SS.mmm, exact ms duration, exit status & call id.
 (define (tool-row-note item err? now)
   (let* ((st (vector-ref item 5))
          (start (vector-ref item 8))
          (ran (vector-ref item 9))
          (end (vector-ref item 10))
-         (took (and ran (>= ran 1000) (fmt-run-ms ran))))
-    (cond
-      ((eq? st 'pending)
-       (let ((el (if start (quotient (- now start) 1000) 0)))
-         (if (>= el 1)
-             (theme-fg 'dim (string-append (fmt-duration el) " / " (number->string (vector-ref item 4)) "s"))
-             "")))
-      (err?
-       (let ((why (cond ((eq? end 'timeout) "timed out")
-                        ((eq? end 'cancelled) "cancelled")
-                        ((integer? end) (string-append "exit " (number->string end)))
-                        (else #f))))
-         (theme-fg 'error (str-join (filter identity (list why took)) " · "))))
-      (took (theme-fg 'dim took))
-      (else ""))))
+         (wall (and (> (vector-length item) 14) (vector-ref item 14)))
+         (cid (vector-ref item 1))
+         (short-cid (and (string? cid) (> (string-length cid) 0) (not (string=? cid "user"))
+                         (if (> (string-length cid) 12)
+                             (string-append (substring cid 0 11) "…")
+                             cid))))
+    (if *debug-view?*
+        (let* ((dur (cond
+                      ((eq? st 'pending)
+                       (let ((el (if start (max 0 (- now start)) 0)))
+                         (string-append (fmt-precise-ms el) " / " (number->string (vector-ref item 4)) "s")))
+                      (ran (fmt-precise-ms ran))
+                      (else #f)))
+               (why (cond
+                      ((eq? st 'pending) #f)
+                      ((eq? end 'timeout) "timed out")
+                      ((eq? end 'cancelled) "cancelled")
+                      ((integer? end) (string-append "exit " (number->string end)))
+                      (else #f)))
+               (parts (filter identity (list wall dur why short-cid))))
+          (if (null? parts)
+              ""
+              (theme-fg (if err? 'error 'dim) (str-join parts " · "))))
+        (let ((took (and ran (>= ran 1000) (fmt-run-ms ran))))
+          (cond
+            ((eq? st 'pending)
+             (let ((el (if start (quotient (- now start) 1000) 0)))
+               (if (>= el 1)
+                   (theme-fg 'dim (string-append (fmt-duration el) " / " (number->string (vector-ref item 4)) "s"))
+                   "")))
+            (err?
+             (let ((why (cond ((eq? end 'timeout) "timed out")
+                              ((eq? end 'cancelled) "cancelled")
+                              ((integer? end) (string-append "exit " (number->string end)))
+                              (else #f))))
+               (theme-fg 'error (str-join (filter identity (list why took)) " · "))))
+            (took (theme-fg 'dim took))
+            (else ""))))))
 
 ;; Does this colour sequence leave the foreground at the terminal's own?
 (define (sgr-default-fg? seq)
@@ -378,20 +572,84 @@
         (substring diff (+ nl 1))
         diff)))
 
-(define (file-rows file open? width)
+(define (fmt-file-numstat file)
+  (let ((a (change-added file))
+        (d (change-deleted file)))
+    (cond
+      ((and (integer? a) (integer? d))
+       (string-append (if (> a 0) (theme-fg 'success (string-append "+" (number->string a))) "")
+                      (if (and (> a 0) (> d 0)) " " "")
+                      (if (> d 0) (theme-fg 'error (string-append "-" (number->string d))) "")))
+      (else (theme-fg 'dim "binary")))))
+
+(define (file-change-line-count file)
+  (let ((a (change-added file))
+        (d (change-deleted file))
+        (patch (change-patch file)))
+    (max (if (and (integer? a) (integer? d)) (+ a d) 0)
+         (if (and (string? patch) (> (string-length patch) 0))
+             (length (str-split-lines patch))
+             0))))
+
+;; Render one changed file row + optional patch or >50-line Pager/Editor offer.
+;; Returns (values rows handles-alist-of-(row-offset . handle-kind))
+(define (file-rows file open? force-inline? width #!optional (indent ""))
   (let* ((mark (change-mark file))
          (color (cond ((string=? mark "+") 'success) ((string=? mark "-") 'error) (else 'change)))
          (label (str-join (map terminal-label (change-paths file)) " → "))
-         (head (string-append (gutter (if open? 'open 'shut)) (theme-fg color mark) " " (theme-fg 'muted label)))
+         (stat (fmt-file-numstat file))
+         (caret (gutter (if open? 'open 'shut)))
+         (head (string-append indent caret (theme-fg color mark) " " (theme-fg 'text label)
+                              (if (> (visible-width stat) 0) (string-append "  " stat) "")))
          (patch (change-patch file))
-         (inner (max 1 (- width (gutter-width)))))
-    (cons (truncate-to-width head width "…")
-          (if (not open?) '()
-              (map (lambda (line) (string-append (gutter-pad) line))
+         (inner (max 8 (- width (gutter-width) (visible-width indent))))
+         (pad (string-append indent (gutter-pad)))
+         (lc (file-change-line-count file))
+         (too-big? (and open? (not force-inline?) (> lc *diff-inline-limit*))))
+    (cond
+      ((not open?)
+       (values (list (truncate-to-width head width "…")) '((0 . file))))
+      (too-big?
+       (let ((offer (string-append pad
+                                   (theme-fg 'warning (string-append (number->string lc) " lines changed"))
+                                   (theme-fg 'dim " — ")
+                                   (theme-fg 'accent "[p] $PAGER")
+                                   (theme-fg 'dim "  ")
+                                   (theme-fg 'accent "[e] $EDITOR")
+                                   (theme-fg 'dim "  ")
+                                   (theme-fg 'muted "[show inline]"))))
+         (values (list (truncate-to-width head width "…")
+                       (truncate-to-width offer width "…"))
+                 '((0 . file) (1 . file-offer)))))
+      (else
+       (let ((body
+              (map (lambda (line) (string-append pad line))
                    (cond ((not patch) (list (theme-fg 'dim "…")))
                          ((string=? patch "") (list (theme-fg 'dim (truncate-to-width "No text changes" inner "…"))))
                          (else (append-map (lambda (line) (wrap-text-with-ansi (on-quiet-ground line) inner))
-                                           (str-split-lines patch)))))))))
+                                           (str-split-lines patch)))))))
+         (values (cons (truncate-to-width head width "…") body)
+                 '((0 . file))))))))
+
+;; Post-turn ∑ diff summary row rendered beneath the final assistant message.
+(define (changes-head-row files open? width)
+  (receive (tot-a tot-d) (vcs-totals files)
+    (let* ((g (style-glyphs))
+           (nf (length files))
+           (left (string-append
+                  (gutter (if open? 'open 'shut))
+                  (theme-fg 'accent (sg-diff g)) " "
+                  (theme-fg 'strong (string-append (number->string nf) (if (= nf 1) " file" " files")))
+                  (if (> tot-a 0) (string-append "  " (theme-fg 'success (string-append "+" (number->string tot-a)))) "")
+                  (if (> tot-d 0) (string-append " " (theme-fg 'error (string-append "-" (number->string tot-d)))) "")))
+           (hint-txt (string-append (if (and *diff-by-difft?* (difft-available?)) "difftastic" "unified")
+                                    " · click files"))
+           (hint (theme-fg 'dim hint-txt))
+           (lw (visible-width left))
+           (hw (visible-width hint)))
+      (if (> (- width lw hw) 3)
+          (truncate-to-width (string-append left (make-string (- width 1 lw hw) #\space) hint) width "…")
+          (truncate-to-width left width "…")))))
 
 ;; The lines a command printed, without the blank ones it leaves at the end.
 (define (tool-output-lines item)
@@ -403,33 +661,25 @@
   (let ((who (vector-ref item 2)))
     (and (string? who) (or (string=? who "!") (string=? who "!!")) who)))
 
-;; The end of what a command printed: n rows at most, the first of them a count when
-;; there was more. The last line of a failure is the reason, in red.
-(define (tool-preview-rows item width n)
-  (let* ((err? (or (vector-ref item 7) (eq? (vector-ref item 5) 'error)))
-         (pad (gutter-pad))
-         (lines (tool-output-lines item))
-         (total (length lines))
-         (shown (if (<= total n) lines (drop lines (- total (- n 1)))))
-         (last-i (- (length shown) 1)))
-    (append
-     (if (> total n)
-         (list (string-append pad (theme-fg 'dim (string-append "… " (number->string (- total (- n 1))) " lines above"))))
-         '())
-     (let loop ((ls shown) (i 0) (acc '()))
-       (if (null? ls)
-           (reverse acc)
-           (loop (cdr ls) (+ i 1)
-                 (cons (truncate-to-width
-                        (string-append pad (if (and err? (= i last-i))
-                                               (theme-fg 'error (strip-terminal-sequences (car ls)))
-                                               (theme-fg 'tool-out (close-sgr (car ls)))))
-                        width "…")
-                       acc)))))))
+;; Compact per-tool file delta rows rendered at the foot of an expanded command.
+(define (tool-delta-rows item inner)
+  (let ((tfiles (and (> (vector-length item) 13) (vector-ref item 13))))
+    (if (and (list? tfiles) (pair? tfiles))
+        (map (lambda (f)
+               (let* ((mk (change-mark f))
+                      (col (cond ((string=? mk "+") 'success) ((string=? mk "-") 'error) (else 'change)))
+                      (lbl (str-join (map terminal-label (change-paths f)) " → "))
+                      (st (fmt-file-numstat f)))
+                 (truncate-to-width
+                  (string-append (theme-fg col mk) " " (theme-fg 'muted lbl)
+                                 (if (> (visible-width st) 0) (string-append "  " st) ""))
+                  inner "…")))
+             tfiles)
+        '())))
 
 ;; Under a command, on one dim rail: the command in full when its row had to cut it,
-;; then max-out lines of what it printed. A failure is at the end
-;; of the output and so is anything still running, so those show the tail.
+;; then max-out lines of what it printed, plus per-tool file deltas if any.
+;; A failure is at the end of the output and so is anything still running, so those show the tail.
 ;; -> (values rows more), more: which of the rows counts the lines not shown, or #f
 (define (render-tool-body item width cut? max-out)
   (let* ((dim (lambda (s) (theme-fg 'dim s)))
@@ -468,16 +718,18 @@
                          ((not count-row) wrapped)
                          (tail? (cons count-row wrapped))
                          (else (append wrapped (list count-row)))))
+         (delta-rows (tool-delta-rows item inner))
          (before (+ (length cmd-rows) (if (and (pair? cmd-rows) (pair? out-rows)) 1 0))))
     (values
      (map (lambda (r) (truncate-to-width (string-append rail r) width ""))
           (append cmd-rows
                   (if (and (pair? cmd-rows) (pair? out-rows)) (list "") '())
-                  out-rows))
+                  out-rows
+                  delta-rows))
      (and count-row (if tail? before (+ before (length wrapped)))))))
 
-;; A command is a row: what it is in the gutter, the command, and at the right end how
-;; it went. There is one tool, so its name says nothing.
+;; A command is a row: what it is in the gutter (▪ / × / ◦), `$ `, the command, and
+;; at the right end how it went.
 ;; -> (values row cut?), cut? when the row could not hold the whole command
 (define (tool-head-row item width now)
   (let* ((cmd (vector-ref item 3))
@@ -489,31 +741,30 @@
                              ((eq? st 'pending) 'run)
                              (err? 'err)
                              (else 'ok))))
+         (dollar (if mine "" (theme-fg 'dim "$ ")))
+         (dollar-w (if mine 0 2))
          (note (tool-row-note item err? now))
          (note-w (visible-width note))
-         (room (- width (gutter-width) 1 (if (> note-w 0) (+ note-w 2) 0)))
-         (flat (one-line-summary cmd room))
+         (room (- width (gutter-width) dollar-w 1 (if (> note-w 0) (+ note-w 2) 0)))
+         (flat (one-line-summary cmd (max 1 room)))
          (cut? (or (str-contains? (str-trim cmd) "\n") (not (string=? flat (one-line-summary cmd 100000)))))
-         (left (string-append mark (theme-fg 'tool-title flat)))
+         (left (string-append mark dollar (theme-fg (if err? 'strong 'tool-title) flat)))
          (head (cond ((zero? note-w) left)
                      ((< room 1) (string-append mark note))
                      (else (string-append left (make-string (max 2 (- width 1 note-w (visible-width left))) #\space) note)))))
     (values (truncate-to-width head width "…") cut?)))
 
-;; The rows of a command, and which of them are its handles: a click on a handle shows
-;; all the command printed, a second click what was shown before. Its own row is a
-;; handle, and so is the row that counts the lines not shown.
-;;   'preview  the last three lines
-;;   'open     the command in full and forty lines, on a rail
-;;   'all      the same, with every line
-;; A command you ran yourself has no preview: twelve lines on the rail, or all.
+;; The rows of a command, and which of them are its handles:
+;;   'compact  1-line `$ cmd` row, ZERO output lines (default stage 1)
+;;   'open     the command in full, 40 lines of output, and per-tool file delta
+;;   'all      the same, with every line of output
+;; Commands you ran yourself (! / !!) always show output (12 lines, click for all).
 ;; -> (values rows handles)
 (define (tool-item-rows item mode width now)
   (receive (head cut?) (tool-head-row item width now)
     (let ((mine (tool-mine item)))
-      (if (and (eq? mode 'preview) (not mine))
-          (values (cons head (tool-preview-rows item width 3))
-                  (if (> (length (tool-output-lines item)) 3) '(0 1) '(0)))
+      (if (and (eq? mode 'compact) (not mine))
+          (values (list head) '(0))
           (receive (body more)
               (render-tool-body item width cut? (cond ((eq? mode 'all) 1000000) (mine 12) (else 40)))
             (values (cons head body)
@@ -531,7 +782,8 @@
          (body (render-markdown text inner 0)))
     (cons "" (map (lambda (l) (string-append prefix l)) body))))
 
-;; Ctrl+T makes thoughts visible. A click can then fold one of them.
+;; Thoughts: strictly 2 global states (shown dimmed/italicized in full with ⬩, or hidden).
+;; Clicking an individual thought folds/restores that one thought.
 (define (thought-rows thinking full? width)
   (let ((t (if (string? thinking) (str-trim thinking) "")))
     (if (string=? t "")
@@ -545,24 +797,31 @@
                                                 (list "")
                                                 (wrap-text-with-ansi l inner)))
                                           raw)))
-                (cons (string-append (gutter 'open) (paint (car wrapped)))
-                      (map (lambda (l) (string-append (gutter-pad) (paint l))) (cdr wrapped))))
+                (if (null? wrapped)
+                    '()
+                    (cons (string-append (gutter 'thought) (paint (car wrapped)))
+                          (map (lambda (l) (string-append (gutter-pad) (paint l))) (cdr wrapped)))))
               (list (string-append (gutter 'shut) (theme-fg 'dim "thought"))))))))
 
-(define (block-row tools files open? width)
+;; Collapsed work burst row; joins thought count when thoughts are also hidden.
+(define (block-row tools thought-cnt open? width)
   (let* ((failed (length (filter (lambda (it) (eq? (vector-ref it 5) 'error)) tools)))
          (ms (apply + (map (lambda (it) (or (vector-ref it 9) 0)) tools)))
-         (count (lambda (n unit) (theme-fg 'muted (string-append (number->string n) " " unit (if (= n 1) "" "s"))))))
-    (truncate-to-width
-     (string-append
-      (gutter (if open? 'open 'shut))
-      (str-join (filter identity
-                        (list (count (length tools) "command")
-                              (and (> failed 0) (theme-fg 'error (string-append (number->string failed) " failed")))
-                              (and (>= ms 1000) (theme-fg 'dim (fmt-run-ms ms)))
-                              (and (pair? files) (count (length files) "file"))))
-                (theme-fg 'dim " · ")))
-     width "…")))
+         (count (lambda (n unit) (theme-fg 'muted (string-append (number->string n) " " unit (if (= n 1) "" "s")))))
+         (left (string-append
+                (gutter (if open? 'open 'shut))
+                (str-join (filter identity
+                                  (list (and (> thought-cnt 0) (count thought-cnt "thought"))
+                                        (and (pair? tools) (count (length tools) "command"))
+                                        (and (> failed 0) (theme-fg 'error (string-append (number->string failed) " failed")))
+                                        (and (>= ms 1000) (theme-fg 'dim (fmt-run-ms ms)))))
+                          (theme-fg 'dim " · "))))
+         (hint (theme-fg 'dim (if (> thought-cnt 0) "click or ^O / ^T" "click or ^O")))
+         (lw (visible-width left))
+         (hw (visible-width hint)))
+    (if (and (not open?) (> (- width lw hw) 3))
+        (truncate-to-width (string-append left (make-string (- width 1 lw hw) #\space) hint) width "…")
+        (truncate-to-width left width "…"))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Filterable choice lists
@@ -596,24 +855,26 @@
         (map cdr (sort scored (lambda (a b) (> (car a) (car b))))))))
 
 ;; Picker record: choices = list of (vector value label description-or-#f spinner-idx-or-#f)
+;; tabs-spec: #f | (cons tab-labels active-idx)
 (define-record-type picker-state
-  (make-picker-state title all-choices shown current index query on-done other-tab)
+  (make-picker-state title all-choices shown current index query on-done other-tab tabs-spec)
   picker-state?
   (title       pk-title)
   (all-choices pk-all)
-  (shown       pk-shown   pk-shown-set!)
+  (shown       pk-shown      pk-shown-set!)
   (current     pk-current)
-  (index       pk-index   pk-index-set!)
-  (query       pk-query   pk-query-set!)
+  (index       pk-index      pk-index-set!)
+  (query       pk-query      pk-query-set!)
   (on-done     pk-on-done)
-  (other-tab   pk-other-tab pk-other-tab-set!))
+  (other-tab   pk-other-tab  pk-other-tab-set!)
+  (tabs-spec   pk-tabs-spec  pk-tabs-spec-set!))
 
-(define (picker-open title choices current on-done)
+(define (picker-open title choices current on-done #!optional (tabs-spec #f))
   (let ((idx (let loop ((cs choices) (i 0))
                (cond ((null? cs) 0)
                      ((equal? (vector-ref (car cs) 0) current) i)
                      (else (loop (cdr cs) (+ i 1)))))))
-    (make-picker-state title choices choices current idx "" on-done #f)))
+    (make-picker-state title choices choices current idx "" on-done #f tabs-spec)))
 
 (define (picker-update-filter! pk new-q)
   (pk-query-set! pk new-q)
@@ -668,12 +929,20 @@
                                    (string-append " " ptr mk (if sel? (acc lbl) lbl) desc)
                                    width "…")
                                   out))))))))
-    (append
-     (list "" (truncate-to-width (string-append " " (dim (pk-title pk))) width "…") "" qline "")
-     (if (> start 0) (list (string-append "     " (dim (string-append "↑ " (number->string start) " more")))) '())
-     rows
-     (if (< end cnt) (list (string-append "     " (dim (string-append "↓ " (number->string (- cnt end)) " more")))) '())
-     (list "" (truncate-to-width (string-append " " (dim "↑↓ move · type to filter · Enter select · Esc cancel")) width "…")))))
+    (wrap-panel-chrome
+     (append
+      (if (pk-tabs-spec pk)
+          (append (list "") (render-tab-bar (pk-title pk) (car (pk-tabs-spec pk)) (cdr (pk-tabs-spec pk)) width) (list qline ""))
+          (list "" (truncate-to-width (string-append " " (theme-fg 'strong (theme-bold (pk-title pk)))) width "…") "" qline ""))
+      (if (> start 0) (list (string-append "     " (dim (string-append "↑ " (number->string start) " more")))) '())
+      rows
+      (if (< end cnt) (list (string-append "     " (dim (string-append "↓ " (number->string (- cnt end)) " more")))) '())
+      (list "" (truncate-to-width
+                (string-append " " (dim (if (pk-other-tab pk)
+                                            "↑↓ move · tab switch · type to filter · enter select · esc cancel"
+                                            "↑↓ move · type to filter · enter select · esc cancel")))
+                width "…")))
+     width)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; ModelPanel (/models, Ctrl+L) & ThinkingPanel (/thinking)
@@ -843,12 +1112,8 @@
                 (cond ((mp-same-model? m (mp-cur-prov mp) (mp-cur-model mp)) "now")
                       ((assoc (key m) (mp-used mp)) => (lambda (p) (fmt-ago (max 0 (- now-s (cdr p))))))
                       (else "—"))))
-         (head (string-append
-                " " (dim "Models") "   " (dim "sort")
-                (apply string-append
-                       (map (lambda (s)
-                              (string-append "  " ((if (eq? s (mp-sort-by mp)) acc dim) (symbol->string s))))
-                            '(custom recent name)))))
+         (tab-idx (case (mp-sort-by mp) ((custom) 0) ((recent) 1) (else 2)))
+         (tab-rows (render-tab-bar "Models" '("Custom" "Recent" "Name") tab-idx width))
          (q (mp-query mp))
          (qline (string-append " " (acc "┃ ")
                                (if (= (string-length q) 0)
@@ -897,17 +1162,20 @@
                                    (string-append " " (theme-fg (mp-status-color mp) (mp-status-text mp)))
                                    width "…"))
                          '()))
-         (help (list "enter use · ctrl+f favourite · alt+↑↓ reorder · ←→ thinking · tab sort"
+         (help (list "enter use · ctrl+f favourite · alt+↑↓ reorder · ←→ thinking · tab view"
                      "ctrl+s save as default · alt+r refresh · esc back")))
-    (append
-     (list "" head "" qline "")
-     (if (> start 0) (list (string-append "       " (dim (string-append "↑ " (number->string start) " more")))) '())
-     rows
-     (if (< end cnt) (list (string-append "       " (dim (string-append "↓ " (number->string (- cnt end)) " more")))) '())
-     (list "")
-     slider-rows
-     status-row
-     (cons "" (map (lambda (h) (truncate-to-width (string-append " " (dim h)) width "…")) help)))))
+    (wrap-panel-chrome
+     (append
+      (cons "" tab-rows)
+      (list qline "")
+      (if (> start 0) (list (string-append "       " (dim (string-append "↑ " (number->string start) " more")))) '())
+      rows
+      (if (< end cnt) (list (string-append "       " (dim (string-append "↓ " (number->string (- cnt end)) " more")))) '())
+      (list "")
+      slider-rows
+      status-row
+      (cons "" (map (lambda (h) (truncate-to-width (string-append " " (dim h)) width "…")) help)))
+     width)))
 
 (define-record-type thinking-panel-state
   (make-thinking-panel levels index current saved)
@@ -939,10 +1207,12 @@
                            (render-thinking-slider inner levels lvl note now-ms-val)))
          (help (string-append "←→ adjust · 1–" (number->string (min 9 cnt))
                               " choose · enter select · ctrl+s save as default · esc back")))
-    (append
-     (list "" (string-append " " (dim "Thinking")) "")
-     slider-rows
-     (list "" (truncate-to-width (string-append " " (dim help)) width "…")))))
+    (wrap-panel-chrome
+     (append
+      (list "" (string-append " " (theme-fg 'strong (theme-bold "Thinking"))) "")
+      slider-rows
+      (list "" (truncate-to-width (string-append " " (dim help)) width "…")))
+     width)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Multiline ┃ rail prompt editor
@@ -1228,7 +1498,11 @@
                   ;; The prompt as a shell, command completion, the run in progress, jobs, change tracking
                   shell-mode comp run jobs vcs snap patch-job
                   ;; The jobs panel, and long pastes standing folded in the prompt
-                  jobs-panel pastes images secret settings away)
+                  jobs-panel pastes images secret settings away
+                  ;; Focus, progress/pointer VT state, askpass FIFO, egress gate, per-tool deltas & debug telemetry
+                  focused? progress-state pointer? askpass ephemeral-secrets
+                  egress-gate egress-allowed tool-delta-job active-diff-file
+                  last-tps last-frame-ms)
   tui-state?
   (cfg                ts-cfg)
   (cols               ts-cols               ts-cols-set!)
@@ -1300,8 +1574,19 @@
   (pastes             ts-pastes             ts-pastes-set!)       ;; ((note . text) ...), newest first
   (images             ts-images             ts-images-set!)       ;; (count . (#(marker path label media) ...)) not yet sent
   (secret             ts-secret             ts-secret-set!)       ;; #f | #(name why request-path typed) while you are asked
-  (settings           ts-settings           ts-settings-set!)     ;; #f | the row the settings panel is on
-  (away               ts-away               ts-away-set!))        ;; #f | (pid . k): a program that has the terminal
+  (settings           ts-settings           ts-settings-set!)     ;; #f | (tab-idx . row-idx)
+  (away               ts-away               ts-away-set!)         ;; #f | (pid . k): a program that has the terminal
+  (focused?           ts-focused?           ts-focused?-set!)
+  (progress-state     ts-progress-state     ts-progress-state-set!)
+  (pointer?           ts-pointer?           ts-pointer?-set!)
+  (askpass            ts-askpass            ts-askpass-set!)      ;; #f | #(prompt fifo req typed cmd)
+  (ephemeral-secrets  ts-ephemeral-secrets  ts-ephemeral-secrets-set!) ;; (("password" . val) ...) for active cmd only
+  (egress-gate        ts-egress-gate        ts-egress-gate-set!)  ;; #f | #(findings results edit-st mode)
+  (egress-allowed     ts-egress-allowed     ts-egress-allowed-set!) ;; list of raw secret strings allowed this session
+  (tool-delta-job     ts-tool-delta-job     ts-tool-delta-job-set!) ;; #f | (sj . tool-item)
+  (active-diff-file   ts-active-diff-file   ts-active-diff-file-set!) ;; #f | file-change for Alt+P / Alt+E
+  (last-tps           ts-last-tps           ts-last-tps-set!)       ;; #f | flonum tok/s of last completed run
+  (last-frame-ms      ts-last-frame-ms      ts-last-frame-ms-set!)) ;; flonum render duration in ms
 
 (define (tui-state-new cfg cols rows branch)
   (make-tui-state cfg cols rows branch
@@ -1319,7 +1604,9 @@
                   "" #f "" #f
                   #f 0 0 #f #t #f
                   #f #f #f (cons 0 0) 'unknown #f #f
-                  #f '() (cons 0 '()) #f #f #f))
+                  #f '() (cons 0 '()) #f #f #f
+                  #t 'clear #f #f '() #f '() #f #f
+                  #f 0.0))
 
 ;; Notes: a few words at the bottom right of the transcript, on no ground of their own,
 ;; that go away by themselves. The newest is the lowest. flash-msg holds them as
@@ -1517,19 +1804,20 @@
                 (string-append (age-string (- now (meta-int m "updated" now))) " · "
                                (number->string (meta-int m "turns" 0)) " turns · "
                                (terminal-label (shorten-home (meta-str m "cwd")))) #f)))
-    (define (tab title named?)
-      (picker-open title
+    (define (tab tab-idx named?)
+      (picker-open "Sessions"
                    (filter-map (lambda (e)
                                  (and (eq? named? (eq? (json-alist-ref (cdr e) "named" #f) #t)) (choice e)))
                                entries)
                    #f (lambda (dir)
                         (ts-picker-set! ts #f)
                         (when dir (tui-resume! ts dir))
-                        (ts-dirty?-set! ts #t))))
+                        (ts-dirty?-set! ts #t))
+                   (cons '("Named" "Automatic") tab-idx)))
     (if (null? entries)
         (tui-append-item! ts (vector 'notice "No sessions yet." #f))
-        (let ((named (tab "[Named]  Automatic   Tab switch" #t))
-              (auto (tab "Named  [Automatic]   Tab switch" #f)))
+        (let ((named (tab 0 #t))
+              (auto (tab 1 #f)))
           (pk-other-tab-set! named auto)
           (pk-other-tab-set! auto named)
           (ts-picker-set! ts (if (null? (pk-all named)) auto named))))))
@@ -1578,26 +1866,40 @@
 ;; A run lasts from your message until the model stops calling its tool. Tokens are
 ;; summed over every call of the run. Speed is output tokens over the time spent
 ;; streaming; while a call still streams it is estimated at four characters a token.
+;; Slots: #(0:start-ms 1:in 2:out 3:stream-ms 4:live-chars 5:live-start-ms 6:changes
+;;          7:cached 8:ttft-ms 9:calls 10:cost-usd 11:start-wall)
 (define (tui-run-begin! ts)
   (unless (ts-run ts)
-    (ts-run-set! ts (vector (now-ms) 0 0 0 0 #f (vector 'changes #f #f '())))))
+    (ts-run-set! ts (vector (now-ms) 0 0 0 0 #f (vector 'changes #f #f '())
+                            0 #f 0 0.0 (sys-wall-clock #f)))))
 
 (define (tui-run-delta! ts text)
   (let ((r (ts-run ts)))
     (when r
-      (unless (vector-ref r 5) (vector-set! r 5 (now-ms)))
-      (vector-set! r 4 (+ (vector-ref r 4) (string-length text))))))
+      (let ((now (now-ms)))
+        (unless (vector-ref r 5) (vector-set! r 5 now))
+        (unless (vector-ref r 8) (vector-set! r 8 (max 0 (- now (vector-ref r 0)))))
+        (vector-set! r 4 (+ (vector-ref r 4) (string-length text)))))))
 
 (define (tui-run-call-end! ts usage)
-  (let ((r (ts-run ts)))
+  (let ((r (ts-run ts))
+        (ss (ts-session ts)))
     (when r
       (when (vector-ref r 5)
-        (vector-set! r 3 (+ (vector-ref r 3) (- (now-ms) (vector-ref r 5)))))
+        (vector-set! r 3 (+ (vector-ref r 3) (max 0 (- (now-ms) (vector-ref r 5))))))
       (vector-set! r 5 #f)
       (vector-set! r 4 0)
+      (vector-set! r 9 (+ (vector-ref r 9) 1))
       (when usage
-        (vector-set! r 1 (+ (vector-ref r 1) (vector-ref usage 0)))
-        (vector-set! r 2 (+ (vector-ref r 2) (vector-ref usage 2)))))))
+        (let ((in-t (vector-ref usage 0))
+              (ca-t (vector-ref usage 1))
+              (out-t (vector-ref usage 2)))
+          (vector-set! r 1 (+ (vector-ref r 1) in-t))
+          (vector-set! r 7 (+ (vector-ref r 7) ca-t))
+          (vector-set! r 2 (+ (vector-ref r 2) out-t))
+          (when ss
+            (vector-set! r 10 (+ (vector-ref r 10)
+                                 (estimate-cost-usd (ss-model ss) in-t ca-t out-t)))))))))
 
 (define (tok-per-second tokens ms)
   (and (> tokens 0) (>= ms 250) (/ tokens (/ ms 1000.0))))
@@ -1618,11 +1920,74 @@
                (string-append " · " (if live? "~" "") (number->string (inexact->exact (round tps))) " tok/s")
                ""))))))
 
-(define (tui-run-end! ts interrupted?)
+;; Dimmed post-turn telemetry row shown beneath completed runs when *debug-view?* is #t.
+(define (render-run-stats-row item width)
+  (let* ((wall      (vector-ref item 1))
+         (dur-ms    (vector-ref item 2))
+         (ttft-ms   (vector-ref item 3))
+         (in-tok    (vector-ref item 4))
+         (ca-tok    (vector-ref item 5))
+         (out-tok   (vector-ref item 6))
+         (cost      (vector-ref item 8))
+         (calls     (vector-ref item 9))
+         (proto     (vector-ref item 10))
+         (tps       (vector-ref item 11))
+         (cache-pct (and (> in-tok 0) (> ca-tok 0)
+                         (min 100 (inexact->exact (round (* 100.0 (/ ca-tok in-tok)))))))
+         (tok-str   (and (> (+ in-tok out-tok) 0)
+                         (string-append "↑" (fmt-tokens in-tok)
+                                        (if cache-pct (string-append " (" (number->string cache-pct) "% cached)") "")
+                                        " ↓" (fmt-tokens out-tok))))
+         (tps-str   (and (number? tps) (> tps 0.0)
+                         (string-append (fmt-fixed tps 1) " tok/s")))
+         (cost-str  (and (number? cost) (> cost 0.0)
+                         (string-append "$" (fmt-fixed cost 4))))
+         (call-str  (and (> calls 0)
+                         (string-append (number->string calls) (if (= calls 1) " call" " calls"))))
+         (parts (filter identity
+                        (list (and (string? wall) (> (string-length wall) 0) wall)
+                              (fmt-precise-ms dur-ms)
+                              (and (integer? ttft-ms) (string-append "ttft " (fmt-precise-ms ttft-ms)))
+                              tok-str
+                              tps-str
+                              cost-str
+                              call-str
+                              (and proto (symbol->string proto))))))
+    (truncate-to-width (string-append (gutter-pad) (theme-fg 'dim (str-join parts " · "))) width "…")))
+
+(define (tui-run-end! ts interrupted? #!optional (failed? #f))
   (when (ts-run ts)
-    (ts-run-set! ts #f)
-    (ts-dirty?-set! ts #t)
-    (when interrupted? (tui-append-item! ts (vector 'notice "Interrupted" #f)))))
+    (let* ((r (ts-run ts))
+           (now (now-ms))
+           (dur-ms (max 0 (- now (vector-ref r 0))))
+           (dur (quotient dur-ms 1000))
+           (in-tok (vector-ref r 1))
+           (out-tok (vector-ref r 2))
+           (stream-ms (vector-ref r 3))
+           (ca-tok (vector-ref r 7))
+           (ttft-ms (vector-ref r 8))
+           (calls (vector-ref r 9))
+           (cost (vector-ref r 10))
+           (eff-ms (if (> stream-ms 0) stream-ms dur-ms))
+           (tps (and (> out-tok 0) (>= eff-ms 10) (/ out-tok (/ eff-ms 1000.0))))
+           (ss (ts-session ts))
+           (label (if (and ss (> (string-length (ss-name ss)) 0)) (ss-name ss) (cfg-name (ts-cfg ts)))))
+      (when tps (ts-last-tps-set! ts tps))
+      (when (and *debug-view?* (> calls 0))
+        (tui-append-item!
+         ts
+         (vector 'run-stats (sys-wall-clock #f) dur-ms ttft-ms
+                 in-tok ca-tok out-tok stream-ms cost calls
+                 (and ss (ss-proto ss)) tps)))
+      (ts-run-set! ts #f)
+      (ts-dirty?-set! ts #t)
+      (tui-emit-progress! ts (if failed? 'error 'clear))
+      (when interrupted? (tui-append-item! ts (vector 'notice "Interrupted" #f)))
+      (unless interrupted?
+        (tui-alert! ts label
+                    (if failed?
+                        "Run ended with an error"
+                        (string-append "Finished in " (fmt-duration dur))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Shell mode: the prompt as your own shell
@@ -1678,6 +2043,7 @@
     ("/clear"      ""           "start a new session")
     ("/jobs"       ""           "what runs in the background")
     ("/settings"   ""           "what config.sexp holds")
+    ("/debug"      ""           "toggle debug telemetry (tok/s, ms timings, timestamps)")
     ("/transcript" ""           "where the model's memory is, and the meter")
     ("/help"       ""           "keys and commands")
     ("/quit"       ""           "leave")))
@@ -1803,16 +2169,18 @@
                     '()))
          (shown (if (> (length lines) log-n) (drop lines (- (length lines) log-n)) lines))
          (rail (string-append " " (dim "│") " ")))
-    (append
-     (list "" (string-append "   " (dim "Jobs")) "")
-     rows
-     (list "")
-     (if (null? shown)
-         (list (string-append rail (dim "(nothing printed yet)")))
-         (map (lambda (l) (truncate-to-width (string-append rail (theme-fg 'tool-out (close-sgr l))) width "…")) shown))
-     (list "" (truncate-to-width
-               (string-append "   " (dim "↑↓ move · enter more of the log · k kill · esc back"))
-               width "…")))))
+    (wrap-panel-chrome
+     (append
+      (list "" (string-append " " (theme-fg 'strong (theme-bold "Jobs"))) "")
+      rows
+      (list "")
+      (if (null? shown)
+          (list (string-append rail (dim "(nothing printed yet)")))
+          (map (lambda (l) (truncate-to-width (string-append rail (theme-fg 'tool-out (close-sgr l))) width "…")) shown))
+      (list "" (truncate-to-width
+                (string-append "   " (dim "↑↓ move · enter more of the log · k kill · esc back"))
+                width "…")))
+     width)))
 
 (define (tui-handle-jobs-panel-key! ts key)
   (let* ((jp (ts-jobs-panel ts))
@@ -1855,139 +2223,258 @@
         (loop (cdr ps) (str-replace-all t (caar ps) (cdar ps))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; Settings: what config.sexp holds, one row each
+;;; Settings: 4 idiomatic tabs (Appearance · Transcript · Terminal · Agent & Safety)
 ;;; ---------------------------------------------------------------------------
 
 (define *timeout-steps* '(30 60 120 300 600 1800 3600))
+(define *budget-steps* '(#f 0.5 1.0 2.5 5.0 10.0 25.0))
+(define *diff-limit-steps* '(25 50 100 200))
+(define *settings-tab-names* '("Appearance" "Transcript" "Terminal" "Agent & Safety"))
 
-;; Each row: #(label value-thunk act!). act! gets ts and a direction (-1, 0 for Enter, 1).
-(define (settings-rows)
-  (let ((toggle (lambda (label key get set!)
+(define (cycle-in-list lst cur dir)
+  (let* ((n (length lst))
+         (at (let loop ((xs lst) (i 0))
+               (cond ((null? xs) 0)
+                     ((equal? (car xs) cur) i)
+                     (else (loop (cdr xs) (+ i 1)))))))
+    (list-ref lst (modulo (+ at (if (< dir 0) -1 1)) n))))
+
+;; Each row: #(label value-thunk act! description)
+(define (settings-tab-rows tab-idx)
+  (let ((toggle (lambda (label key desc get set! #!optional (on-change #f))
                   (vector label
                           (lambda (cfg) (if (get cfg) "on" "off"))
                           (lambda (ts dir)
                             (let ((cfg (ts-cfg ts)))
                               (set! cfg (not (get cfg)))
-                              (handle-exceptions _ #f (save-user-setting! key (get cfg)))))))))
-    (list
-     (vector "style"
-             (lambda (cfg) (symbol->string *style*))
-             (lambda (ts dir)
-               (set-style! (if (eq? *style* 'tags) 'rail 'tags))
-               (ts-prev-screen-set! ts #f)
-               (handle-exceptions _ #f (save-user-setting! "style" (symbol->string *style*)))))
-     (vector "palette"
-             (lambda (cfg) *palette-name*)
-             (lambda (ts dir)
-               (let* ((names (map car (if (< dir 0) (reverse *palettes*) *palettes*)))
-                      (next (cdr (member *palette-name* names))))
-                 (set-palette! (car (if (pair? next) next names))))
-               (ts-prev-screen-set! ts #f)
-               (handle-exceptions _ #f (save-user-setting! "palette" *palette-name*))))
-     (vector "model"
-             (lambda (cfg) (let ((mp (cfg-display-model-provider cfg))) (string-append (car mp) " · " (cdr mp))))
-             (lambda (ts dir) (tui-open-models-panel! ts "")))
-     (vector "thinking"
-             (lambda (cfg) (or (cfg-thinking cfg) "off"))
-             (lambda (ts dir) (tui-open-thinking-panel! ts)))
-     (vector "spinner"
-             (lambda (cfg) (or (cfg-spinner cfg) "random"))
-             (lambda (ts dir) (tui-open-spinner-picker! ts)))
-     (vector "label"
-             (lambda (cfg) (or (cfg-spinner-label cfg) "random"))
-             (lambda (ts dir) (tui-open-label-picker! ts)))
-     (toggle "labels of the bolder kind" "nsfw" cfg-nsfw cfg-nsfw-set!)
-     (toggle "copy what the mouse selects" "copyOnSelect" cfg-copy-on-select cfg-copy-on-select-set!)
-     (toggle "the terminal's own cursor" "showHardwareCursor" cfg-show-hardware-cursor cfg-show-hardware-cursor-set!)
-     (vector "a command may run for"
-             (lambda (cfg) (fmt-duration (cfg-default-timeout-s cfg)))
-             (lambda (ts dir)
-               (let* ((cfg (ts-cfg ts))
-                      (cur (cfg-default-timeout-s cfg))
-                      (n (length *timeout-steps*))
-                      (at (let loop ((xs *timeout-steps*) (i 0))
-                            (cond ((null? xs) 2) ((>= (car xs) cur) i) (else (loop (cdr xs) (+ i 1))))))
-                      (next (list-ref *timeout-steps* (modulo (+ at (if (< dir 0) -1 1)) n))))
-                 (cfg-default-timeout-s-set! cfg next)
-                 (handle-exceptions _ #f (save-user-setting! "defaultTimeoutS" next)))))
-     (vector "commands are"
-             (lambda (cfg) (vector-ref #("counted" "shown" "shown with their output") *detail*))
-             (lambda (ts dir)
-               (tui-set-detail! ts (+ *detail* (if (< dir 0) -1 1)))
-               (handle-exceptions _ #f (save-user-setting! "detail" (list-ref *detail-names* *detail*)))))
-     (vector "thoughts are"
-             (lambda (cfg) (if *show-thoughts?* "shown" "hidden"))
-             (lambda (ts dir)
-               (tui-set-show-thoughts! ts (not *show-thoughts?*))
-               (handle-exceptions _ #f (save-user-setting! "showThoughts" *show-thoughts?*))))
-     (vector "a diff is drawn by"
-             (lambda (cfg) (cond ((not (difft-available?)) "jj or git (difft is not on PATH)")
-                                 (*diff-by-difft?* "difftastic")
-                                 (else "jj or git")))
-             (lambda (ts dir)
-               (when (difft-available?)
-                 (set! *diff-by-difft?* (not *diff-by-difft?*))
-                 (handle-exceptions _ #f (save-user-setting! "diff" (if *diff-by-difft?* "difftastic" "own"))))))
-     (vector "text is"
-             (lambda (cfg) (if *measure*
-                               (string-append "at most " (number->string *measure*) " columns wide")
-                               "as wide as the terminal"))
-             (lambda (ts dir)
-               (let* ((steps '(#f 80 100 120))
-                      (at (let loop ((xs steps) (i 0))
-                            (cond ((null? xs) 0) ((eqv? (car xs) *measure*) i) (else (loop (cdr xs) (+ i 1))))))
-                      (next (list-ref steps (modulo (+ at (if (< dir 0) -1 1)) (length steps)))))
-                 (set! *measure* next)
-                 (ts-prev-screen-set! ts #f)
-                 (handle-exceptions _ #f (save-user-setting! "width" (or next 0)))))))))
+                              (when on-change (on-change ts (get cfg)))
+                              (handle-exceptions _ #f (save-user-setting! key (get cfg)))))
+                          desc))))
+    (case tab-idx
+      ((0) ;; Appearance (note: spinner is at index 4)
+       (list
+        (vector "chrome style"
+                (lambda (cfg) (symbol->string *style*))
+                (lambda (ts dir)
+                  (set-style! (cycle-in-list *style-names* *style* dir))
+                  (ts-prev-screen-set! ts #f)
+                  (handle-exceptions _ #f (save-user-setting! "style" (symbol->string *style*))))
+                "Gutter glyphs and transcript chrome: leash, buckle, heel, or choker")
+        (vector "palette"
+                (lambda (cfg) *palette-name*)
+                (lambda (ts dir)
+                  (let ((names (available-palette-names)))
+                    (set-palette! (cycle-in-list names *palette-name* dir)))
+                  (ts-prev-screen-set! ts #f)
+                  (handle-exceptions _ #f (save-user-setting! "palette" *palette-name*)))
+                "Base16 color palette, custom Stylix base16, or ANSI-16 terminal colors")
+        (vector "background"
+                (lambda (cfg) (if *theme-bg?* "theme" "transparent"))
+                (lambda (ts dir)
+                  (set! *theme-bg?* (not *theme-bg?*))
+                  (ts-prev-screen-set! ts #f)
+                  (handle-exceptions _ #f (save-user-setting! "themeBackground" *theme-bg?*)))
+                "Keep terminal background transparent (btop-style) or paint palette base00")
+        (vector "panel chrome"
+                (lambda (cfg) (symbol->string *panel-style*))
+                (lambda (ts dir)
+                  (set! *panel-style* (cycle-in-list *panel-styles* *panel-style* dir))
+                  (ts-prev-screen-set! ts #f)
+                  (handle-exceptions _ #f (save-user-setting! "panel" (symbol->string *panel-style*))))
+                "Prompt & dock divider: frameless (default), hairline (─), dotted (┄), or recessed")
+        (vector "spinner"
+                (lambda (cfg) (let ((s (or (cfg-spinner cfg) "random"))) (if (string=? s "random") "shuffle" s)))
+                (lambda (ts dir) (tui-open-spinner-picker! ts))
+                "Working animation frames (opens spinner picker)")
+        (vector "thinking label"
+                (lambda (cfg) (let ((s (or (cfg-spinner-label cfg) "random"))) (if (string=? s "random") "shuffle" s)))
+                (lambda (ts dir) (tui-open-label-picker! ts))
+                "Working status phrase shown next to the spinner (opens label picker)")
+        (toggle "spicy labels" "nsfw" "Include bold phrases when shuffling thinking labels" cfg-nsfw cfg-nsfw-set!)
+        (vector "measure"
+                (lambda (cfg) (if *measure* (string-append (number->string *measure*) " cols") "terminal width"))
+                (lambda (ts dir)
+                  (let ((next (cycle-in-list '(#f 80 100 120) *measure* dir)))
+                    (set! *measure* next)
+                    (ts-prev-screen-set! ts #f)
+                    (handle-exceptions _ #f (save-user-setting! "width" (or next 0)))))
+                "Maximum column width for transcript text")))
+      ((1) ;; Transcript
+       (list
+        (vector "commands"
+                (lambda (cfg) (list-ref *detail-names* *detail*))
+                (lambda (ts dir)
+                  (tui-set-detail! ts (+ *detail* (if (< dir 0) -1 1)))
+                  (handle-exceptions _ #f (save-user-setting! "detail" (list-ref *detail-names* *detail*))))
+                "Default command view cycled by Ctrl+O: collapsed, compact, or expanded")
+        (vector "thoughts"
+                (lambda (cfg) (if *show-thoughts?* "shown" "hidden"))
+                (lambda (ts dir)
+                  (tui-set-show-thoughts! ts (not *show-thoughts?*))
+                  (handle-exceptions _ #f (save-user-setting! "showThoughts" *show-thoughts?*)))
+                "Show model reasoning dimmed inline with ⬩ (toggled by Ctrl+T)")
+        (vector "diff renderer"
+                (lambda (cfg) (cond ((not (difft-available?)) "unified (difft not on PATH)")
+                                    (*diff-by-difft?* "difftastic")
+                                    (else "unified")))
+                (lambda (ts dir)
+                  (set! *diff-by-difft?* (not *diff-by-difft?*))
+                  (handle-exceptions _ #f (save-user-setting! "diff" (if *diff-by-difft?* "difftastic" "unified"))))
+                "Use difft (Difftastic) when installed, or colorized git unified diff")
+        (vector "diff inline limit"
+                (lambda (cfg) (string-append (number->string *diff-inline-limit*) " lines"))
+                (lambda (ts dir)
+                  (let ((next (cycle-in-list *diff-limit-steps* *diff-inline-limit* dir)))
+                    (set! *diff-inline-limit* next)
+                    (handle-exceptions _ #f (save-user-setting! "diffLimit" next))))
+                "Files with more changed lines offer $PAGER / $EDITOR instead of flooding scrollback")
+        (vector "debug view"
+                (lambda (cfg) (if *debug-view?* "on" "off"))
+                (lambda (ts dir)
+                  (set! *debug-view?* (not *debug-view?*))
+                  (handle-exceptions _ #f (save-user-setting! "debugView" *debug-view?*)))
+                "Show persisted tok/s, TTFT, exact ms tool timings, timestamps, and frame paint ms")))
+      ((2) ;; Terminal
+       (list
+        (toggle "copy on select" "copyOnSelect" "Auto-copy mouse drag selections via clipboard / OSC 52"
+                cfg-copy-on-select cfg-copy-on-select-set!)
+        (toggle "hardware cursor" "showHardwareCursor" "Show terminal cursor in editor instead of reverse block"
+                cfg-show-hardware-cursor cfg-show-hardware-cursor-set!)
+        (vector "bell"
+                (lambda (cfg) (cfg-bell cfg))
+                (lambda (ts dir)
+                  (let* ((cfg (ts-cfg ts))
+                         (next (cycle-in-list *notify-modes* (cfg-bell cfg) dir)))
+                    (cfg-bell-set! cfg next)
+                    (handle-exceptions _ #f (save-user-setting! "bell" next))))
+                "Ring terminal BEL (\\a) on run end and interactive prompts")
+        (vector "notifications"
+                (lambda (cfg) (cfg-notify cfg))
+                (lambda (ts dir)
+                  (let* ((cfg (ts-cfg ts))
+                         (next (cycle-in-list *notify-modes* (cfg-notify cfg) dir)))
+                    (cfg-notify-set! cfg next)
+                    (handle-exceptions _ #f (save-user-setting! "notify" next))))
+                "Desktop notification (OSC 777 / 9 / 99) on run end and interactive prompts")
+        (toggle "progress bar" "progress" "Emit OSC 9;4 terminal tab progress while working or waiting"
+                cfg-progress? cfg-progress?-set!
+                (lambda (ts on?) (unless on? (tui-emit-progress! ts 'clear))))
+        (toggle "kitty keyboard" "kittyKeys" "Progressive Kitty keyboard protocol (instant Esc, modified Enter)"
+                cfg-kitty-keys? cfg-kitty-keys?-set!
+                (lambda (ts on?)
+                  (tty-set-kitty-active! on?)
+                  (tty-write-all (if on? TERM-KITTY-ON TERM-KITTY-OFF))))))
+      (else ;; Tab 3: Agent & Safety
+       (list
+        (vector "model"
+                (lambda (cfg) (let ((mp (cfg-display-model-provider cfg))) (string-append (car mp) " · " (cdr mp))))
+                (lambda (ts dir) (tui-open-models-panel! ts ""))
+                "Active provider and model (opens /models; Alt+M cycles favourites)")
+        (vector "thinking effort"
+                (lambda (cfg) (or (cfg-thinking cfg) "off"))
+                (lambda (ts dir) (tui-open-thinking-panel! ts))
+                "Reasoning effort level (opens /thinking slider)")
+        (vector "command timeout"
+                (lambda (cfg) (fmt-duration (cfg-default-timeout-s cfg)))
+                (lambda (ts dir)
+                  (let* ((cfg (ts-cfg ts))
+                         (next (cycle-in-list *timeout-steps* (cfg-default-timeout-s cfg) dir)))
+                    (cfg-default-timeout-s-set! cfg next)
+                    (handle-exceptions _ #f (save-user-setting! "defaultTimeoutS" next))))
+                "Default timeout_s for shell tool commands")
+        (vector "session budget"
+                (lambda (cfg) (let ((b (cfg-budget cfg)))
+                                (if (and (number? b) (> b 0)) (string-append "$" (fmt-fixed b 2)) "unlimited")))
+                (lambda (ts dir)
+                  (let* ((cfg (ts-cfg ts))
+                         (next (cycle-in-list *budget-steps* (cfg-budget cfg) dir)))
+                    (cfg-budget-set! cfg next)
+                    (when (ts-session ts) (ss-budget-set! (ts-session ts) next))
+                    (handle-exceptions _ #f (save-user-setting! "budget" next))))
+                "Pause before dispatching a turn once session spend reaches this USD cap")
+        (vector "egress secret gate"
+                (lambda (cfg) (cfg-egress-gate cfg))
+                (lambda (ts dir)
+                  (let* ((cfg (ts-cfg ts))
+                         (next (cycle-in-list *egress-gate-modes* (cfg-egress-gate cfg) dir)))
+                    (cfg-egress-gate-set! cfg next)
+                    (handle-exceptions _ #f (save-user-setting! "egressGate" next))))
+                "Check tool output for secrets before sending to remote APIs (ask, redact, off)")
+        (vector "landlock leash"
+                (lambda (cfg) (if (sys-landlock-supported?)
+                                  (cfg-leash cfg)
+                                  (string-append (cfg-leash cfg) " (unsupported kernel)")))
+                (lambda (ts dir)
+                  (let* ((cfg (ts-cfg ts))
+                         (next (cycle-in-list *leash-modes* (cfg-leash cfg) dir)))
+                    (cfg-leash-set! cfg next)
+                    (handle-exceptions _ #f (save-user-setting! "leash" next))))
+                "Linux Landlock child-shell sandbox (off allows local setuid sudo; vault-shield blocks ~/.ssh etc.)"))))))
 
-(define (tui-open-settings! ts)
+(define (tui-open-settings! ts #!optional (tab 0))
   (tui-close-panels! ts)
-  (ts-settings-set! ts 0)
+  (ts-settings-set! ts (cons tab 0))
   (ts-dirty?-set! ts #t))
 
 (define (settings-render ts width)
-  (let* ((rows (settings-rows))
-         (idx (max 0 (min (ts-settings ts) (- (length rows) 1))))
+  (let* ((st (ts-settings ts))
+         (tab (car st))
+         (rows (settings-tab-rows tab))
+         (idx (max 0 (min (cdr st) (- (length rows) 1))))
          (dim (lambda (s) (theme-fg 'dim s)))
-         (label-w (apply max (map (lambda (r) (string-length (vector-ref r 0))) rows))))
-    (map (lambda (l) (truncate-to-width l width "…"))
-         (append
-          (list "" (string-append "   " (dim "Settings")) "")
-          (let loop ((rs rows) (i 0) (acc '()))
-            (if (null? rs)
-                (reverse acc)
-                (let* ((r (car rs)) (sel? (= i idx)) (label (vector-ref r 0)))
-                  (loop (cdr rs) (+ i 1)
-                        (cons (string-append " " (if sel? (theme-fg 'accent "›") " ") " "
-                                             (theme-fg (if sel? 'accent 'text) label)
-                                             (make-string (+ 3 (- label-w (string-length label))) #\space)
-                                             (theme-fg 'muted ((vector-ref r 1) (ts-cfg ts))))
-                              acc)))))
-          (list "" (string-append "   " (dim "↑↓ move · enter or ←→ change · esc back · kept in config.sexp")))))))
+         (label-w (apply max (map (lambda (r) (string-length (vector-ref r 0))) rows)))
+         (desc (vector-ref (list-ref rows idx) 3))
+         (tab-rows (render-tab-bar "Settings" *settings-tab-names* tab width)))
+    (wrap-panel-chrome
+     (map (lambda (l) (truncate-to-width l width "…"))
+          (append
+           (cons "" tab-rows)
+           (list "")
+           (let loop ((rs rows) (i 0) (acc '()))
+             (if (null? rs)
+                 (reverse acc)
+                 (let* ((r (car rs)) (sel? (= i idx)) (label (vector-ref r 0)))
+                   (loop (cdr rs) (+ i 1)
+                         (cons (string-append " " (if sel? (theme-fg 'accent "›") " ") " "
+                                              (theme-fg (if sel? 'accent 'text) label)
+                                              (make-string (+ 3 (- label-w (string-length label))) #\space)
+                                              (theme-fg (if sel? 'strong 'muted) ((vector-ref r 1) (ts-cfg ts))))
+                               acc)))))
+           (list ""
+                 (string-append "   " (theme-fg 'muted desc))
+                 (string-append "   " (dim "tab switch · ↑↓ move · ←→ or enter change · esc back · saved in config.sexp")))))
+     width)))
 
 (define (tui-handle-settings-key! ts key)
-  (let* ((rows (settings-rows))
+  (let* ((st (ts-settings ts))
+         (tab (car st))
+         (ntabs (length *settings-tab-names*))
+         (rows (settings-tab-rows tab))
          (n (length rows))
-         (idx (max 0 (min (ts-settings ts) (- n 1))))
+         (idx (max 0 (min (cdr st) (- n 1))))
          (act! (vector-ref (list-ref rows idx) 2)))
     (cond
       ((or (eq? key 'esc) (eq? key 'ctrl-c)) (ts-settings-set! ts #f))
-      ((eq? key 'up) (ts-settings-set! ts (modulo (- idx 1) n)))
-      ((eq? key 'down) (ts-settings-set! ts (modulo (+ idx 1) n)))
-      ((eq? key 'left) (act! ts -1))
+      ((eq? key 'tab)       (ts-settings-set! ts (cons (modulo (+ tab 1) ntabs) 0)))
+      ((eq? key 'shift-tab) (ts-settings-set! ts (cons (modulo (- tab 1) ntabs) 0)))
+      ((eq? key 'up)        (ts-settings-set! ts (cons tab (modulo (- idx 1) n))))
+      ((eq? key 'down)      (ts-settings-set! ts (cons tab (modulo (+ idx 1) n))))
+      ((eq? key 'left)      (act! ts -1))
       ((or (eq? key 'right) (eq? key 'enter) (equal? key " ")) (act! ts (if (eq? key 'enter) 0 1))))
     (ts-dirty?-set! ts #t)))
 
 ;;; ---------------------------------------------------------------------------
-;;; A secret a command asked for (secret.scm is the command's side)
+;;; Secrets, SUDO_ASKPASS / SSH_ASKPASS FIFO prompt, and Outbound Egress Gate
 ;;; ---------------------------------------------------------------------------
 
 ;; What a command printed, as the screen shows it: safe to draw, and without the
-;; session's secrets.
+;; session's secrets or active ephemeral askpass passwords.
 (define (tui-shown-output ts sj)
-  (let ((ss (ts-session ts)) (raw (shell-job-output-string sj)))
-    (display-safe-text (if ss (secrets-redact raw (secrets-read (ss-dir ss))) raw))))
+  (let* ((ss (ts-session ts))
+         (raw (shell-job-output-string sj))
+         (all-sec (append (ts-ephemeral-secrets ts)
+                          (if ss (secrets-read (ss-dir ss)) '()))))
+    (display-safe-text (if (pair? all-sec) (secrets-redact raw all-sec) raw))))
 
 (define *asks-scanned-ms* 0)
 
@@ -1997,32 +2484,59 @@
     (write-file-atomic! (string-append (substring req-path 0 (- (string-length req-path) 4)) ".done")
                         (string-append answer "\n") #o600)))
 
-;; A running command of this session may be waiting for a secret: look four times a
-;; second. When the command is gone, so is the question.
+(define (tui-askpass-answer! ap ok? secret)
+  (let ((fifo (vector-ref ap 1))
+        (req  (vector-ref ap 2)))
+    (handle-exceptions _ #f (when (file-exists? req) (delete-file req)))
+    (sys-write-fifo-nb! fifo (if ok? (string-append "1" secret "\n") "0\n"))))
+
+;; A running command of this session may be waiting for a secret (`*.req`) or an
+;; askpass password (`*.askpass`): look four times a second.
 (define (tui-asks-tick! ts now)
-  (let ((ss (ts-session ts)) (sc (ts-secret ts)))
+  (let ((ss (ts-session ts))
+        (sc (ts-secret ts))
+        (ap (ts-askpass ts)))
     (cond
       ((and sc (not (ts-tool-job ts)))
        (tui-secret-answer! (vector-ref sc 2) "refused")
        (ts-secret-set! ts #f)
        (ts-dirty?-set! ts #t))
-      ((and ss (not sc) (ts-tool-job ts) (>= (- now *asks-scanned-ms*) 250))
+      ((and ap (not (ts-tool-job ts)))
+       (tui-askpass-answer! ap #f "")
+       (ts-askpass-set! ts #f)
+       (ts-dirty?-set! ts #t))
+      ((and ss (not sc) (not ap) (ts-tool-job ts) (>= (- now *asks-scanned-ms*) 200))
        (set! *asks-scanned-ms* now)
        (let* ((dir (asks-dir (ss-dir ss)))
-              (reqs (if (directory-exists? dir)
-                        (filter (lambda (f) (str-suffix? ".req" f)) (handle-exceptions _ '() (directory dir)))
-                        '())))
-         (when (pair? reqs)
-           (let* ((path (make-pathname dir (car reqs)))
-                  (lines (str-split-lines (or (handle-exceptions _ #f (read-file-string path)) "")))
-                  (name (if (pair? lines) (str-trim (car lines)) ""))
-                  (why (if (and (pair? lines) (pair? (cdr lines)))
-                           (one-line-summary (display-safe-text (cadr lines)) 160)
-                           "")))
-             (if (secret-allowed-name? name)
-                 (begin (ts-secret-set! ts (vector name why path ""))
-                        (ts-dirty?-set! ts #t))
-                 (tui-secret-answer! path "refused")))))))))
+              (entries (if (directory-exists? dir) (handle-exceptions _ '() (directory dir)) '()))
+              (asks (filter (lambda (f) (str-suffix? ".askpass" f)) entries))
+              (reqs (filter (lambda (f) (str-suffix? ".req" f)) entries)))
+         (cond
+           ((pair? asks)
+            (let* ((path (make-pathname dir (car asks)))
+                   (base (substring path 0 (- (string-length path) 8)))
+                   (fifo (string-append base ".fifo"))
+                   (prompt (str-trim (display-safe-text (or (handle-exceptions _ #f (read-file-string path)) "Password:"))))
+                   (cmd (one-line-summary (sj-command (car (ts-tool-job ts))) 140)))
+              (ts-askpass-set! ts (vector (if (> (string-length prompt) 0) prompt "Password:")
+                                          fifo path "" cmd))
+              (tui-emit-progress! ts 'paused)
+              (tui-alert! ts "Password requested" prompt)
+              (ts-dirty?-set! ts #t)))
+           ((pair? reqs)
+            (let* ((path (make-pathname dir (car reqs)))
+                   (lines (str-split-lines (or (handle-exceptions _ #f (read-file-string path)) "")))
+                   (name (if (pair? lines) (str-trim (car lines)) ""))
+                   (why (if (and (pair? lines) (pair? (cdr lines)))
+                            (one-line-summary (display-safe-text (cadr lines)) 160)
+                            "")))
+              (if (secret-allowed-name? name)
+                  (begin
+                    (ts-secret-set! ts (vector name why path ""))
+                    (tui-emit-progress! ts 'paused)
+                    (tui-alert! ts (string-append "Secret requested: " name) why)
+                    (ts-dirty?-set! ts #t))
+                  (tui-secret-answer! path "refused"))))))))))
 
 (define (secret-render ts width)
   (let* ((sc (ts-secret ts))
@@ -2032,16 +2546,18 @@
                  (if (>= i (string-length typed))
                      (str-repeat "•" n)
                      (receive (_ next) (utf8-decode-at typed i) (loop next (+ n 1)))))))
-    (map (lambda (l) (truncate-to-width l width "…"))
-         (append
-          (list ""
-                (string-append "   " (dim "Secret · ") (theme-fg 'strong (vector-ref sc 0))))
-          (if (string=? (vector-ref sc 1) "") '() (list (string-append "   " (theme-fg 'muted (vector-ref sc 1)))))
-          (list (string-append "   " (dim "A command asked for it. The model gets the name, never what you type."))
-                ""
-                (string-append " " (theme-fg 'change "┃") " " dots "\x1b[7m \x1b[27m")
-                ""
-                (string-append "   " (dim "enter store · esc refuse")))))))
+    (wrap-panel-chrome
+     (map (lambda (l) (truncate-to-width l width "…"))
+          (append
+           (list ""
+                 (string-append "   " (dim "Secret · ") (theme-fg 'strong (vector-ref sc 0))))
+           (if (string=? (vector-ref sc 1) "") '() (list (string-append "   " (theme-fg 'muted (vector-ref sc 1)))))
+           (list (string-append "   " (dim "A command asked for it. The model gets the name, never what you type."))
+                 ""
+                 (string-append " " (theme-fg 'change "┃") " " dots "\x1b[7m \x1b[27m")
+                 ""
+                 (string-append "   " (dim "enter store · esc refuse")))))
+     width)))
 
 (define (tui-handle-secret-key! ts key)
   (let* ((sc (ts-secret ts))
@@ -2049,18 +2565,169 @@
     (cond
       ((or (eq? key 'esc) (eq? key 'ctrl-c))
        (tui-secret-answer! (vector-ref sc 2) "refused")
-       (ts-secret-set! ts #f))
+       (ts-secret-set! ts #f)
+       (tui-emit-progress! ts 'indeterminate))
       ((eq? key 'enter)
        (when (> (string-length typed) 0)
          (tui-secret-answer! (vector-ref sc 2)
                              (if (secret-store! (ss-dir (ts-session ts)) (vector-ref sc 0) typed) "ok" "refused"))
-         (ts-secret-set! ts #f)))
+         (ts-secret-set! ts #f)
+         (tui-emit-progress! ts 'indeterminate)))
       ((eq? key 'backspace)
        (when (> (string-length typed) 0)
          (vector-set! sc 3 (substring typed 0 (utf8-prev-index typed (string-length typed))))))
       ((eq? key 'ctrl-u) (vector-set! sc 3 ""))
       ((string? key) (vector-set! sc 3 (string-append typed key))))
     (ts-dirty?-set! ts #t)))
+
+(define (askpass-render ts width)
+  (let* ((ap (ts-askpass ts))
+         (dim (lambda (s) (theme-fg 'dim s)))
+         (typed (vector-ref ap 3))
+         (dots (let loop ((i 0) (n 0))
+                 (if (>= i (string-length typed))
+                     (str-repeat "•" n)
+                     (receive (_ next) (utf8-decode-at typed i) (loop next (+ n 1)))))))
+    (wrap-panel-chrome
+     (map (lambda (l) (truncate-to-width l width "…"))
+          (list ""
+                (string-append "   " (theme-fg 'warning (theme-bold "Password prompt")) (dim " · SUDO_ASKPASS / SSH_ASKPASS"))
+                (string-append "   " (dim "$ ") (theme-fg 'text (vector-ref ap 4)))
+                (string-append "   " (theme-fg 'strong (vector-ref ap 0)))
+                (string-append "   " (dim "Sent once via 0600 FIFO, redacted if echoed, never written to disk."))
+                ""
+                (string-append " " (theme-fg 'warning "┃") " " dots "\x1b[7m \x1b[27m")
+                ""
+                (string-append "   " (dim "enter send once · esc cancel"))))
+     width)))
+
+(define (tui-handle-askpass-key! ts key)
+  (let* ((ap (ts-askpass ts))
+         (typed (vector-ref ap 3)))
+    (cond
+      ((or (eq? key 'esc) (eq? key 'ctrl-c))
+       (tui-askpass-answer! ap #f "")
+       (ts-askpass-set! ts #f)
+       (tui-emit-progress! ts 'indeterminate))
+      ((eq? key 'enter)
+       (when (> (string-length typed) 0)
+         (ts-ephemeral-secrets-set! ts (cons (cons "password" typed) (ts-ephemeral-secrets ts))))
+       (tui-askpass-answer! ap #t typed)
+       (ts-askpass-set! ts #f)
+       (tui-emit-progress! ts 'indeterminate))
+      ((eq? key 'backspace)
+       (when (> (string-length typed) 0)
+         (vector-set! ap 3 (substring typed 0 (utf8-prev-index typed (string-length typed))))))
+      ((eq? key 'ctrl-u) (vector-set! ap 3 ""))
+      ((string? key) (vector-set! ap 3 (string-append typed key))))
+    (ts-dirty?-set! ts #t)))
+
+(define (egress-gate-render ts width)
+  (let* ((eg (ts-egress-gate ts))
+         (findings (vector-ref eg 0))
+         (n (length findings))
+         (ss (ts-session ts))
+         (dest (if ss (ss-base-url ss) "remote API"))
+         (dim (lambda (s) (theme-fg 'dim s)))
+         (shown (take findings (min 5 n)))
+         (extra (max 0 (- n 5)))
+         (rows (map (lambda (f)
+                      (string-append "   " (theme-fg 'warning "• ")
+                                     (theme-fg 'text (ef-label f)) "   "
+                                     (theme-fg 'muted (ef-masked f))))
+                    shown)))
+    (wrap-panel-chrome
+     (map (lambda (l) (truncate-to-width l width "…"))
+          (append
+           (list ""
+                 (string-append "   " (theme-fg 'warning (theme-bold "Outbound Egress Gate"))
+                                (dim (string-append " · " (number->string n)
+                                                    (if (= n 1) " potential secret" " potential secrets")
+                                                    " before sending to " dest)))
+                 "")
+           rows
+           (if (> extra 0) (list (string-append "     " (dim (string-append "… +" (number->string extra) " more")))) '())
+           (list ""
+                 (string-append "   "
+                                (theme-fg 'accent "[r]") (dim " redact & send   ")
+                                (theme-fg 'change "[s]") (dim " send anyway (allow this session)   ")
+                                (theme-fg 'error "[c]") (dim " cancel turn")))))
+     width)))
+
+(define (tui-finish-tool-batch! ts results edit-st steer?)
+  (let ((ss (ts-session ts)))
+    (when (pair? results)
+      (session-append-tool-results! ss results (and (string? edit-st) edit-st)))
+    (ts-reverted-once?-set! ts #f)
+    (if steer?
+        (tui-deliver-steering! ts)
+        (tui-start-llm-turn! ts))))
+
+(define (tui-handle-egress-gate-key! ts key)
+  (let* ((eg (ts-egress-gate ts))
+         (findings (vector-ref eg 0))
+         (results  (vector-ref eg 1))
+         (edit-st  (vector-ref eg 2))
+         (steer?   (vector-ref eg 3)))
+    (cond
+      ((or (equal? key "r") (equal? key "R") (eq? key 'enter))
+       (let ((redacted (map (lambda (kv) (cons (car kv) (egress-redact (cdr kv) findings))) results)))
+         (ts-egress-gate-set! ts #f)
+         (tui-emit-progress! ts 'indeterminate)
+         (tui-flash! ts (string-append "egress · redacted " (number->string (length findings))) 1800)
+         (tui-finish-tool-batch! ts redacted edit-st steer?)))
+      ((or (equal? key "s") (equal? key "S"))
+       (ts-egress-allowed-set! ts (append (map ef-raw findings) (ts-egress-allowed ts)))
+       (ts-egress-gate-set! ts #f)
+       (tui-emit-progress! ts 'indeterminate)
+       (tui-flash! ts "egress · allowed for this session" 1800)
+       (tui-finish-tool-batch! ts results edit-st steer?))
+      ((or (equal? key "c") (equal? key "C") (eq? key 'esc) (eq? key 'ctrl-c))
+       (let ((redacted (map (lambda (kv) (cons (car kv) (egress-redact (cdr kv) findings))) results))
+             (ss (ts-session ts)))
+         (ts-egress-gate-set! ts #f)
+         (when (and ss (pair? redacted))
+           (session-append-tool-results! ss redacted (and (string? edit-st) edit-st)))
+         (ts-phase-set! ts 'idle)
+         (tui-run-end! ts #t))))
+    (ts-dirty?-set! ts #t)))
+
+;; Evaluate outbound tool results before dispatching the next LLM turn:
+;; 1. Always hard-redact collar's own API keys.
+;; 2. For non-local API URLs, enforce cfg-egress-gate ("ask" | "redact" | "off").
+(define (tui-egress-check-and-continue! ts results edit-st steer?)
+  (let* ((cfg (ts-cfg ts))
+         (ss (ts-session ts))
+         (own-secs (handle-exceptions _ '() (cfg-own-secrets cfg)))
+         (own-hits 0)
+         (clean-results
+          (map (lambda (kv)
+                 (let ((hits (egress-scan-own (cdr kv) own-secs)))
+                   (if (pair? hits)
+                       (begin
+                         (set! own-hits (+ own-hits (length hits)))
+                         (cons (car kv) (egress-redact (cdr kv) hits)))
+                       kv)))
+               results)))
+    (when (> own-hits 0)
+      (tui-flash! ts "egress · scrubbed own API key" 2200))
+    (let ((mode (cfg-egress-gate cfg)))
+      (if (or (local-url? (ss-base-url ss)) (string=? mode "off"))
+          (tui-finish-tool-batch! ts clean-results edit-st steer?)
+          (let ((findings (append-map (lambda (kv) (egress-scan-patterns (cdr kv) (ts-egress-allowed ts)))
+                                      clean-results)))
+            (cond
+              ((null? findings)
+               (tui-finish-tool-batch! ts clean-results edit-st steer?))
+              ((string=? mode "redact")
+               (let ((redacted (map (lambda (kv) (cons (car kv) (egress-redact (cdr kv) findings))) clean-results)))
+                 (tui-flash! ts (string-append "egress · redacted " (number->string (length findings))) 1800)
+                 (tui-finish-tool-batch! ts redacted edit-st steer?)))
+              (else
+               (ts-egress-gate-set! ts (vector findings clean-results edit-st steer?))
+               (tui-emit-progress! ts 'paused)
+               (tui-alert! ts "Outbound Egress Gate" "Potential secret detected before API send")
+               (ts-dirty?-set! ts #t))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Images in the prompt
@@ -2180,9 +2847,7 @@
   (tty-signals-ignore! #f)
   (tty-enter-raw!)
   (tty-set-alt-active! #t)
-  (tty-write-all (string-append TERM-ENTER-ALT TERM-NO-AUTOWRAP TERM-BRACKET-ON
-                                TERM-FOCUS-ON (tui-mouse-enable-seq)
-                                "\x1b[2J\x1b[H" TERM-CURSOR-HIDE))
+  (tty-write-all (tui-enter-alt-seq (ts-cfg ts)))
   (let ((sz (tty-size)))
     (ts-cols-set! ts (car sz))
     (ts-rows-set! ts (cdr sz)))
@@ -2256,6 +2921,30 @@
                (list "sh" "-c" "export LESS=\"${LESS:--R}\"; exec ${PAGER:-less} \"$1\"" "collar" path)
                (lambda (rc) (handle-exceptions _ #f (delete-file path)))))))))
 
+(define (tui-snap-dir ts)
+  (let ((ss (ts-session ts)))
+    (make-pathname (if ss (ss-dir ss) (collar-state-dir)) "snap")))
+
+;; Open a file-change diff in $PAGER (using difftastic or git unified diff via read-only overlay).
+(define (tui-open-diff-in-pager! ts file)
+  (let ((vcs (ts-vcs ts)))
+    (if (not (and (vector? vcs) file))
+        (tui-flash! ts "no diff selected" 1400)
+        (let* ((dcmd (vcs-diff-command vcs (tui-snap-dir ts) file (and *diff-by-difft?* (difft-available?))))
+               (cmd (string-append "export LESS=\"${LESS:--R}\"; ( " dcmd " ) | ${PAGER:-less}")))
+          (tui-lend-terminal! ts (list "sh" "-c" cmd) (lambda (_rc) #f))))))
+
+;; Open a file-change target path in $VISUAL / $EDITOR.
+(define (tui-open-file-in-editor! ts file)
+  (let ((vcs (ts-vcs ts)))
+    (if (not (and (vector? vcs) file (pair? (change-paths file))))
+        (tui-flash! ts "no file selected" 1400)
+        (let ((full (make-pathname (vcs-root vcs) (last (change-paths file)))))
+          (tui-lend-terminal!
+           ts
+           (list "sh" "-c" "exec ${VISUAL:-${EDITOR:-vi}} \"$1\"" "collar" full)
+           (lambda (_rc) #f))))))
+
 ;; The newest command you ran with ! that starts with what is typed, for Tab.
 (define (tui-shell-history-match ts typed)
   (let loop ((hs (ed-history (ts-editor ts))))
@@ -2280,20 +2969,31 @@
     (set! *difft-path* (find-in-path "difft")))
   (and *difft-path* #t))
 
-(define (tui-snap-start! ts kind changes)
-  (let ((command (if (eq? kind 'names)
-                     (vcs-names-command (ts-vcs ts) (vector-ref changes 1) (vector-ref changes 2))
-                     (vcs-snapshot-command (ts-vcs ts)))))
-    (ts-snap-set! ts (vector (shell-job-start! "changes" "sh" command 10 '()) kind changes))))
+(define (tui-snap-start! ts kind changes #!optional (tool-item #f))
+  (when (vector? (ts-vcs ts))
+    (let* ((sdir (tui-snap-dir ts))
+           (command (if (eq? kind 'names)
+                        (vcs-names-command (ts-vcs ts) sdir (vector-ref changes 1) (vector-ref changes 2))
+                        (vcs-snapshot-command (ts-vcs ts) sdir))))
+      (ts-snap-set! ts (vector (shell-job-start! "changes" "sh" command 10 '()) kind changes tool-item)))))
+
+;; Pin the active run's changes item directly beneath the latest transcript item
+;; (so post-turn ∑ renders below the final assistant message).
+(define (tui-pin-changes-at-end! ts)
+  (let ((changes (and (ts-run ts) (vector-ref (ts-run ts) 6))))
+    (when (and changes (string? (vector-ref changes 1)))
+      (ts-items-set! ts (append (filter (lambda (it) (not (eq? it changes))) (ts-items ts))
+                                (list changes)))
+      (ts-dirty?-set! ts #t))))
 
 ;; Keep expanded paths open, but never keep a patch from the previous comparison.
 (define (tui-replace-files! ts changes files)
   (let ((old (vector-ref changes 3)))
     (ts-flips-set! ts
       (filter-map (lambda (f)
-                    (if (and (eq? (car f) 'file) (memq (cdr f) old))
+                    (if (and (memq (car f) '(file file-force)) (memq (cdr f) old))
                         (let ((next (find (lambda (file) (equal? (change-paths file) (change-paths (cdr f)))) files)))
-                          (and next (cons 'file next)))
+                          (and next (cons (car f) next)))
                         f))
                   (ts-flips ts)))
     (vector-set! changes 3 files)))
@@ -2301,7 +3001,10 @@
 (define (tui-changes-tick! ts)
   (let ((sn (ts-snap ts)))
     (when (and sn (shell-job-pump! (vector-ref sn 0)))
-      (let* ((sj (vector-ref sn 0)) (kind (vector-ref sn 1)) (changes (vector-ref sn 2))
+      (let* ((sj (vector-ref sn 0))
+             (kind (vector-ref sn 1))
+             (changes (vector-ref sn 2))
+             (t-item (and (> (vector-length sn) 3) (vector-ref sn 3)))
              (out (shell-job-output-string sj))
              (base (vector-ref changes 1)) (latest (vector-ref changes 2))
              (result (and (eqv? (sj-exit-code sj) 0) (not (sj-timed-out? sj))
@@ -2316,15 +3019,43 @@
            (tui-append-item! ts (vector 'notice "Could not read working-copy changes for this run." #t)))
           ((eq? kind 'base) (vector-set! changes 1 result))
           ((eq? kind 'names) (tui-replace-files! ts changes result))
-          ((not (equal? latest result))
-           (vector-set! changes 2 result)
-           (if (string=? base result)
-               (tui-replace-files! ts changes '())
-               (tui-snap-start! ts 'names changes))))
+          (else
+           ;; 'after snapshot for a completed tool call
+           (when (and t-item (> (vector-length t-item) 13))
+             (vector-set! t-item 12 result)
+             (when (equal? (vector-ref t-item 11) result)
+               (vector-set! t-item 13 '())))
+           (when (not (equal? latest result))
+             (vector-set! changes 2 result)
+             (if (string=? base result)
+                 (tui-replace-files! ts changes '())
+                 (tui-snap-start! ts 'names changes)))))
         (ts-dirty?-set! ts #t)
-        (when (and (not (ts-snap ts)) (eq? (ts-phase ts) 'tool) (not (ts-tool-job ts)))
+        (when (and (not (ts-snap ts)) (eq? (ts-phase ts) 'tool) (not (ts-tool-job ts)) (not (ts-egress-gate ts)))
           (tui-start-next-tool! ts)))))
-  ;; Patch reads never delay commands. Only expanded files need a reader.
+  ;; Lazy per-tool file delta (only computed for expanded tool calls whose tree changed)
+  (let ((td (ts-tool-delta-job ts)))
+    (when (and td (shell-job-pump! (car td)))
+      (let* ((sj (car td)) (it (cdr td))
+             (ok? (and (eqv? (sj-exit-code sj) 0) (not (sj-timed-out? sj))))
+             (files (and ok? (vcs-files (shell-job-output-string sj) (vector-ref it 11) (vector-ref it 12)))))
+        (vector-set! it 13 (if (list? files) files '()))
+        (ts-tool-delta-job-set! ts #f)
+        (ts-dirty?-set! ts #t))))
+  (when (and (not (ts-tool-delta-job ts)) (vector? (ts-vcs ts)))
+    (let ((need (find (lambda (it)
+                        (and (eq? (vector-ref it 0) 'tool)
+                             (> (vector-length it) 13)
+                             (not (vector-ref it 13))
+                             (string? (vector-ref it 11))
+                             (string? (vector-ref it 12))
+                             (not (string=? (vector-ref it 11) (vector-ref it 12)))
+                             (or (= *detail* 2) (flipped? (ts-flips ts) 'tool it))))
+                      (ts-items ts))))
+      (when need
+        (let ((cmd (vcs-names-command (ts-vcs ts) (tui-snap-dir ts) (vector-ref need 11) (vector-ref need 12))))
+          (ts-tool-delta-job-set! ts (cons (shell-job-start! "tdelta" "sh" cmd 8 '()) need))))))
+  ;; Patch reads never delay commands. Only expanded files within inline limit (or forced) need a reader.
   (let ((job (ts-patch-job ts)))
     (when job
       (let ((sj (car job)) (file (cdr job)))
@@ -2339,50 +3070,70 @@
                    (else (drop-trailing-blank (diff-without-its-title (tui-shown-output ts sj) (last (change-paths file)))))))
            (ts-patch-job-set! ts #f)
            (ts-dirty?-set! ts #t))))))
-  (unless (ts-patch-job ts)
-    (let ((next (find (lambda (f) (and (eq? (car f) 'file) (not (change-patch (cdr f))))) (ts-flips ts))))
+  (when (and (not (ts-patch-job ts)) (vector? (ts-vcs ts)))
+    (let ((next (find (lambda (f)
+                        (and (eq? (car f) 'file)
+                             (not (change-patch (cdr f)))
+                             (or (<= (file-change-line-count (cdr f)) *diff-inline-limit*)
+                                 (flipped? (ts-flips ts) 'file-force (cdr f)))))
+                      (ts-flips ts))))
       (when next
-        (let ((cmd (vcs-diff-command (ts-vcs ts) (cdr next) (and *diff-by-difft?* (difft-available?)))))
+        (let ((cmd (vcs-diff-command (ts-vcs ts) (tui-snap-dir ts) (cdr next)
+                                     (and *diff-by-difft?* (difft-available?)))))
           (ts-patch-job-set! ts (cons (shell-job-start! "patch" "sh" cmd 10 '()) (cdr next))))))))
 
 (define (tui-start-llm-turn! ts)
   (tui-run-begin! ts)
   (let ((ss (tui-ensure-session! ts)))
-    ;; Refresh Codex OAuth token lazily if expired before sending
-    (when (eq? (ss-proto ss) 'codex)
-      (session-refresh-endpoint! ss (ts-cfg ts)))
-    (tui-rotate-spinner! ts)
-    (ts-turn-start-ms-set! ts (now-ms))
-    (model-used! (ss-provider ss) (ss-model ss))
-    ;; Add streaming assistant placeholder item
-    (let* ((asst (vector 'assistant "" "" (ts-sp-label ts)))
-           (sys-p (build-system-prompt (ss-shell-name ss) (ss-transcript-path ss) (ss-proto ss)))
-           (req (prov-build-request (ss-proto ss) (ss-model ss) sys-p
-                                    (ss-items-vec ss) (ss-shell-name ss)
-                                    provider: (ss-provider ss)
-                                    thinking: (ss-thinking ss)
-                                    session-id: (session-id ss))))
-      (let ((ps (handle-exceptions exn
-                  (begin
-                    (tui-append-item! ts (vector 'notice (string-append "Request error: " (condition->message exn)) #t))
-                    (ts-phase-set! ts 'idle)
-                    (tui-run-end! ts #t)
-                    #f)
-                  (prov-start-stream!
-                   (ss-proto ss) (ss-base-url ss) (ss-api-key ss) req (ss-dir ss)
-                   extra-headers: (ss-extra-headers ss)
-                   on-text: (lambda (d)
-                              (tui-run-delta! ts d)
-                              (vector-set! asst 1 (string-append (vector-ref asst 1) d))
-                              (ts-dirty?-set! ts #t))
-                   on-thinking: (lambda (d)
-                                  (tui-run-delta! ts d)
-                                  (vector-set! asst 2 (string-append (vector-ref asst 2) d))
-                                  (ts-dirty?-set! ts #t))))))
-        (when ps
-          (tui-append-item! ts asst)
-          (ts-stream-set! ts ps)
-          (ts-phase-set! ts 'streaming))))))
+    (session-ingest-child-costs! ss)
+    (if (session-over-budget? ss)
+        (begin
+          (tui-append-item! ts (vector 'notice
+                                       (string-append "Session budget reached ($" (fmt-fixed (ss-total-cost ss) 4)
+                                                      " / $" (fmt-fixed (ss-budget ss) 2)
+                                                      "). Raise or clear the budget in `/settings` → `Agent & Safety` to continue.")
+                                       #t))
+          (tui-flash! ts "budget reached" 2500 #t)
+          (ts-phase-set! ts 'idle)
+          (tui-run-end! ts #f #t))
+        (begin
+          ;; Refresh Codex OAuth token lazily if expired before sending
+          (when (eq? (ss-proto ss) 'codex)
+            (session-refresh-endpoint! ss (ts-cfg ts)))
+          (tui-rotate-spinner! ts)
+          (tui-emit-progress! ts 'indeterminate)
+          (ts-turn-start-ms-set! ts (now-ms))
+          (model-used! (ss-provider ss) (ss-model ss))
+          ;; Add streaming assistant placeholder item
+          (let* ((asst (vector 'assistant "" "" (ts-sp-label ts)))
+                 (sys-p (build-system-prompt (ss-shell-name ss) (ss-transcript-path ss) (ss-proto ss)))
+                 (req (prov-build-request (ss-proto ss) (ss-model ss) sys-p
+                                          (ss-items-vec ss) (ss-shell-name ss)
+                                          provider: (ss-provider ss)
+                                          thinking: (ss-thinking ss)
+                                          session-id: (session-id ss))))
+            (let ((ps (handle-exceptions exn
+                        (begin
+                          (tui-append-item! ts (vector 'notice (string-append "Request error: " (condition->message exn)) #t))
+                          (ts-phase-set! ts 'idle)
+                          (tui-run-end! ts #f #t)
+                          #f)
+                        (prov-start-stream!
+                         (ss-proto ss) (ss-base-url ss) (ss-api-key ss) req (ss-dir ss)
+                         extra-headers: (ss-extra-headers ss)
+                         on-text: (lambda (d)
+                                    (tui-run-delta! ts d)
+                                    (vector-set! asst 1 (string-append (vector-ref asst 1) d))
+                                    (ts-dirty?-set! ts #t))
+                         on-thinking: (lambda (d)
+                                        (tui-run-delta! ts d)
+                                        (vector-set! asst 2 (string-append (vector-ref asst 2) d))
+                                        (ts-dirty?-set! ts #t))))))
+              (when ps
+                (tui-append-item! ts asst)
+                (tui-pin-changes-at-end! ts)
+                (ts-stream-set! ts ps)
+                (ts-phase-set! ts 'streaming))))))))
 
 (define (tui-deliver-steering! ts)
   (let ((ss (tui-ensure-session! ts))
@@ -2414,31 +3165,26 @@
                                                       (ts-tool-results ts)))))
                    tcs)
          (ts-pending-tcs-set! ts '()))
-       (let ((edit-st (session-check-transcript-edit! ss)))
+       (let ((edit-st (session-check-transcript-edit! ss))
+             (res-list (reverse (ts-tool-results ts))))
          (when (eq? edit-st 'adopted)
            (tui-flash! ts "transcript · edited by the model" 1500))
          (when (string? edit-st)
            (tui-append-item! ts (vector 'notice edit-st #t)))
-         (when (pair? (ts-tool-results ts))
-           (session-append-tool-results! ss (reverse (ts-tool-results ts))
-                                         (and (string? edit-st) edit-st))
-           (ts-tool-results-set! ts '())))
-       (ts-reverted-once?-set! ts #f)
-       (tui-deliver-steering! ts))
-      ((null? tcs)
-       ;; All tool calls in turn finished: check transcript edit & dispatch next LLM turn
-       (let ((edit-st (session-check-transcript-edit! ss)))
-         (when (eq? edit-st 'adopted)
-           (tui-flash! ts "transcript · edited by the model" 1500))
-         (when (string? edit-st)
-           (tui-append-item! ts (vector 'notice edit-st #t)))
-         (session-append-tool-results! ss (reverse (ts-tool-results ts))
-                                       (and (string? edit-st) edit-st))
          (ts-tool-results-set! ts '())
-         (ts-reverted-once?-set! ts #f)
-         (tui-start-llm-turn! ts)))
+         (tui-egress-check-and-continue! ts res-list edit-st #t)))
+      ((null? tcs)
+       ;; All tool calls in turn finished: check transcript edit, run egress gate, dispatch next LLM turn
+       (let ((edit-st (session-check-transcript-edit! ss))
+             (res-list (reverse (ts-tool-results ts))))
+         (when (eq? edit-st 'adopted)
+           (tui-flash! ts "transcript · edited by the model" 1500))
+         (when (string? edit-st)
+           (tui-append-item! ts (vector 'notice edit-st #t)))
+         (ts-tool-results-set! ts '())
+         (tui-egress-check-and-continue! ts res-list edit-st #f)))
       ((ts-snap ts) (ts-phase-set! ts 'tool))
-      ((and (ts-vcs ts) (not (vector-ref changes 1)))
+      ((and (vector? (ts-vcs ts)) (not (vector-ref changes 1)))
        (tui-snap-start! ts 'base changes)
        (ts-phase-set! ts 'tool))
       (else
@@ -2448,16 +3194,17 @@
               (cmd (or (json-alist-ref args "command" #f) ""))
               (to (json-alist-ref args "timeout_s" (cfg-default-timeout-s (ts-cfg ts))))
               (sh (ss-shell-name ss))
-              (t-item (make-tool-item cid sh cmd to 'pending "" #f)))
+              (t-item (make-tool-item cid sh cmd to 'pending "" #f))
+              (before-snap (or (and (string? (vector-ref changes 2)) (vector-ref changes 2))
+                               (and (string? (vector-ref changes 1)) (vector-ref changes 1)))))
+         (vector-set! t-item 11 before-snap)
          (ts-pending-tcs-set! ts (cdr tcs))
          (ss-cmd-seq-set! ss (+ (ss-cmd-seq ss) 1))
-         (if (string? (vector-ref changes 1))
-             (begin
-               (ts-items-set! ts (append (filter (lambda (it) (not (eq? it changes))) (ts-items ts))
-                                         (list t-item changes)))
-               (ts-dirty?-set! ts #t))
-             (tui-append-item! ts t-item))
-         (let ((sj (shell-job-start! cid sh cmd to (session-child-env ss))))
+         (tui-append-item! ts t-item)
+         (tui-pin-changes-at-end! ts)
+         (let ((sj (shell-job-start! cid sh cmd to
+                                     (session-child-env ss (ts-cfg ts))
+                                     (session-sandbox-spec (ts-cfg ts) ss))))
            (ts-tool-job-set! ts (cons sj t-item))
            (ts-phase-set! ts 'tool)))))))
 
@@ -2465,6 +3212,11 @@
   (when (ts-stream ts)
     (prov-abort! (ts-stream ts))
     (ts-stream-set! ts #f))
+  (when (ts-askpass ts)
+    (tui-askpass-answer! (ts-askpass ts) #f "")
+    (ts-askpass-set! ts #f))
+  (when (ts-egress-gate ts)
+    (ts-egress-gate-set! ts #f))
   (when (ts-tool-job ts)
     (let ((sj (car (ts-tool-job ts)))
           (it (cdr (ts-tool-job ts))))
@@ -2473,29 +3225,34 @@
       (vector-set! it 6 (tui-shown-output ts sj))
       (vector-set! it 7 #t)
       (vector-set! it 9 (- (now-ms) (sj-start-ms sj)))
-      (vector-set! it 10 'cancelled))
-    (let ((changes (and (ts-run ts) (vector-ref (ts-run ts) 6))))
-      (when (and (not discard?) changes (string? (vector-ref changes 1)))
-        (tui-snap-start! ts 'after changes))))
+      (vector-set! it 10 'cancelled)
+      (let ((changes (and (ts-run ts) (vector-ref (ts-run ts) 6))))
+        (when (and (not discard?) changes (string? (vector-ref changes 1)))
+          (tui-snap-start! ts 'after changes it)))))
   ;; Providers require one result per call, even if we quit during a batch.
   (when (eq? (ts-phase ts) 'tool)
     (let* ((ss (ts-session ts))
            (sj (and (ts-tool-job ts) (car (ts-tool-job ts))))
            (results (append (reverse (ts-tool-results ts))
                             (if sj
-                                (list (cons (sj-call-id sj) (shell-job-format-result sj (ss-dir ss) (ss-cmd-seq ss))))
+                                (list (cons (sj-call-id sj)
+                                            (shell-job-format-result sj (ss-dir ss) (ss-cmd-seq ss) (ts-ephemeral-secrets ts))))
                                 '())
                             (map (lambda (tc) (cons (vector-ref tc 0) "[cancelled before execution]"))
                                  (ts-pending-tcs ts))))
            (edit (session-check-transcript-edit! ss)))
       (session-append-tool-results! ss results (and (string? edit) edit))))
   (ts-tool-job-set! ts #f)
+  (ts-ephemeral-secrets-set! ts '())
   (when (ts-login-session ts)
     (login-abort! (ts-login-session ts))
     (ts-login-session-set! ts #f))
   (when (and (ts-snap ts) (or discard? (eq? (vector-ref (ts-snap ts) 1) 'base)))
     (shell-job-abort! (vector-ref (ts-snap ts) 0))
     (ts-snap-set! ts #f))
+  (when (and discard? (ts-tool-delta-job ts))
+    (shell-job-abort! (car (ts-tool-delta-job ts)))
+    (ts-tool-delta-job-set! ts #f))
   (when (and discard? (ts-patch-job ts))
     (shell-job-abort! (car (ts-patch-job ts)))
     (ts-patch-job-set! ts #f))
@@ -2543,18 +3300,40 @@
                        (string-append "thinking · " level))
                 1600)))
 
-(define (tui-cycle-thinking! ts)
+;; Split "provider/model-id" at the first '/' so OpenRouter ids ("openrouter/a/b") stay intact.
+(define (split-model-key k)
+  (let ((sl (str-index-of k "/")))
+    (and sl (> sl 0) (< (+ sl 1) (string-length k))
+         (cons (substring k 0 sl) (substring k (+ sl 1))))))
+
+;; Alt+M: cycle through favourite models (or recent models if no favourites are starred).
+(define (tui-cycle-model! ts)
   (let* ((cfg (ts-cfg ts))
          (ss (ts-session ts))
-         (mp (if ss (cons (ss-model ss) (ss-provider ss)) (cfg-display-model-provider cfg)))
-         (levels (model-thinking-levels (cdr mp) (car mp)))
-         (cur (clamp-thinking-level levels (or (cfg-thinking cfg) "off")))
-         (idx (let loop ((xs levels) (i 0))
-                (cond ((null? xs) 0)
-                      ((string=? (car xs) cur) i)
-                      (else (loop (cdr xs) (+ i 1))))))
-         (next (list-ref levels (modulo (+ idx 1) (length levels)))))
-    (tui-apply-thinking! ts next #f)))
+         (cur (if ss (cons (ss-model ss) (ss-provider ss)) (cfg-display-model-provider cfg)))
+         (cur-key (model-key (cdr cur) (car cur)))
+         (pool (cond
+                 ((pair? *favourites*) *favourites*)
+                 (else
+                  (let ((rec (map car (handle-exceptions _ '() (models-used-read)))))
+                    (if (>= (length rec) 2)
+                        (take rec (min 8 (length rec)))
+                        (map (lambda (m) (model-key (me-provider m) (me-id m)))
+                             (collect-available-models cfg (cdr cur) (car cur)))))))))
+    (if (< (length pool) 2)
+        (tui-flash! ts "star models in /models (ctrl+f) to cycle" 1800)
+        (let* ((n (length pool))
+               (at (let loop ((xs pool) (i 0))
+                     (cond ((null? xs) -1)
+                           ((string=? (car xs) cur-key) i)
+                           (else (loop (cdr xs) (+ i 1))))))
+               (next-key (list-ref pool (modulo (+ at 1) n)))
+               (parts (split-model-key next-key)))
+          (when parts
+            (let* ((prov (car parts))
+                   (id (cdr parts))
+                   (th (clamp-thinking-level (model-thinking-levels prov id) (or (cfg-thinking cfg) "off"))))
+              (tui-apply-model! ts prov id th #f)))))))
 
 (define (tui-open-models-panel! ts #!optional (initial-query ""))
   (tui-close-panels! ts)
@@ -2634,9 +3413,7 @@
                 (let ((rc (proc-run-fg (list cbin "auth" "login") (claude-subscription-env-unset))))
                   (tty-enter-raw!)
                   (tty-set-alt-active! #t)
-                  (tty-write-all (string-append TERM-ENTER-ALT TERM-NO-AUTOWRAP TERM-BRACKET-ON
-                                                TERM-FOCUS-ON (tui-mouse-enable-seq)
-                                                "\x1b[2J\x1b[H" TERM-CURSOR-HIDE))
+                  (tty-write-all (tui-enter-alt-seq (ts-cfg ts)))
                   (ts-prev-screen-set! ts #f)
                   (ts-dirty?-set! ts #t)
                   (receive (ok2? who2 detail2) (claude-auth-status)
@@ -2777,21 +3554,26 @@
                  "`enter` send. while it works: steer, lands after the running command\n"
                  "`alt+enter` queue for when it is done · `up` take queued messages back\n"
                  "`esc` cancel · `ctrl+c` twice to leave\n"
-                 "`ctrl+o` more of the work: each command, then its output · `ctrl+t` thoughts\n"
-                 "click a count for commands, a command for output, or a file for its patch\n"
-                 "`ctrl+l` model · `alt+t` effort · `tab` complete a command\n"
-                 "`ctrl+g` write the prompt in your editor · `down` in an empty prompt: jobs\n"
-                 "`alt+o` all the last command printed, in your pager\n"
-                 "`ctrl+v` the image on the clipboard · or paste the path of an image file\n\n"
+                 "`ctrl+o` cycle commands: collapsed · compact · expanded · `ctrl+t` toggle thoughts\n"
+                 "click a command for output & file delta, or `∑` for post-turn diffs\n"
+                 "`ctrl+l` models · `alt+m` cycle favourite models · `tab` complete a command\n"
+                 "`ctrl+g` write prompt in `$EDITOR` · `down` in empty prompt: jobs\n"
+                 "`alt+o` last command output in `$PAGER` · `alt+p` / `alt+e` open active diff in pager/editor\n"
+                 "`ctrl+v` clipboard image · or paste an image file path\n\n"
                  "`!` your shell: the model gets the command and its output with your next message\n"
                  "`!!` your shell, and the model sees none of it\n\n"
-                 "`/` lists the commands and what each does: "
+                 "`/` commands: "
                  (str-join (map (lambda (e) (string-append "`" (car e) "`")) *slash-commands*) " "))
                 #f)))
       ((string=? cmd "/jobs")
        (tui-open-jobs-panel! ts))
       ((string=? cmd "/settings")
        (tui-open-settings! ts))
+      ((string=? cmd "/debug")
+       (set! *debug-view?* (not *debug-view?*))
+       (handle-exceptions _ #f (save-user-setting! "debugView" *debug-view?*))
+       (ts-dirty?-set! ts #t)
+       (tui-flash! ts (if *debug-view?* "debug · on" "debug · off") 1400))
       ((string=? cmd "/models")
        (tui-open-models-panel! ts arg))
       ((string=? cmd "/thinking")
@@ -2862,7 +3644,8 @@
     (tui-rotate-spinner! ts)
     (ts-turn-start-ms-set! ts (now-ms))
     (ts-tool-job-set! ts (cons (shell-job-start! "user" (cfg-shell (ts-cfg ts)) cmd to
-                                                 (if ss (session-child-env ss) '()))
+                                                 (if ss (session-child-env ss (ts-cfg ts)) '())
+                                                 (and ss (session-sandbox-spec (ts-cfg ts) ss)))
                                it))
     (ts-phase-set! ts 'shell)))
 
@@ -2950,13 +3733,14 @@
         (rows '())                ; the rows so far, the last one first
         (n 0)                     ; how many
         (handles '())
-        (block '()))              ; consecutive commands, newest first
+        (block '())               ; consecutive commands, newest first
+        (block-thoughts 0))       ; hidden thoughts folded into the current work block
     (define (row! r) (set! rows (cons r rows)) (set! n (+ n 1)))
     ;; The rows of one part of an item: kept ones when nothing they are drawn from has
-    ;; changed, else what `draw` gives (rows, or rows and which of them are handles).
-    ;; `kind` is what a click on a handle flips.
+    ;; changed, else what `draw` gives (rows, or rows and handle offsets/pairs).
+    ;; Each handle entry in `hs` is either an integer row-offset (using `kind`) or (offset . handle-kind).
     (define (part! it part kind key draw)
-      (let* ((key (cons width (cons *style* (cons *palette-name* key))))
+      (let* ((key (cons width (cons *style* (cons *palette-name* (cons *diff-inline-limit* (cons *debug-view?* key))))))
              (hit (let scan ((o old))
                     (cond ((null? o) #f)
                           ((and (eq? (vector-ref (car o) 0) it) (eq? (vector-ref (car o) 1) part))
@@ -2967,49 +3751,61 @@
                     (receive (rs . hs) (draw)
                       (vector it part key rs (if (pair? hs) (car hs) '()))))))
         (set! kept (cons e kept))
-        (for-each (lambda (i) (set! handles (cons (cons (+ n i) (cons kind it)) handles)))
+        (for-each (lambda (h)
+                    (if (pair? h)
+                        (set! handles (cons (cons (+ n (car h)) (cons (cdr h) it)) handles))
+                        (set! handles (cons (cons (+ n h) (cons kind it)) handles))))
                   (vector-ref e 4))
         (for-each row! (vector-ref e 3))
         (vector-ref e 3)))
     (define (tool-part! it)
-      (let ((mode (cond ((flipped? flips 'tool it) 'all) ((= *detail* 2) 'open) (else 'preview))))
+      (let ((mode (cond
+                    ((flipped? flips 'tool-all it) 'all)
+                    ((= *detail* 2) (if (flipped? flips 'tool it) 'all 'open))
+                    ((flipped? flips 'tool it) 'open)
+                    (else 'compact))))
         (part! it 'tool 'tool
                (list mode (vector-ref it 5) (vector-ref it 6) (vector-ref it 9) (vector-ref it 10)
+                     (and (> (vector-length it) 13) (vector-ref it 13))
                      (and (eq? (vector-ref it 5) 'pending) (quotient now 1000)))
-               (lambda () (tool-item-rows it mode width now)))))
-    (define (file-part! file)
-      (let ((open? (flipped? flips 'file file)))
-        (part! file 'file 'file (list open? (change-patch file))
-               (lambda () (values (file-rows file open? width) '(0))))))
+               (lambda ()
+                 (receive (rs hs) (tool-item-rows it mode width now)
+                   (values rs (map (lambda (off) (if (= off 0) '(0 . tool) (cons off 'tool-all))) hs)))))))
+    (define (file-part! file #!optional (indent ""))
+      (let ((open? (flipped? flips 'file file))
+            (force? (flipped? flips 'file-force file)))
+        (part! file 'file 'file (list open? force? (change-patch file) indent)
+               (lambda () (file-rows file open? force? width indent)))))
     ;; A part that stands by itself, after a blank row.
     (define (alone! it part key draw)
       (row! "")
       (part! it part #f key draw))
-    (define (close-block! #!optional (files '()))
-      (when (pair? block)
-        (let* ((tools (reverse block))
-               (head (car tools))
-               (open? (or (> *detail* 0) (flipped? flips 'block head))))
-          (set! block '())
-          (row! "")
-          (when (= *detail* 0)
-            (set! handles (cons (cons n (cons 'block head)) handles))
-            (row! (block-row tools files open? width)))
-          (let loop ((rest tools) (apart? #f))
-            (when (pair? rest)
-              (let* ((it (car rest)) (status (vector-ref it 5))
-                     (running? (and (eq? status 'pending) (vector-ref it 8) (>= (- now (vector-ref it 8)) 1000))))
-                (cond
-                  ((or open? (eq? status 'error))
-                   (when apart? (row! ""))
-                   (let ((rs (tool-part! it))) (loop (cdr rest) (pair? (cdr rs)))))
-                  (running?
-                   (if (flipped? flips 'tool it) (tool-part! it)
-                       (part! it 'now 'tool (list (quotient now 1000))
-                              (lambda () (receive (head cut?) (tool-head-row it width now) (values (list head) '(0))))))
-                   (loop (cdr rest) #f))
-                  (else (loop (cdr rest) apart?))))))))
-      (for-each file-part! files))
+    (define (close-block!)
+      (let ((join-th (if (and (= *detail* 0) (not *show-thoughts?*)) block-thoughts 0)))
+        (set! block-thoughts 0)
+        (when (or (pair? block) (> join-th 0))
+          (let* ((tools (reverse block))
+                 (head (if (pair? tools) (car tools) 'thoughts-only))
+                 (open? (or (> *detail* 0) (and (pair? tools) (flipped? flips 'block head)))))
+            (set! block '())
+            (row! "")
+            (when (= *detail* 0)
+              (set! handles (cons (cons n (cons 'block head)) handles))
+              (row! (block-row tools join-th open? width)))
+            (let loop ((rest tools) (apart? #f))
+              (when (pair? rest)
+                (let* ((it (car rest)) (status (vector-ref it 5))
+                       (running? (and (eq? status 'pending) (vector-ref it 8) (>= (- now (vector-ref it 8)) 1000))))
+                  (cond
+                    ((or open? (eq? status 'error))
+                     (when apart? (row! ""))
+                     (let ((rs (tool-part! it))) (loop (cdr rest) (and (pair? rs) (pair? (cdr rs))))))
+                    (running?
+                     (if (flipped? flips 'tool it) (tool-part! it)
+                         (part! it 'now 'tool (list (quotient now 1000))
+                                (lambda () (receive (hd _cut) (tool-head-row it width now) (values (list hd) '(0))))))
+                     (loop (cdr rest) #f))
+                    (else (loop (cdr rest) apart?))))))))))
     (if (null? (ts-items ts))
         (for-each row! (render-startup-header (cfg-name (ts-cfg ts)) width))
         (for-each
@@ -3019,19 +3815,35 @@
               (if (tool-mine it)
                   (begin (close-block!) (row! "") (tool-part! it))
                   (set! block (cons it block))))
-             ((changes) (close-block! (vector-ref it 3)))
+             ((run-stats)
+              (when *debug-view?*
+                (close-block!)
+                (part! it 'run-stats #f '() (lambda () (list (render-run-stats-row it width))))))
+             ((changes)
+              (close-block!)
+              (let ((files (vector-ref it 3)))
+                (when (pair? files)
+                  (let ((open? (flipped? flips 'changes it)))
+                    (row! "")
+                    (set! handles (cons (cons n (cons 'changes it)) handles))
+                    (row! (changes-head-row files open? width))
+                    (when open?
+                      (for-each (lambda (f) (file-part! f "  ")) files))))))
              ((assistant)
               (let ((text (vector-ref it 1))
                     (th (vector-ref it 2)))
-                (when (and *show-thoughts?* (string? th) (not (string=? (str-trim th) "")))
-                  (close-block!)
-                  (row! "")
-                  (let ((full? (not (flipped? flips 'thought it))))
-                    (part! it 'thought 'thought (list full? th)
-                           (lambda () (values (thought-rows th full? width) '(0))))))
+                (when (and (string? th) (not (string=? (str-trim th) "")))
+                  (if *show-thoughts?*
+                      (begin
+                        (close-block!)
+                        (row! "")
+                        (let ((full? (not (flipped? flips 'thought it))))
+                          (part! it 'thought 'thought (list full? th)
+                                 (lambda () (values (thought-rows th full? width) '(0))))))
+                      (set! block-thoughts (+ block-thoughts 1))))
                 (when (> (string-length text) 0)
                   (close-block!)
-                  ;; in the column where commands start, so the gutter alone says what a row is
+                  ;; Guaranteed blank padding row before the assistant answer (via alone!).
                   (alone! it 'answer (list text) (lambda () (render-markdown text width (gutter-width)))))))
              ((user)
               (close-block!)
@@ -3058,30 +3870,60 @@
     (set! *row-handles* handles)
     (list->vector (reverse rows))))
 
-;; A click on a run, file, command or thought turns it the other way. The
-;; row stays where it is on the screen and what follows it moves, so the view stops
-;; following the end until you are back there.
-(define (tui-click-row! ts row)
+;; A click on a burst, ∑ diff header, file, large-diff offer, command or thought acts on it.
+(define (tui-click-row! ts row #!optional (col 0))
   (let ((h (assv row *row-handles*)))
     (and h
          (let* ((f (cdr h))
-                (same? (lambda (x) (and (eq? (car x) (car f)) (eq? (cdr x) (cdr f))))))
-           (when (eq? (car f) 'file) (change-patch-set! (cdr f) #f))
-           (ts-flips-set! ts (if (flipped? (ts-flips ts) (car f) (cdr f))
-                                 (filter (lambda (x) (not (same? x))) (ts-flips ts))
-                                 (cons f (ts-flips ts))))
-           (ts-follow-end?-set! ts #f)
-           (ts-dirty?-set! ts #t)
-           #t))))
+                (kind (car f))
+                (target (cdr f))
+                (same? (lambda (x) (and (eq? (car x) kind) (eq? (cdr x) target)))))
+           (cond
+             ((and (eq? kind 'block) (eq? target 'thoughts-only))
+              (tui-set-show-thoughts! ts #t)
+              (handle-exceptions _ #f (save-user-setting! "showThoughts" *show-thoughts?*))
+              #t)
+             ((eq? kind 'file-offer)
+              (ts-active-diff-file-set! ts target)
+              (let* ((cv (ts-content-vec ts))
+                     (plain (if (and (>= row 0) (< row (vector-length cv)))
+                                (strip-terminal-sequences (vector-ref cv row))
+                                ""))
+                     (p-pos (str-index-of plain "[p] $PAGER"))
+                     (e-pos (str-index-of plain "[e] $EDITOR")))
+                (cond
+                  ((and p-pos (>= col p-pos) (< col (+ p-pos 10)))
+                   (tui-open-diff-in-pager! ts target))
+                  ((and e-pos (>= col e-pos) (< col (+ e-pos 11)))
+                   (tui-open-file-in-editor! ts target))
+                  (else
+                   (ts-flips-set! ts (cons (cons 'file-force target) (ts-flips ts)))
+                   (ts-follow-end?-set! ts #f)
+                   (ts-dirty?-set! ts #t))))
+              #t)
+             (else
+              (when (eq? kind 'file)
+                (change-patch-set! target #f)
+                (unless (flipped? (ts-flips ts) 'file target)
+                  (ts-active-diff-file-set! ts target)))
+              (ts-flips-set! ts (if (flipped? (ts-flips ts) kind target)
+                                    (filter (lambda (x) (not (same? x))) (ts-flips ts))
+                                    (cons f (ts-flips ts))))
+              (ts-follow-end?-set! ts #f)
+              (ts-dirty?-set! ts #t)
+              #t))))))
 
-;; Ctrl+O and Ctrl+T reset only their own overrides. Open files stay open.
+;; Ctrl+O and Ctrl+T reset only their own overrides. Open ∑ / files stay open.
+;; Clear selection so shrinking the transcript never leaves stale row coordinates.
 (define (tui-set-detail! ts level)
-  (set! *detail* (modulo level 3))
-  (ts-flips-set! ts (filter (lambda (f) (memq (car f) '(file thought))) (ts-flips ts)))
+  (set! *detail* (modulo (+ level 3) 3))
+  (tui-clear-selection! ts)
+  (ts-flips-set! ts (filter (lambda (f) (memq (car f) '(changes file file-force thought))) (ts-flips ts)))
   (ts-dirty?-set! ts #t))
 
 (define (tui-set-show-thoughts! ts on?)
   (set! *show-thoughts?* on?)
+  (tui-clear-selection! ts)
   (ts-flips-set! ts (filter (lambda (f) (not (eq? (car f) 'thought))) (ts-flips ts)))
   (ts-dirty?-set! ts #t))
 
@@ -3106,16 +3948,38 @@
                      (ctx-tok (ss-context-tokens ss))
                      (pct (if (> win 0) (* (/ ctx-tok win) 100.0) 0.0))
                      (ctx-col (cond ((> pct 90.0) 'error) ((> pct 70.0) 'warning) (else 'dim)))
-                     (cost (ss-total-cost ss)))
+                     (cost (ss-total-cost ss))
+                     (budget (ss-budget ss))
+                     (cost-col (cond
+                                 ((and budget (> budget 0) (>= cost budget)) 'error)
+                                 ((and budget (> budget 0) (>= cost (* budget 0.8))) 'warning)
+                                 (else 'dim)))
+                     (cost-str (cond
+                                 ((and budget (> budget 0))
+                                  (string-append "$" (fmt-fixed cost 2) " / $" (fmt-fixed budget 2)))
+                                 ((> cost 0.0)
+                                  (string-append "$" (fmt-fixed cost 2)))
+                                 (else #f))))
                 (append
                  (if (> ctx-tok 0)
                      (list (vector 1 (string-append "ctx " (fmt-tokens ctx-tok)) (lambda (s) (theme-fg ctx-col s))))
                      '())
-                 (if (> cost 0.0) (list (vector 2 (string-append "$" (fmt-fixed cost 2)) dim)) '())))))
+                 (if cost-str (list (vector 2 cost-str (lambda (s) (theme-fg cost-col s)))) '())))))
          (nj (cdr (ts-jobs ts)))
+         (dbg-segs (if *debug-view?*
+                       (append
+                        (if (and (eq? (ts-phase ts) 'idle) (number? (ts-last-tps ts)))
+                            (list (vector 2 (string-append (fmt-fixed (ts-last-tps ts) 1) " tok/s")
+                                          (lambda (s) (theme-fg 'teal s))))
+                            '())
+                        (list (vector 3 (string-append (number->string (ts-cols ts)) "×" (number->string (ts-rows ts))
+                                                       " · " (fmt-fixed (ts-last-frame-ms ts) 1) "ms")
+                                      dim)))
+                       '()))
          ;; what still runs is never the part that gives way, and says which key shows it
          (left (append (list (vector 0 loc dim))
                        meter
+                       dbg-segs
                        (if (> nj 0)
                            (list (vector 0 (string-append (number->string nj) (if (= nj 1) " job ↓" " jobs ↓"))
                                          (lambda (s) (theme-fg 'teal s))))
@@ -3143,8 +4007,12 @@
 
 (define (tui-render-dock ts cols rows now)
   (cond
+    ((ts-askpass ts)
+     (values (askpass-render ts cols) #f #f))
     ((ts-secret ts)
      (values (secret-render ts cols) #f #f))
+    ((ts-egress-gate ts)
+     (values (egress-gate-render ts cols) #f #f))
     ((ts-model-panel ts)
      (values (mp-render (ts-model-panel ts) cols (max 8 (- rows 2)) now) #f #f))
     ((ts-thinking-panel ts)
@@ -3170,16 +4038,20 @@
                           (or (cfg-thinking (ts-cfg ts)) "off")
                           (and (ts-login-session ts) #t)
                           (ts-shell-mode ts))
-         (values (cons "" (append qrows crows ed-lines))
-                 (and cur-r (+ 1 (length qrows) (length crows) cur-r))
-                 cur-c))))))
+         (let* ((sep (dock-separator-row cols))
+                (body (append qrows crows ed-lines))
+                (styled (if (eq? *panel-style* 'recessed) (wrap-panel-chrome body cols) body)))
+           (values (cons sep styled)
+                   (and cur-r (+ 1 (length qrows) (length crows) cur-r))
+                   cur-c)))))))
 
 ;; Text is as wide as the terminal, or as the measure you set if that is less. The scroll
 ;; bar stays at the terminal's edge.
 (define (tui-text-width cols) (if *measure* (min cols *measure*) cols))
 
-(define (tui-render-frame! ts)
-  (let* ((cols (max 10 (ts-cols ts)))
+(define (tui-render-frame! ts #!optional (lead-seq #f))
+  (let* ((frame-t0 (now-ms-f))
+         (cols (max 10 (ts-cols ts)))
          (rows (max 5 (ts-rows ts)))
          (now (now-ms))
          (text-w (tui-text-width cols))
@@ -3267,36 +4139,50 @@
       ;; Footer on bottom row
       (vector-set! screen (- rows 1) footer-line)
       ;; Diff against previous screen and emit inside one synchronized write(2)
+      ;; btop-style background: when *theme-bg?* is #f, terminal default bg stays transparent;
+      ;; when *theme-bg?* is #t (and palette != "terminal"), theme base00 owns every row.
       (let* ((prev (ts-prev-screen ts))
              (title (tui-title ts))
-             (preset? (not (member *palette-name* '("default" "terminal"))))
-             (fg (and preset? (theme-code 'text #f)))
-             (bg (and preset? (theme-code 'bg #t)))
-             (base (if preset? (string-append fg bg) ""))
-             (full? (or (not prev) (not (= (ts-prev-cols ts) cols)) (not (= (ts-prev-rows ts) rows))))
+             (term-mode? (string=? *palette-name* "terminal"))
+             (use-bg? (and *theme-bg?* (not term-mode?)))
+             (use-fg? (or use-bg? (and (not term-mode?) (not (string=? *palette-name* "default")))))
+             (fg (if use-fg? (theme-code 'text #f) ""))
+             (bg (if use-bg? (theme-code 'bg #t) ""))
+             (base (string-append fg bg))
+             (reset-base (if (or use-fg? use-bg?) (string-append "\x1b[0m" base) "\x1b[0m"))
+             (prev-len (if prev (vector-length prev) 0))
+             (same-cols? (and prev (= (ts-prev-cols ts) cols)))
+             (full? (or (not prev) (not same-cols?) (not (= (ts-prev-rows ts) rows))))
+             (need-clear? (or (not prev) (and use-bg? (not same-cols?))))
              (buf
               (call-with-output-string
                 (lambda (out)
+                  (when lead-seq (display lead-seq out))
                   (display TERM-SYNC-BEGIN out)
                   (unless (and prev (equal? title (ts-prev-title ts)))
                     (display (string-append "\x1b]2;" title "\x1b\\") out)
                     (ts-prev-title-set! ts title))
-                  (when full? (display "\x1b[2J" out))
+                  (when need-clear?
+                    (when use-bg? (display bg out))
+                    (display "\x1b[2J" out))
                   (do ((r 0 (+ r 1)))
                       ((= r rows))
                     (let ((line (vector-ref screen r)))
-                      (when (or full? (not (string=? line (vector-ref prev r))))
+                      (when (or (not same-cols?)
+                                (>= r prev-len)
+                                (not (string=? line (vector-ref prev r))))
                         (display "\x1b[" out)
                         (display (+ r 1) out)
                         (display ";1H" out)
-                        (display base out)
+                        (when (or use-fg? use-bg?) (display base out))
                         (display "\x1b[2K" out)
-                        ;; Named palettes own the whole row, even after nested SGR resets.
-                        (display (if preset?
-                                     (str-replace-all
-                                      (str-replace-all (str-replace-all line "\x1b[39m" fg) "\x1b[49m" bg)
-                                      "\x1b[0m" (string-append "\x1b[0m" base))
-                                     line) out)
+                        (when (> (string-length line) 0)
+                          (let* ((l1 (if use-fg? (str-replace-all line "\x1b[39m" fg) line))
+                                 (l2 (if use-bg? (str-replace-all l1 "\x1b[49m" bg) l1))
+                                 (l3 (if (or use-fg? use-bg?)
+                                         (str-replace-all l2 "\x1b[0m" reset-base)
+                                         l2)))
+                            (display l3 out)))
                         (display "\x1b[0m" out))))
                   (if (and ed-cur-r (cfg-show-hardware-cursor (ts-cfg ts)))
                       (begin
@@ -3309,6 +4195,7 @@
                       (display TERM-CURSOR-HIDE out))
                   (display TERM-SYNC-END out)))))
         (tty-write-all buf)
+        (ts-last-frame-ms-set! ts (max 0.0 (- (now-ms-f) frame-t0)))
         (ts-prev-screen-set! ts screen)
         (ts-prev-cols-set! ts cols)
         (ts-prev-rows-set! ts rows)
@@ -3389,6 +4276,7 @@
       ;; Hover / press on scrollbar column
       ((and sb (= x (- cols 1)) (>= y 0) (< y vp-h) (not (ts-sel-press? ts)))
        (ts-sb-hover?-set! ts #t)
+       (tui-set-pointer! ts #t)
        (when (and (not release?) (not motion?) (= low 0))
          (tui-clear-selection! ts)
          (let* ((ttop (vector-ref sb 0))
@@ -3420,11 +4308,11 @@
                  (tui-clear-selection! ts)
                  (ts-follow-end?-set! ts #t)
                  (ts-dirty?-set! ts #t))
-               ;; A click, not a drag, on a first row: fold or unfold what it heads
+               ;; A click, not a drag, on a handle row: fold/unfold or invoke action
                (if (and (not (ts-sel-dragged? ts))
                         (= (ts-last-click-count ts) 1)
                         (>= y 0) (< y vp-h) (< (+ (ts-scroll-top ts) y) tot)
-                        (tui-click-row! ts (+ (ts-scroll-top ts) y)))
+                        (tui-click-row! ts (+ (ts-scroll-top ts) y) (sel-pt-col pt)))
                    (tui-clear-selection! ts)
                (begin
                  (when (cfg-copy-on-select (ts-cfg ts))
@@ -3491,7 +4379,11 @@
       (else
        (when (ts-sb-hover? ts)
          (ts-sb-hover?-set! ts #f)
-         (ts-dirty?-set! ts #t))))))
+         (ts-dirty?-set! ts #t))
+       (let ((over-handle? (and motion? (not (tui-any-panel-open? ts))
+                                (>= y 0) (< y vp-h)
+                                (assv (+ (ts-scroll-top ts) y) *row-handles*) #t)))
+         (tui-set-pointer! ts over-handle?))))))
 
 (define (tui-handle-picker-key! ts key)
   (let* ((pk (ts-picker ts))
@@ -3499,7 +4391,7 @@
     (cond
       ((or (eq? key 'esc) (eq? key 'ctrl-c))
        ((pk-on-done pk) #f))
-      ((and (eq? key 'tab) (pk-other-tab pk))
+      ((and (or (eq? key 'tab) (eq? key 'shift-tab)) (pk-other-tab pk))
        (let ((next (pk-other-tab pk)))
          (unless (string=? (pk-query pk) (pk-query next))
            (picker-update-filter! next (pk-query pk)))
@@ -3534,8 +4426,10 @@
       ((eq? key 'alt-r)
        (tui-refresh-catalogs! ts #t))
       ((eq? key 'tab)
-       ;; the next way to sort; the list stays on the model it is on
        (mp-sort-by-set! mp (case (mp-sort-by mp) ((custom) 'recent) ((recent) 'name) (else 'custom)))
+       (mp-refilter! mp (mp-selected-model mp)))
+      ((eq? key 'shift-tab)
+       (mp-sort-by-set! mp (case (mp-sort-by mp) ((custom) 'name) ((name) 'recent) (else 'custom)))
        (mp-refilter! mp (mp-selected-model mp)))
       ((eq? key 'ctrl-f)
        (let ((m (mp-selected-model mp)))
@@ -3607,8 +4501,19 @@
 
 (define (tui-handle-key! ts key)
   (cond
+    ((eq? key 'focus-in)
+     (ts-focused?-set! ts #t))
+    ((eq? key 'focus-out)
+     (ts-focused?-set! ts #f)
+     (ts-sel-press?-set! ts #f)
+     (ts-sel-autoscroll-dir-set! ts 0)
+     (ts-sb-drag?-set! ts #f))
+    ((ts-askpass ts)
+     (tui-handle-askpass-key! ts key))
     ((ts-secret ts)
      (tui-handle-secret-key! ts key))
+    ((ts-egress-gate ts)
+     (tui-handle-egress-gate-key! ts key))
     ((ts-model-panel ts)
      (tui-handle-model-panel-key! ts key))
     ((ts-thinking-panel ts)
@@ -3622,11 +4527,6 @@
     (else
       (let ((ed (ts-editor ts)))
         (cond
-          ((eq? key 'focus-out)
-           (ts-sel-press?-set! ts #f)
-           (ts-sel-autoscroll-dir-set! ts 0)
-           (ts-sb-drag?-set! ts #f))
-          ((eq? key 'focus-in) #f)
           ((eq? key 'ctrl-c)
            (cond
              ((or (not (eq? (ts-phase ts) 'idle)) (ts-login-session ts))
@@ -3657,6 +4557,12 @@
            (tui-edit-prompt-externally! ts))
           ((eq? key 'alt-o)
            (tui-page-last-command! ts))
+          ((eq? key 'alt-p)
+           (tui-open-diff-in-pager! ts (ts-active-diff-file ts)))
+          ((eq? key 'alt-e)
+           (tui-open-file-in-editor! ts (ts-active-diff-file ts)))
+          ((eq? key 'alt-m)
+           (tui-cycle-model! ts))
           ((eq? key 'ctrl-v)
            (tui-paste-clipboard-image! ts))
           ((and (eq? key 'tab) (ts-shell-mode ts))
@@ -3675,14 +4581,15 @@
                  (ts-comp-set! ts #f)
                  (ts-dirty?-set! ts #t)))))
           ((eq? key 'ctrl-o)
-           ;; more of the work: each command, then its output too, then the count again
+           ;; 3 stages: collapsed (0), compact (1, default), expanded (2); persisted in config.sexp
            (tui-set-detail! ts (+ *detail* 1))
-           (tui-flash! ts (string-append "commands · " (vector-ref #("counted" "shown" "with their output") *detail*)) 1200))
+           (handle-exceptions _ #f (save-user-setting! "detail" (list-ref *detail-names* *detail*)))
+           (tui-flash! ts (string-append "commands · " (list-ref *detail-names* *detail*)) 1200))
           ((eq? key 'ctrl-t)
+           ;; strictly 2 states: shown (dimmed inline with ⬩) or hidden; persisted in config.sexp
            (tui-set-show-thoughts! ts (not *show-thoughts?*))
-           (tui-flash! ts (if *show-thoughts?* "thoughts · shown" "thoughts · folded") 1200))
-          ((eq? key 'alt-t)
-           (tui-cycle-thinking! ts))
+           (handle-exceptions _ #f (save-user-setting! "showThoughts" *show-thoughts?*))
+           (tui-flash! ts (if *show-thoughts?* "thoughts · shown" "thoughts · hidden") 1200))
           ((eq? key 'page-up)
            (tui-scroll-by! ts (- (max 1 (- (tui-viewport-height ts) 4)))))
           ((eq? key 'page-down)
@@ -3760,19 +4667,91 @@
 
 ;;; Incremental VT/CSI/SGR-mouse/bracketed-paste input parser
 
+;; Decode Kitty keyboard protocol `CSI <codepoint>[:...][;<modifiers>[:<event>]]u`.
+;; Modifiers bitmask (val - 1): 1=shift, 2=alt, 4=ctrl, 8=super, 16=hyper, 32=meta.
+;; Strictly fail-closed on empty/malformed sub-parameters and ignores key-release (:3).
+(define (parse-kitty-csi csi)
+  (let ((clen (string-length csi)))
+    (if (<= clen 1)
+        #f
+        (let* ((body (substring csi 0 (- clen 1)))
+               (parts (string-split body ";" #t))
+               (p0 (if (pair? parts) (car parts) ""))
+               (has-mod? (and (pair? parts) (pair? (cdr parts))))
+               (p1 (if has-mod? (cadr parts) ""))
+               (cp-subs (string-split p0 ":" #t))
+               (cp (and (pair? cp-subs) (string->number (car cp-subs))))
+               (mod-subs (string-split p1 ":" #t))
+               (mod-raw (if has-mod?
+                            (and (pair? mod-subs)
+                                 (> (string-length (car mod-subs)) 0)
+                                 (string->number (car mod-subs)))
+                            1))
+               (ev-type (if (and has-mod? (pair? mod-subs) (pair? (cdr mod-subs)))
+                            (and (> (string-length (cadr mod-subs)) 0)
+                                 (string->number (cadr mod-subs)))
+                            1))
+               (mods (if (integer? mod-raw) (max 0 (- mod-raw 1)) 0))
+               (shift? (not (= (bitwise-and mods 1) 0)))
+               (alt?   (not (= (bitwise-and mods 2) 0)))
+               (ctrl?  (not (= (bitwise-and mods 4) 0)))
+               (other? (not (= (bitwise-and mods 56) 0))))
+          (cond
+            ((or (not (integer? cp)) (not (integer? mod-raw)) (not (integer? ev-type))
+                 (= ev-type 3) other?) #f)
+            ((= cp 27) 'esc)
+            ((= cp 9)  (if shift? 'shift-tab 'tab))
+            ((= cp 13) (cond (alt? 'alt-enter) ((or shift? ctrl?) 'newline) (else 'enter)))
+            ((= cp 127) (if alt? 'ctrl-w 'backspace))
+            ((and ctrl? (not alt?))
+             (case cp
+               ((97 65)  'home)
+               ((99 67)  'ctrl-c)
+               ((100 68) 'ctrl-d)
+               ((101 69) 'end)
+               ((102 70) 'ctrl-f)
+               ((103 71) 'ctrl-g)
+               ((107 75) 'ctrl-k)
+               ((108 76) 'ctrl-l)
+               ((111 79) 'ctrl-o)
+               ((115 83) 'ctrl-s)
+               ((116 84) 'ctrl-t)
+               ((117 85) 'ctrl-u)
+               ((118 86) 'ctrl-v)
+               ((119 87) 'ctrl-w)
+               (else #f)))
+            ((and alt? (not ctrl?))
+             (case cp
+               ((98 66)  'word-left)
+               ((102 70) 'word-right)
+               ((100 68) 'alt-d)
+               ((109 77) 'alt-m)
+               ((111 79) 'alt-o)
+               ((112 80) 'alt-p)
+               ((101 69) 'alt-e)
+               ((114 82) 'alt-r)
+               ((104 72) 'alt-h)
+               ((108 76) 'alt-l)
+               (else #f)))
+            ((and (not ctrl?) (not alt?) (>= cp 32) (<= cp #x10ffff))
+             (utf8-encode-cp cp))
+            (else #f))))))
+
 (define (parse-sgr-mouse seq)
   ;; seq is "<btn;x;yM" or "<btn;x;ym"
-  (let* ((len (string-length seq))
-         (last-ch (string-ref seq (- len 1)))
-         (parts (string-split (substring seq 1 (- len 1)) ";")))
-    (if (= (length parts) 3)
-        (let ((b (string->number (car parts)))
-              (x (string->number (cadr parts)))
-              (y (string->number (caddr parts))))
-          (if (and b x y)
-              (vector b (- x 1) (- y 1) (char=? last-ch #\m))
-              #f))
-        #f)))
+  (let ((len (string-length seq)))
+    (if (< len 3)
+        #f
+        (let* ((last-ch (string-ref seq (- len 1)))
+               (parts (string-split (substring seq 1 (- len 1)) ";")))
+          (if (= (length parts) 3)
+              (let ((b (string->number (car parts)))
+                    (x (string->number (cadr parts)))
+                    (y (string->number (caddr parts))))
+                (if (and b x y)
+                    (vector b (- x 1) (- y 1) (char=? last-ch #\m))
+                    #f))
+              #f)))))
 
 (define (tui-drain-input! ts)
   (let loop ()
@@ -3787,9 +4766,11 @@
                     (ts-in-buf-set! ts (substring buf (+ end-idx 6)))
                     (let ((norm (str-replace-all (str-replace-all pasted "\r\n" "\n") "\r" "\n")))
                       (cond
+                        ((ts-askpass ts)
+                         (tui-handle-askpass-key! ts (str-replace-all norm "\n" "")))
                         ((ts-secret ts)
                          (tui-handle-secret-key! ts (str-replace-all norm "\n" "")))
-                        ((or (ts-jobs-panel ts) (ts-settings ts)) #f)
+                        ((or (ts-jobs-panel ts) (ts-settings ts) (ts-egress-gate ts)) #f)
                         ((ts-model-panel ts)
                          (tui-handle-model-panel-key! ts (str-replace-all norm "\n" " ")))
                         ((ts-picker ts)
@@ -3851,12 +4832,16 @@
                              ((string=? csi "6~") (tui-handle-key! ts 'page-down))
                              ((or (string=? csi "1;5D") (string=? csi "1;3D")) (tui-handle-key! ts 'word-left))
                              ((or (string=? csi "1;5C") (string=? csi "1;3C")) (tui-handle-key! ts 'word-right))
+                             ((string=? csi "Z") (tui-handle-key! ts 'shift-tab))
                              ((string=? csi "1;3A") (tui-handle-key! ts 'alt-up))
                              ((string=? csi "1;3B") (tui-handle-key! ts 'alt-down))
                              ((or (string=? csi "13;2u") (string=? csi "13;5u") (string=? csi "27;2;13~"))
                               (tui-handle-key! ts 'newline))
                              ((or (string=? csi "13;3u") (string=? csi "27;3;13~"))
                               (tui-handle-key! ts 'alt-enter))
+                             ((str-suffix? "u" csi)
+                              (let ((k (parse-kitty-csi csi)))
+                                (when k (tui-handle-key! ts k))))
                              (else #f))
                            (loop)))
                         (else (scan (+ j 1))))))
@@ -3884,8 +4869,10 @@
                         ((or (char=? c1 #\b) (char=? c1 #\B)) (tui-handle-key! ts 'word-left))
                         ((or (char=? c1 #\f) (char=? c1 #\F)) (tui-handle-key! ts 'word-right))
                         ((or (char=? c1 #\d) (char=? c1 #\D)) (tui-handle-key! ts 'alt-d))
-                        ((or (char=? c1 #\t) (char=? c1 #\T)) (tui-handle-key! ts 'alt-t))
+                        ((or (char=? c1 #\m) (char=? c1 #\M)) (tui-handle-key! ts 'alt-m))
                         ((or (char=? c1 #\o) (char=? c1 #\O)) (tui-handle-key! ts 'alt-o))
+                        ((or (char=? c1 #\p) (char=? c1 #\P)) (tui-handle-key! ts 'alt-p))
+                        ((or (char=? c1 #\e) (char=? c1 #\E)) (tui-handle-key! ts 'alt-e))
                         ((or (char=? c1 #\r) (char=? c1 #\R)) (tui-handle-key! ts 'alt-r))
                         ((or (char=? c1 #\h) (char=? c1 #\H)) (tui-handle-key! ts 'alt-h))
                         ((or (char=? c1 #\l) (char=? c1 #\L)) (tui-handle-key! ts 'alt-l)))
@@ -3946,7 +4933,7 @@
     (when (> (cdr (ts-jobs ts)) 0) (add-deadline! (+ now 1000)))
     (when (ts-jobs-panel ts) (add-deadline! (+ now 500)))
     (when (ts-away ts) (add-deadline! (+ now 100)))
-    (when (or (ts-snap ts) (ts-patch-job ts)) (add-deadline! (+ now 50)))
+    (when (or (ts-snap ts) (ts-patch-job ts) (ts-tool-delta-job ts)) (add-deadline! (+ now 50)))
     (when (or (mp-slider-moving? (ts-model-panel ts))
               (tp-slider-moving? (ts-thinking-panel ts)))
       (add-deadline! (+ now 40)))
@@ -4050,7 +5037,8 @@
                (tui-start-llm-turn! ts))
               ((not (cdr (assoc 'ok? res)))
                (tui-append-item! ts (vector 'notice (cdr (assoc 'error res)) #t))
-               (ts-phase-set! ts 'idle))
+               (ts-phase-set! ts 'idle)
+               (tui-run-end! ts #f #t))
               (else
                (let ((text (cdr (assoc 'text res)))
                      (thinking (cdr (assoc 'thinking res)))
@@ -4088,7 +5076,8 @@
           (let* ((ss (ts-session ts))
                  (code (or (sj-exit-code sj) 0))
                  (err? (or (not (= code 0)) (sj-timed-out? sj)))
-                 (formatted (shell-job-format-result sj (ss-dir ss) (ss-cmd-seq ss))))
+                 (formatted (shell-job-format-result sj (ss-dir ss) (ss-cmd-seq ss) (ts-ephemeral-secrets ts))))
+            (ts-ephemeral-secrets-set! ts '())
             (vector-set! it 5 (if err? 'error 'success))
             (vector-set! it 7 err?)
             (vector-set! it 9 (- (now-ms) (sj-start-ms sj)))
@@ -4097,7 +5086,7 @@
             (ts-tool-job-set! ts #f)
             (tui-jobs-look-now! ts)
             (let ((changes (vector-ref (ts-run ts) 6)))
-              (when (string? (vector-ref changes 1)) (tui-snap-start! ts 'after changes)))
+              (when (string? (vector-ref changes 1)) (tui-snap-start! ts 'after changes it)))
             (tui-start-next-tool! ts)))))
     ;; A command you ran yourself (! or !!)
     (when (and (eq? (ts-phase ts) 'shell) (ts-tool-job ts))
@@ -4116,17 +5105,19 @@
             (ts-tool-job-set! ts #f)
             (tui-jobs-look-now! ts)
             (ts-phase-set! ts 'idle)
-            (unless (string=? (vector-ref it 2) "!!")
-              (handle-exceptions exn
-                (tui-append-item! ts (vector 'notice (format "Not added to the transcript: ~A" exn) #t))
-                (let ((ss (tui-ensure-session! ts)))
-                  (tui-take-up-edit! ts ss)       ; the command may have been an edit of the transcript
-                  (ss-cmd-seq-set! ss (+ (ss-cmd-seq ss) 1))
-                  (session-append-user! ss
-                                        (string-append "I ran this myself:\n```\n$ " (sj-command sj) "\n"
-                                                       (shell-job-format-result sj (ss-dir ss) (ss-cmd-seq ss))
-                                                       "\n```")
-                                        #f))))
+            (let ((ephem (ts-ephemeral-secrets ts)))
+              (ts-ephemeral-secrets-set! ts '())
+              (unless (string=? (vector-ref it 2) "!!")
+                (handle-exceptions exn
+                  (tui-append-item! ts (vector 'notice (format "Not added to the transcript: ~A" exn) #t))
+                  (let ((ss (tui-ensure-session! ts)))
+                    (tui-take-up-edit! ts ss)       ; the command may have been an edit of the transcript
+                    (ss-cmd-seq-set! ss (+ (ss-cmd-seq ss) 1))
+                    (session-append-user! ss
+                                          (string-append "I ran this myself:\n```\n$ " (sj-command sj) "\n"
+                                                         (shell-job-format-result sj (ss-dir ss) (ss-cmd-seq ss) ephem)
+                                                         "\n```")
+                                          #f)))))
             (when (tui-has-queued? ts) (tui-dequeue-to-editor! ts))))))
     (tui-changes-tick! ts)
     (tui-asks-tick! ts now)
@@ -4173,12 +5164,12 @@
     (handle-exceptions exn
       (begin
         (leave!)
-        (fprintf (current-error-port) "collar: fatal UI error: ~A\n" exn)
+        (let ((loc (and (condition? exn) (get-condition-property exn 'exn 'location #f))))
+          (fprintf (current-error-port) "collar: fatal UI error~A: ~A\n"
+                   (if loc (string-append " (" (format "~A" loc) ")") "")
+                   (condition->message exn)))
         1)
       (begin
-        (tty-write-all (string-append TERM-ENTER-ALT TERM-NO-AUTOWRAP TERM-BRACKET-ON
-                                      TERM-FOCUS-ON (tui-mouse-enable-seq)
-                                      "\x1b[2J\x1b[H" TERM-CURSOR-HIDE))
         ;; -c / --continue [id] reopen a session; --resume without an id asks which
         (let ((r (cfg-resume cfg)))
           (cond ((eq? r 'pick) (tui-open-resume-picker! ts))
@@ -4186,60 +5177,89 @@
                      (if dir
                          (tui-resume! ts dir)
                          (tui-append-item! ts (vector 'notice "No session to continue." #t)))))))
-        (tui-render-frame! ts)
-        ;; Event loop
-        (let loop ()
-          (unless (or (ts-quit? ts) (positive? (tty-exit-signal)))
-            (let ((nfds 0))
-              (define (add-poll-fd! fd)
-                (when (and (>= fd 0) (< nfds max-fds))
-                  (s32vector-set! fds nfds fd)
-                  (s32vector-set! evs nfds POLLIN)
-                  (set! nfds (+ nfds 1))))
-              ;; fd 0: stdin, unless another program has the terminal and its keys
-              (unless (ts-away ts) (add-poll-fd! 0))
-              ;; SIGWINCH self-pipe
-              (add-poll-fd! winch-fd)
-              ;; Active LLM SSE fd
-              (when (ts-stream ts)
-                (add-poll-fd! (ps-fd (ts-stream ts))))
-              ;; Active shell child fd
-              (when (ts-tool-job ts)
-                (add-poll-fd! (sj-fd (car (ts-tool-job ts)))))
-              (when (ts-snap ts) (add-poll-fd! (sj-fd (vector-ref (ts-snap ts) 0))))
-              (when (ts-patch-job ts) (add-poll-fd! (sj-fd (car (ts-patch-job ts)))))
-              ;; Active OAuth callback listener fd
-              (when (ts-login-session ts)
-                (add-poll-fd! (ls-listen-fd (ts-login-session ts))))
-              ;; Background model catalog fetch fds
-              (when (ts-model-panel ts)
-                (for-each (lambda (cj) (add-poll-fd! (cj-fd cj)))
-                          (mp-catalog-jobs (ts-model-panel ts))))
-              (let ((to (tui-compute-timeout-ms ts)))
-                (sys-poll fds evs revs nfds to))
-              ;; Drain stdin only when poll reports input or hangup
-              (when (and (not (ts-away ts))
-                         (not (= (bitwise-and (s32vector-ref revs 0) (bitwise-ior POLLIN POLLHUP)) 0)))
-                (let read-in ()
-                  (let ((chunk (fd-read-nb 0 4096)))
-                    (cond
-                      ((not chunk) (ts-quit?-set! ts #t))
-                      ((> (string-length chunk) 0)
-                       (ts-in-buf-set! ts (string-append (ts-in-buf ts) chunk))
-                       (read-in))))))
-              (tui-drain-input! ts)
-              ;; The self-pipe wakes poll for both resize and termination.
-              (when (and (sigwinch-drain!) (zero? (tty-exit-signal)))
-                (let ((nsz (tty-size)))
-                  (ts-cols-set! ts (car nsz))
-                  (ts-rows-set! ts (cdr nsz))
-                  (ts-dirty?-set! ts #t)))
-              ;; Tick async streams, shell tool, spinner, catalog refreshes, OAuth & timers
-              (unless (or (ts-quit? ts) (positive? (tty-exit-signal)))
-                (tui-tick-async! ts)
-                (tui-away-tick! ts)
-                (when (and (ts-dirty? ts) (not (ts-away ts))) (tui-render-frame! ts)))
-              (loop))))
+        (tui-render-frame! ts (tui-enter-alt-seq cfg))
+        ;; Event loop (with instant first-snap + 60Hz drag coalescing on SIGWINCH)
+        (let ((last-resize-ms 0)
+              (resize-due-ms #f))
+          (let loop ()
+            (unless (or (ts-quit? ts) (positive? (tty-exit-signal)))
+              (let ((nfds 0))
+                (define (add-poll-fd! fd)
+                  (when (and (>= fd 0) (< nfds max-fds))
+                    (s32vector-set! fds nfds fd)
+                    (s32vector-set! evs nfds POLLIN)
+                    (set! nfds (+ nfds 1))))
+                ;; fd 0: stdin, unless another program has the terminal and its keys
+                (unless (ts-away ts) (add-poll-fd! 0))
+                ;; SIGWINCH self-pipe
+                (add-poll-fd! winch-fd)
+                ;; Active LLM SSE fd
+                (when (ts-stream ts)
+                  (add-poll-fd! (ps-fd (ts-stream ts))))
+                ;; Active shell child fd
+                (when (ts-tool-job ts)
+                  (add-poll-fd! (sj-fd (car (ts-tool-job ts)))))
+                (when (ts-snap ts) (add-poll-fd! (sj-fd (vector-ref (ts-snap ts) 0))))
+                (when (ts-tool-delta-job ts) (add-poll-fd! (sj-fd (car (ts-tool-delta-job ts)))))
+                (when (ts-patch-job ts) (add-poll-fd! (sj-fd (car (ts-patch-job ts)))))
+                ;; Active OAuth callback listener fd
+                (when (ts-login-session ts)
+                  (add-poll-fd! (ls-listen-fd (ts-login-session ts))))
+                ;; Background model catalog fetch fds
+                (when (ts-model-panel ts)
+                  (for-each (lambda (cj) (add-poll-fd! (cj-fd cj)))
+                            (mp-catalog-jobs (ts-model-panel ts))))
+                (let* ((base-to (tui-compute-timeout-ms ts))
+                       (to (if resize-due-ms
+                               (let ((rem (max 1 (- resize-due-ms (now-ms)))))
+                                 (if (or (< base-to 0) (< rem base-to)) rem base-to))
+                               base-to)))
+                  (sys-poll fds evs revs nfds to))
+                ;; Drain stdin only when poll reports input or hangup
+                (when (and (not (ts-away ts))
+                           (not (= (bitwise-and (s32vector-ref revs 0) (bitwise-ior POLLIN POLLHUP)) 0)))
+                  (let read-in ()
+                    (let ((chunk (fd-read-nb 0 4096)))
+                      (cond
+                        ((not chunk) (ts-quit?-set! ts #t))
+                        ((> (string-length chunk) 0)
+                         (ts-in-buf-set! ts (string-append (ts-in-buf ts) chunk))
+                         (read-in))))))
+                (tui-drain-input! ts)
+                ;; The self-pipe wakes poll for both resize and termination.
+                ;; First resize snaps in 0ms; continuous window-drag bursts coalesce at ~60Hz.
+                (let ((now (now-ms)))
+                  (when (and (sigwinch-drain!) (zero? (tty-exit-signal)))
+                    (let ((nsz (tty-size)))
+                      (ts-cols-set! ts (car nsz))
+                      (ts-rows-set! ts (cdr nsz))
+                      (if (>= (- now last-resize-ms) 16)
+                          (begin
+                            (set! last-resize-ms now)
+                            (set! resize-due-ms #f)
+                            (ts-dirty?-set! ts #t))
+                          (set! resize-due-ms (+ last-resize-ms 16)))))
+                  (when (and resize-due-ms (>= now resize-due-ms) (zero? (tty-exit-signal)))
+                    (let ((nsz (tty-size)))
+                      (ts-cols-set! ts (car nsz))
+                      (ts-rows-set! ts (cdr nsz))
+                      (set! last-resize-ms now)
+                      (set! resize-due-ms #f)
+                      (ts-dirty?-set! ts #t))))
+                ;; Tick async streams, shell tool, spinner, catalog refreshes, OAuth & timers
+                (unless (or (ts-quit? ts) (positive? (tty-exit-signal)))
+                  (tui-tick-async! ts)
+                  (tui-away-tick! ts)
+                  (when (and (ts-dirty? ts) (not (ts-away ts)))
+                    ;; Re-check size right before painting so we never draw a superseded drag width.
+                    (when (and (sigwinch-drain!) (zero? (tty-exit-signal)))
+                      (let ((nsz (tty-size)))
+                        (ts-cols-set! ts (car nsz))
+                        (ts-rows-set! ts (cdr nsz))
+                        (set! last-resize-ms (now-ms))
+                        (set! resize-due-ms #f)))
+                    (tui-render-frame! ts)))
+                (loop)))))
         (leave!)
         ;; A job outlives the session that started it. Say so, once, where it will be read.
         (let* ((session (tui-jobs-session ts))
