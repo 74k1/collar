@@ -1617,13 +1617,14 @@
       (ed-history-set! ed (let ((all (append (ed-history ed) (reverse old))))
                             (take all (min 100 (length all))))))))
 
-(define (editor-history-push! ed text private?)
+;; The file gets file-text: pills do not outlive the process, so it has them written out.
+(define (editor-history-push! ed text private? #!optional (file-text text))
   (editor-history-ensure! ed)
   (ed-history-set! ed (cons text (take (ed-history ed) (min 99 (length (ed-history ed))))))
   (unless private?
     (handle-exceptions _ #f
       (when (mkdir-p-mode! (collar-state-dir) #o700)
-        (file-append! (prompt-history-path) (string-append (json->string text) "\n"))))))
+        (file-append! (prompt-history-path) (string-append (json->string file-text) "\n"))))))
 
 (define (editor-history-prev! ed)
   (editor-history-ensure! ed)
@@ -1689,7 +1690,7 @@
 
 ;; Render rail editor rows + cursor screen offset.
 ;; Returns (values rendered-lines-list cursor-row-in-editor cursor-col-in-editor).
-(define (editor-render ed width busy? show-hw-cursor? #!optional (thinking "off") (login-active? #f) (shell-mode #f))
+(define (editor-render ed width busy? show-hw-cursor? #!optional (thinking "off") (login-active? #f) (shell-mode #f) (pill-label #f))
   (let* ((rail-col (cond
                      (busy? 'dim)
                      ((and (string? thinking) (not (string=? thinking "off")))
@@ -1742,8 +1743,10 @@
                  (loop (+ i 1) "" 0 (+ row-idx 1) (or placed? at-cur?))))
               (else
                (receive (cp next) (utf8-decode-at text i)
-                 (let* ((ch (substring text i next))
-                        (cw (max 1 (char-wcwidth cp)))
+                 (let* ((label (and pill-label (pill-char? cp) (pill-label (substring text i next))))
+                        (label (and label (truncate-to-width label inner "…")))
+                        (ch (if label (theme-fg 'accent label) (substring text i next)))
+                        (cw (if label (visible-width label) (max 1 (char-wcwidth cp))))
                         (at-cur? (= i cur))
                         (disp (if (and at-cur? (not show-hw-cursor?))
                                   (string-append "\x1b[7m" ch "\x1b[27m")
@@ -1807,8 +1810,8 @@
                   prev-screen prev-cols prev-rows prev-title dirty? quit?
                   ;; The prompt as a shell, command completion, the run in progress, jobs, change tracking
                   shell-mode comp run jobs vcs snap patch-job
-                  ;; The jobs panel, and long pastes standing folded in the prompt
-                  jobs-panel pastes images secret settings away
+                  ;; The jobs panel, and the pastes and images standing in the prompt
+                  jobs-panel pills secret settings away
                   ;; Focus, progress/pointer VT state, askpass FIFO, egress gate, per-tool deltas & debug telemetry
                   focused? progress-state pointer? askpass ephemeral-secrets
                   egress-gate egress-allowed tool-delta-job active-diff-file
@@ -1883,8 +1886,7 @@
   (snap               ts-snap               ts-snap-set!)         ;; #f | #(job kind changes)
   (patch-job          ts-patch-job          ts-patch-job-set!)    ;; #f | (job . file)
   (jobs-panel         ts-jobs-panel         ts-jobs-panel-set!)   ;; #f | #(index tall?)
-  (pastes             ts-pastes             ts-pastes-set!)       ;; ((note . text) ...), newest first
-  (images             ts-images             ts-images-set!)       ;; (count . (#(marker path label media) ...)) not yet sent
+  (pills              ts-pills              ts-pills-set!)        ;; the pastes and images standing in the prompt, newest first
   (secret             ts-secret             ts-secret-set!)       ;; #f | #(name why request-path typed) while you are asked
   (settings           ts-settings           ts-settings-set!)     ;; #f | (tab-idx . row-idx)
   (away               ts-away               ts-away-set!)         ;; #f | (pid . k): a program that has the terminal
@@ -1921,7 +1923,7 @@
                   "" #f "" #f
                   #f 0 0 #f #t #f
                   #f #f #f (cons 0 0) 'unknown #f #f
-                  #f '() (cons 0 '()) #f #f #f
+                  #f '() #f #f #f
                   #t 'clear #f #f '() #f '() #f #f
                   #f 0.0
                   #f #f #f #f #f))
@@ -3149,27 +3151,96 @@
   (ts-dirty?-set! ts #t))
 
 ;;; ---------------------------------------------------------------------------
-;;; A long paste is one row in the prompt
+;;; Pastes and images in the prompt
 ;;; ---------------------------------------------------------------------------
 
-;; Ten lines or a thousand characters pasted at once become a note that stands for
-;; them. The prompt and the transcript show the note; the model gets the text.
-(define (tui-fold-paste! ts text)
-  (let ((lines (length (str-split-lines text))))
-    (if (or (ts-shell-mode ts) (ts-login-session ts)
-            (and (< lines 10) (< (string-length text) 1000)))
-        text
-        (let* ((seen (ts-pastes ts))
-               (note (string-append "[pasted #" (number->string (+ 1 (length seen))) " · "
-                                    (number->string lines) (if (= lines 1) " line]" " lines]"))))
-          (ts-pastes-set! ts (cons (cons note text) (if (> (length seen) 63) (take seen 63) seen)))
-          note))))
+;; A long paste or an image stands in the prompt as one character from Unicode's
+;; private use plane 16, drawn as its label: a pill. The cursor, deletion and undo take
+;; it as one character, and typing its label does not make one. An entry is
+;; #(char kind number payload media label detail): kind paste or image, the paste's
+;; text or the image's path, the image's media type, and the row that describes it.
+(define (pill-char? cp)
+  (and (>= cp #x100000) (<= cp #x10FFFD)))
 
-(define (tui-unfold-pastes ts text)
-  (let loop ((ps (ts-pastes ts)) (t text))
-    (if (null? ps)
+;; -> the new pill's character, or #f when plane 16 is used up
+(define (tui-pill-add! ts kind payload media detail)
+  (let* ((es (ts-pills ts))
+         (cp (if (null? es) #x100000 (+ 1 (receive (c _) (utf8-decode-at (vector-ref (car es) 0) 0) c))))
+         (last (find (lambda (e) (eq? (vector-ref e 1) kind)) es))
+         (n (if last (+ 1 (vector-ref last 2)) 1))
+         (label (if (eq? kind 'image)
+                    (string-append "[Image #" (number->string n) "]")
+                    (let ((lines (length (str-split-lines (drop-trailing-blank payload)))))
+                      (string-append "[pasted #" (number->string n) " · " (number->string lines)
+                                     (if (= lines 1) " line]" " lines]"))))))
+    (and (pill-char? cp)
+         (let ((ch (utf8-encode-cp cp)))
+           (ts-pills-set! ts (cons (vector ch kind n payload media label detail)
+                                   (if (> (length es) 63) (take es 63) es)))
+           ch))))
+
+(define (tui-pill ts ch)
+  (find (lambda (e) (string=? (vector-ref e 0) ch)) (ts-pills ts)))
+
+(define (tui-pill-label ts ch)
+  (let ((e (tui-pill ts ch)))
+    (and e (vector-ref e 5))))
+
+;; Ten lines or a thousand characters pasted at once stand in the prompt as a pill.
+(define (tui-fold-paste! ts text)
+  (if (or (ts-shell-mode ts) (ts-login-session ts)
+          (and (< (string-length text) 1000) (< (length (str-split-lines text)) 10)))
+      text
+      (or (tui-pill-add! ts 'paste text #f #f) text)))
+
+;; A paste shown as it was: a code block whose fence is longer than any run of
+;; backticks in it.
+(define (paste-code-block text)
+  (let loop ((i 0) (run 0) (most 0))
+    (if (< i (string-length text))
+        (if (char=? (string-ref text i) #\`)
+            (loop (+ i 1) (+ run 1) (max most (+ run 1)))
+            (loop (+ i 1) 0 most))
+        (let ((fence (make-string (max 3 (+ most 1)) #\`)))
+          (string-append "\n" fence "\n" text (if (str-suffix? "\n" text) "" "\n") fence "\n")))))
+
+;; The text with each pill written out as
+;;   label    its label
+;;   model    the paste's text, the image's label (the image goes beside the text)
+;;   editor   the paste's text, the image as [Image #1](path)
+;;   display  the paste in a code block, the image drawn on a line of its own
+;; A character with no entry stays as it is.
+(define (tui-pills-expand ts text form)
+  (let ((len (string-length text)))
+    (let loop ((i 0) (from 0) (acc '()))
+      (if (>= i len)
+          (if (null? acc) text (apply string-append (reverse (cons (substring text from len) acc))))
+          (receive (cp next) (utf8-decode-at text i)
+            (let ((e (and (pill-char? cp) (tui-pill ts (substring text i next)))))
+              (if (not e)
+                  (loop next from acc)
+                  (let* ((label (vector-ref e 5))
+                         (out (cond ((eq? form 'label) label)
+                                    ((eq? (vector-ref e 1) 'paste)
+                                     (if (eq? form 'display) (paste-code-block (vector-ref e 3)) (vector-ref e 3)))
+                                    ((eq? form 'model) label)
+                                    ((eq? form 'editor) (string-append label "(" (vector-ref e 3) ")"))
+                                    (else (string-append "\n!" label "(<" (vector-ref e 3) ">)\n")))))
+                    (loop next next (cons out (cons (substring text from i) acc)))))))))))
+
+;; Back from an editor: what is still written out as the editor form stands as its
+;; pill again.
+(define (tui-pills-fold ts text)
+  (let loop ((es (ts-pills ts)) (t text))
+    (if (null? es)
         t
-        (loop (cdr ps) (str-replace-all t (caar ps) (cdar ps))))))
+        (let ((e (car es)))
+          (loop (cdr es)
+                (str-replace-all t
+                                 (if (eq? (vector-ref e 1) 'paste)
+                                     (vector-ref e 3)
+                                     (string-append (vector-ref e 5) "(" (vector-ref e 3) ")"))
+                                 (vector-ref e 0)))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Settings: 4 idiomatic tabs (Appearance · Transcript · Terminal · Agent & Safety)
@@ -3928,8 +3999,8 @@
 ;;; Images in the prompt
 ;;; ---------------------------------------------------------------------------
 
-;; An image stands in the prompt as a marker, [Image #1], with a row above the prompt
-;; that says what it is. It goes with the message if its marker is still in the text
+;; An image stands in the prompt as a pill, [Image #1], with a row above the prompt
+;; that says what it is. It goes with the message if its pill is still in the text
 ;; when the message is sent.
 (define (tui-attach-image! ts path)
   (let ((size (handle-exceptions _ #f (file-size path)))
@@ -3943,28 +4014,30 @@
                                                    "; an image may be 5 MB at most.")
                                     #t)))
       (else
-       (let* ((n (+ 1 (car (ts-images ts))))
-              (marker (string-append "[Image #" (number->string n) "]"))
-              (dims (image-dimensions (or (file-head path 65536) "")))
-              (label (string-append (pathname-strip-directory path) " · " (fmt-bytes size)
-                                    (if dims
-                                        (string-append " · " (number->string (car dims)) "×" (number->string (cdr dims)))
-                                        ""))))
-         (ts-images-set! ts (cons n (cons (vector marker path label media) (cdr (ts-images ts)))))
-         (editor-insert! (ts-editor ts) marker)
-         (ts-dirty?-set! ts #t))))))
+       (let* ((dims (image-dimensions (or (file-head path 65536) "")))
+              (detail (string-append (pathname-strip-directory path) " · " (fmt-bytes size)
+                                     (if dims
+                                         (string-append " · " (number->string (car dims)) "×" (number->string (cdr dims)))
+                                         "")))
+              (ch (tui-pill-add! ts 'image path media detail)))
+         (if ch
+             (begin
+               (editor-insert! (ts-editor ts) ch)
+               (ts-dirty?-set! ts #t))
+             (tui-flash! ts "no room for another attachment" 1400)))))))
 
 ;; One row per image in the prompt, and one more when the model's catalog says it
 ;; reads no images. The row follows a model switch, so it shows before enter.
 (define (render-image-rows ts width)
   (let* ((text (ed-text (ts-editor ts)))
-         (rows (filter-map (lambda (im)
-                             (and (str-contains? text (vector-ref im 0))
+         (rows (filter-map (lambda (e)
+                             (and (eq? (vector-ref e 1) 'image)
+                                  (str-contains? text (vector-ref e 0))
                                   (truncate-to-width
-                                   (string-append (gutter-pad) (theme-fg 'accent "▣") " " (theme-fg 'muted (vector-ref im 0))
-                                                  " " (theme-fg 'dim (vector-ref im 2)))
+                                   (string-append (gutter-pad) (theme-fg 'accent "▣") " " (theme-fg 'muted (vector-ref e 5))
+                                                  " " (theme-fg 'dim (vector-ref e 6)))
                                    width "…")))
-                           (reverse (cdr (ts-images ts)))))
+                           (reverse (ts-pills ts))))
          (ss (ts-session ts)))
     (if (and (pair? rows) ss (eq? (me-images (ss-model-entry ss)) #f))
         (append rows
@@ -4038,23 +4111,20 @@
           (tui-absorb-shell-prefix! ts))))
   (ts-dirty?-set! ts #t))
 
-;; The images whose markers are in this message, read and encoded. They stop pending.
+;; The images whose pills are in this message, read and encoded.
 (define (tui-take-images! ts ss text)
-  (let* ((pending (cdr (ts-images ts)))
-         (mine (filter (lambda (im) (str-contains? text (vector-ref im 0))) pending)))
-    (ts-images-set! ts (cons (car (ts-images ts)) (filter (lambda (im) (not (memq im mine))) pending)))
-    (if (null? mine)
-        '()
-        (filter-map (lambda (im)
-                      (let ((bytes (handle-exceptions _ #f (read-file-string (vector-ref im 1)))))
-                        (if bytes
-                            (cons (vector-ref im 3) (base64-encode bytes))
-                            (begin
-                              (tui-append-item! ts (vector 'notice (string-append "Could not read `" (vector-ref im 1) "`.") #t))
-                              #f))))
-                    (reverse mine)))))
+  (filter-map (lambda (e)
+                (and (eq? (vector-ref e 1) 'image)
+                     (str-contains? text (vector-ref e 0))
+                     (let ((bytes (handle-exceptions _ #f (read-file-string (vector-ref e 3)))))
+                       (if bytes
+                           (cons (vector-ref e 4) (base64-encode bytes))
+                           (begin
+                             (tui-append-item! ts (vector 'notice (string-append "Could not read `" (vector-ref e 3) "`.") #t))
+                             #f)))))
+              (reverse (ts-pills ts))))
 
-;; Your message: shown as you see it, sent with its pastes in full and its images.
+;; Your message: shown and sent with its pastes in full and its images.
 ;; The transcript is a file, and you may edit it as the model may: with !, or from
 ;; another terminal. What is on disk when you next say something is what collar goes on
 ;; with. An edit that is not a transcript is put back, and you are told.
@@ -4078,8 +4148,8 @@
 
 (define (tui-send-user! ts ss text)
   (tui-take-up-edit! ts ss)
-  (tui-append-item! ts (vector 'user text #f))
-  (session-append-user! ss (tui-unfold-pastes ts text) #t (tui-take-images! ts ss text)))
+  (tui-append-item! ts (vector 'user (str-trim (tui-pills-expand ts text 'display)) #f))
+  (session-append-user! ss (tui-pills-expand ts text 'model) #t (tui-take-images! ts ss text)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The prompt in your editor
@@ -4131,7 +4201,7 @@
          (dir (collar-state-dir))
          (path (make-pathname dir (string-append "prompt-" (number->string (sys-getpid)) ".md"))))
     (if (not (and (mkdir-p-mode! dir #o700)
-                  (handle-exceptions _ #f (begin (write-file-atomic! path (ed-text ed) #o600) #t))))
+                  (handle-exceptions _ #f (begin (write-file-atomic! path (tui-pills-expand ts (ed-text ed) 'editor) #o600) #t))))
         (tui-append-item! ts (vector 'notice "Could not write the prompt to a file for the editor." #t))
         (tui-lend-terminal!
          ts
@@ -4140,7 +4210,7 @@
            (let ((text (handle-exceptions _ #f (read-file-string path))))
              (handle-exceptions _ #f (delete-file path))
              (if (and (= rc 0) text)
-                 (let ((t (drop-trailing-blank text)))
+                 (let ((t (tui-pills-fold ts (drop-trailing-blank text))))
                    (ed-text-set! ed t)
                    (ed-cursor-set! ed (string-length t))
                    (tui-absorb-shell-prefix! ts))
@@ -4954,7 +5024,6 @@
        (tui-cancel-active! ts #t)
        (ts-last-dir-set! ts (tui-saved-dir ts))
        (ts-session-set! ts #f)
-       (ts-images-set! ts (cons 0 '()))
        (ts-items-set! ts '())
        (ts-flips-set! ts '())
        (tui-clear-selection! ts)
@@ -4994,7 +5063,7 @@
       ((and mode (not (eq? (ts-phase ts) 'idle)))
        (tui-flash! ts "a command is running" 1400))
       (else
-       (editor-history-push! ed text (eq? mode 'private))
+       (editor-history-push! ed text (eq? mode 'private) (tui-pills-expand ts text 'editor))
        (ed-hist-idx-set! ed -1)
        (ed-undo-set! ed '())
        (ed-typing?-set! ed #f)
@@ -5007,7 +5076,7 @@
        (tui-clear-selection! ts)
        (cond
          (mode
-          (tui-run-user-shell! ts typed (eq? mode 'private)))
+          (tui-run-user-shell! ts (tui-pills-expand ts typed 'model) (eq? mode 'private)))
          ((str-prefix? "/" text)
           (tui-handle-slash! ts text))
          ((ts-login-session ts)
@@ -5393,7 +5462,8 @@
     ((ts-picker ts)
      (values (picker-render (ts-picker ts) cols (max 5 (- rows 2)) now) #f #f))
     (else
-     (let* ((qrows (render-queued-rail-rows (ts-steer-queue ts) (ts-followup-queue ts)
+     (let* ((qrows (render-queued-rail-rows (map (lambda (s) (tui-pills-expand ts s 'label)) (ts-steer-queue ts))
+                                            (map (lambda (s) (tui-pills-expand ts s 'label)) (ts-followup-queue ts))
                                             cols (max 3 (quotient rows 3))))
             (matches (tui-completions ts))
             (crows (if (null? matches)
@@ -5406,7 +5476,8 @@
                           (cfg-show-hardware-cursor (ts-cfg ts))
                           (or (cfg-thinking (ts-cfg ts)) "off")
                           (and (ts-login-session ts) #t)
-                          (ts-shell-mode ts))
+                          (ts-shell-mode ts)
+                          (lambda (ch) (tui-pill-label ts ch)))
          (let* ((sep (dock-separator-row cols))
                 (body (append qrows crows ed-lines))
                 (styled (if (eq? *panel-style* 'recessed) (wrap-panel-chrome body cols) body)))

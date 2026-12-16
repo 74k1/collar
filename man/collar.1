@@ -498,7 +498,9 @@ Write the prompt in
 .Ev VISUAL
 or
 .Ev EDITOR .
-What is in the prompt goes there, and what the editor leaves comes back.
+What is in the prompt goes there, a paste as its text and an image as
+.Li [Image #1](path) ,
+and what the editor leaves comes back, those as pills again.
 The run goes on behind it.
 .It Down
 In an empty prompt: the session's jobs.
@@ -763,10 +765,11 @@ or
 .Xr xclip 1 ) ,
 and a pasted or dropped path of a PNG, JPEG, GIF or WebP file is taken as the
 file.
-Either leaves a marker in the prompt,
+Either leaves a pill in the prompt,
 .Li [Image #1] ,
 and a row above it with the file's name, size and dimensions.
-The image is sent if its marker is still in the text.
+The image is sent if its pill is still in the text.
+Typing the label does not make a pill.
 It enters the transcript as a native image block, so the model can remove it
 again.
 An image may be 5 MB at most.
@@ -776,9 +779,12 @@ Anthropic, OpenRouter and codex say which models read images; OpenAI's model
 list and the servers that copy it do not, and get no row.
 .Ss Pastes
 Ten lines or a thousand characters pasted at once stand in the prompt as one
-note,
+pill,
 .Li [pasted #1 \(md 212 lines] .
-The model receives the text; the prompt and the transcript show the note.
+A pill is one character to the cursor, deletion and undo.
+The model receives the text.
+The transcript shows the paste in a code block and an image drawn on a line of
+its own.
 .Ss Shell mode
 .Sq \&!
 at the start of the prompt turns the prompt into your shell: the line is a

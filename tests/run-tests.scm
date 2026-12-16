@@ -225,6 +225,8 @@
   (string-append (theme-fg 'purple "set!") (theme-fg 'dim "; ok")))
 (let ((src "const s = \"猫 // α\"; // 1234567890"))
   (check-equal "copy rejoins coloured UTF-8 code" (cdr (copy-all (string-append "```js\n" src "\n```") 16)) src))
+(check-equal "a longer fence keeps a shorter one as code" (cdr (copy-all "````\na\n```\nb\n````" 40)) "a\n```\nb")
+(check-equal "a closing fence is backticks alone" (cdr (copy-all "```\na\n```js\n```" 40)) "a\n```js")
 
 ;; `lines`-framed code block
 (let* ((code-src "const demo = { description: \"a deliberately long line with spaces at the breaks\", ok: true };")
@@ -1896,11 +1898,38 @@
          (ts (tui-state-new cfg 80 24 #f))
          (long (str-join (make-list 12 "line") "\n")))
     (check-equal "a short paste is itself" (tui-fold-paste! ts "one\ntwo") "one\ntwo")
-    (let ((note (tui-fold-paste! ts long)))
-      (check-equal "a long paste is a note" note "[pasted #1 · 12 lines]")
-      (check-equal "the model gets the text the note stands for"
-                   (tui-unfold-pastes ts (string-append "see " note " please"))
-                   (string-append "see " long " please")))
+    (check-equal "a paste's last newline is not a line" (tui-pill-label ts (tui-fold-paste! ts (string-append long "\n"))) "[pasted #1 · 12 lines]")
+    (let* ((pill (tui-fold-paste! ts long))
+           (img (string-append (create-temporary-directory) "/shot.png"))
+           (_ (write-file-atomic! img "\x89PNG pixels" #o600))
+           (ipill (tui-pill-add! ts 'image img "image/png" "shot.png · 12 B"))
+           (ed (ts-editor ts))
+           (msg (string-append "see " pill " and " ipill)))
+      (check-equal "a long paste is one character" (string-length pill) 4)
+      (check-equal "which the prompt draws as its label" (tui-pill-label ts pill) "[pasted #2 · 12 lines]")
+      (check-equal "the model gets the text and the image's label"
+                   (tui-pills-expand ts msg 'model) (string-append "see " long " and [Image #1]"))
+      (check-equal "typing a label is not a pill"
+                   (tui-pills-expand ts "see [pasted #1 · 12 lines]" 'model) "see [pasted #1 · 12 lines]")
+      (check-equal "an editor gets the text and the image's file"
+                   (tui-pills-expand ts msg 'editor) (string-append "see " long " and [Image #1](" img ")"))
+      (check-equal "and what comes back from it is pills again"
+                   (tui-pills-fold ts (tui-pills-expand ts msg 'editor)) msg)
+      (check-equal "the transcript shows the paste in a code block and the image on its own line"
+                   (tui-pills-expand ts msg 'display)
+                   (string-append "see \n```\n" long "\n```\n and \n![Image #1](<" img ">)\n"))
+      (check-true "a fence is longer than any run of backticks in the paste"
+                  (str-prefix? "\n````\n" (paste-code-block "a\n```\nb")))
+      (check-equal "an image goes with a message that has its pill"
+                   (map car (tui-take-images! ts #f msg)) '("image/png"))
+      (check-equal "and not with one that only names it"
+                   (tui-take-images! ts #f "see [Image #1]") '())
+      (editor-insert! ed msg)
+      (receive (rows r c) (editor-render ed 80 #f #t "off" #f #f (lambda (ch) (tui-pill-label ts ch)))
+        (check-true "the prompt draws the pills as labels"
+                    (str-contains? (strip-terminal-sequences (car rows)) "see [pasted #2 · 12 lines] and [Image #1]")))
+      (editor-backspace! ed)
+      (check-equal "one backspace takes a pill away" (ed-text ed) (string-append "see " pill " and ")))
     (ed-history-set! (ts-editor ts) '("! make test" "hello" "!! cat .env" "! make build"))
     (check-equal "tab in shell mode finds the newest command that starts so" (tui-shell-history-match ts "make") "make test")
     (check-equal "also one that was kept from the model" (tui-shell-history-match ts "cat") "cat .env")
@@ -1937,12 +1966,12 @@
     (let* ((cfg (load-config '()))
            (ts (tui-state-new cfg 80 24 #f)))
       (tui-attach-image! ts png)
-      (check-equal "an attached image stands in the prompt as a marker" (ed-text (ts-editor ts)) "[Image #1]")
+      (check-equal "an attached image stands in the prompt as a pill" (tui-pills-expand ts (ed-text (ts-editor ts)) 'label) "[Image #1]")
       (check-true "and a row above the prompt says what it is"
                   (str-contains? (strip-terminal-sequences (car (render-image-rows ts 80)))
                                  "[Image #1] shot one.png · 28 B · 1280×720"))
       (ed-text-set! (ts-editor ts) "")
-      (check-equal "an image whose marker was deleted is not shown" (render-image-rows ts 80) '())))
+      (check-equal "an image whose pill was deleted is not shown" (render-image-rows ts 80) '())))
   (let ((c (user-content-with-images 'anthropic "see" '(("image/png" . "QUJD")))))
     (check-equal "anthropic gets an image block before the text" (json-alist-ref (vector-ref c 0) "type" #f) "image")
     (check-equal "with its media type"

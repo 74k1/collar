@@ -1243,6 +1243,11 @@
                     (and (> e (+ start 8)) e)))
               (loop (+ j 1)))))))
 
+;; How many backticks begin s.
+(define (md-backtick-run s)
+  (let loop ((i 0))
+    (if (and (< i (string-length s)) (char=? (string-ref s i) #\`)) (loop (+ i 1)) i)))
+
 ;; A line that is only an image, ![alt](target), the target perhaps in <> or with a
 ;; "title" after it. -> (alt . target) or #f
 (define (md-image-line trimmed)
@@ -1665,12 +1670,15 @@
               ;; Blank line
               ((string=? trimmed "")
                (loop (+ i 1) (cons "" acc)))
-              ;; Fenced code block ```lang
+              ;; Fenced code block ```lang, closed by a line of at least as many backticks
               ((str-prefix? "```" (str-trim-left line))
                (let* ((tl (str-trim-left line))
-                      (lang (str-trim (substring tl 3))))
+                      (k (md-backtick-run tl))
+                      (lang (str-trim (substring tl k))))
                  (let scan ((j (+ i 1)) (cacc '()))
-                   (if (or (>= j n) (str-prefix? "```" (str-trim-left (vector-ref lines j))))
+                   (if (or (>= j n)
+                           (let ((c (str-trim (vector-ref lines j))))
+                             (and (>= (string-length c) k) (= (md-backtick-run c) (string-length c)))))
                        (let* ((code-txt (str-join (reverse cacc) "\n"))
                               (rendered (md-render-code-block lang code-txt inner))
                               (next-i (if (< j n) (+ j 1) j))
