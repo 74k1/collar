@@ -4689,9 +4689,10 @@
          (meter
           (if (not ss)
               '()
-              (let* ((win (model-default-ctx-window model-id))
+              (let* ((win (or (ss-ctx-window ss) 0))
                      (ctx-tok (ss-context-tokens ss))
-                     (pct (if (> win 0) (* (/ ctx-tok win) 100.0) 0.0))
+                     ;; A request that went through shows the window is at least that big
+                     (pct (if (and (> win 0) (<= ctx-tok win)) (* (/ ctx-tok win) 100.0) 0.0))
                      (ctx-col (cond ((> pct 90.0) 'error) ((> pct 70.0) 'warning) (else 'dim)))
                      (cost (ss-total-cost ss))
                      (budget (ss-budget ss))

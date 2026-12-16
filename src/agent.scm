@@ -165,7 +165,8 @@
                       shell-name start-ms turn-count items-vec last-hash prev-items-vec
                       context-tokens total-in total-cached total-out total-cost
                       cmd-seq interactive? name named? created budget
-                      forked-from tree-head tree-next-id tree-nodes tree-pending tree-edited? prev-tree-head)
+                      forked-from tree-head tree-next-id tree-nodes tree-pending tree-edited? prev-tree-head
+                      ctx-window)
   session-state?
   (dir             ss-dir)
   (transcript-path ss-transcript-path)
@@ -199,7 +200,8 @@
   (tree-nodes      ss-tree-nodes      ss-tree-nodes-set!)
   (tree-pending    ss-tree-pending    ss-tree-pending-set!)
   (tree-edited?    ss-tree-edited?    ss-tree-edited?-set!)
-  (prev-tree-head  ss-prev-tree-head  ss-prev-tree-head-set!))
+  (prev-tree-head  ss-prev-tree-head  ss-prev-tree-head-set!)
+  (ctx-window      ss-ctx-window      ss-ctx-window-set!))   ;; tokens, as the model catalog gives them
 
 (define (session-over-budget? ss)
   (let ((b (ss-budget ss)))
@@ -312,7 +314,7 @@
                           (cfg-shell cfg) (now-ms) 0 (vector) #f (vector)
                           0 0 0 0 0.0
                           0 interactive? "" #f (now-epoch) (cfg-budget cfg)
-                          #f 0 1 '() #f #f 0))))
+                          #f 0 1 '() #f #f 0 (model-ctx-window provider model)))))
 
 ;; Strip provider/model-bound thinking signatures when changing model or provider mid-session.
 (define (strip-anthropic-thinking-blocks items-vec)
@@ -343,6 +345,7 @@
       (ss-provider-set! ss provider)
       (ss-extra-headers-set! ss extra-hdrs)
       (ss-thinking-set! ss (cfg-resolve-thinking! cfg provider model))
+      (ss-ctx-window-set! ss (model-ctx-window provider model))
       (cond
         ((and (not (eq? (proto-schema-family old-proto) (proto-schema-family proto)))
               (> (vector-length (ss-items-vec ss)) 0))
@@ -488,7 +491,7 @@
                                           0 0 0 0 0.0
                                           0 interactive? (meta-str meta "name") (eq? (json-alist-ref meta "named" #f) #t)
                                           (meta-int meta "created" (now-epoch)) (cfg-budget cfg)
-                                          ff 0 1 '() #f #f 0)))
+                                          ff 0 1 '() #f #f 0 (model-ctx-window provider model))))
              (ss-context-tokens-set! ss (meta-int meta "context" 0))
              (ss-total-in-set! ss (meta-int meta "in" 0))
              (ss-total-cached-set! ss (meta-int meta "cached" 0))
