@@ -166,7 +166,7 @@
                       context-tokens total-in total-cached total-out total-cost
                       cmd-seq interactive? name named? created budget
                       forked-from tree-head tree-next-id tree-nodes tree-pending tree-edited? prev-tree-head
-                      ctx-window)
+                      ctx-window moved?)
   session-state?
   (dir             ss-dir)
   (transcript-path ss-transcript-path)
@@ -201,7 +201,8 @@
   (tree-pending    ss-tree-pending    ss-tree-pending-set!)
   (tree-edited?    ss-tree-edited?    ss-tree-edited?-set!)
   (prev-tree-head  ss-prev-tree-head  ss-prev-tree-head-set!)
-  (ctx-window      ss-ctx-window      ss-ctx-window-set!))   ;; tokens, as the model catalog gives them
+  (ctx-window      ss-ctx-window      ss-ctx-window-set!)    ;; tokens, as the model catalog gives them
+  (moved?          ss-moved?          ss-moved?-set!))       ;; /tree moved the conversation; the next prompt says so
 
 (define (session-over-budget? ss)
   (let ((b (ss-budget ss)))
@@ -314,7 +315,7 @@
                           (cfg-shell cfg) (now-ms) 0 (vector) #f (vector)
                           0 0 0 0 0.0
                           0 interactive? "" #f (now-epoch) (cfg-budget cfg)
-                          #f 0 1 '() #f #f 0 (model-ctx-window provider model)))))
+                          #f 0 1 '() #f #f 0 (model-ctx-window provider model) #f))))
 
 ;; Strip provider/model-bound thinking signatures when changing model or provider mid-session.
 (define (strip-anthropic-thinking-blocks items-vec)
@@ -491,7 +492,7 @@
                                           0 0 0 0 0.0
                                           0 interactive? (meta-str meta "name") (eq? (json-alist-ref meta "named" #f) #t)
                                           (meta-int meta "created" (now-epoch)) (cfg-budget cfg)
-                                          ff 0 1 '() #f #f 0 (model-ctx-window provider model))))
+                                          ff 0 1 '() #f #f 0 (model-ctx-window provider model) #f)))
              (ss-context-tokens-set! ss (meta-int meta "context" 0))
              (ss-total-in-set! ss (meta-int meta "in" 0))
              (ss-total-cached-set! ss (meta-int meta "cached" 0))
@@ -738,7 +739,8 @@
     (let* ((doc `(("version" . 1)
                   ("head" . ,(ss-tree-head ss))
                   ("next_id" . ,(ss-tree-next-id ss))
-                  ("nodes" . ,(list->vector (map tree-node->json (ss-tree-nodes ss))))))
+                  ("nodes" . ,(list->vector (map tree-node->json (ss-tree-nodes ss))))
+                  ,@(if (ss-moved? ss) '(("moved" . #t)) '())))
            (s (string-append (json->string doc) "\n")))
       (write-file-atomic! (session-tree-path ss) s #o600))))
 
@@ -775,6 +777,7 @@
                 (ss-tree-nodes-set! ss nodes)
                 (ss-tree-head-set! ss head)
                 (ss-tree-next-id-set! ss next-id)
+                (ss-moved?-set! ss (eq? (json-alist-ref parsed "moved" #f) #t))
                 (unless (equal? recon (ss-items-vec ss))
                   (session-tree-push! ss 'edit "transcript edited" #f #f #t (ss-items-vec ss))))
               (receive (snodes shead snext) (tree-synthesize-from-items (ss-proto ss) (ss-items-vec ss))
@@ -819,6 +822,8 @@
            (ss-tree-pending-set! ss #f)
            (ss-tree-edited?-set! ss #f)
            (ss-tree-head-set! ss target-id)
+           (ss-moved?-set! ss #t)
+           (ss-context-tokens-set! ss 0)
            (session-write-transcript! ss)
            (if (not (eq? adapted items))
                (session-tree-push! ss 'edit (string-append "converted for " (ss-model ss)) #f #f #t adapted)
@@ -898,7 +903,8 @@
                 (tree-doc `(("version" . 1)
                             ("head" . ,target-id)
                             ("next_id" . ,next-id)
-                            ("nodes" . ,(list->vector (map tree-node->json chain)))))
+                            ("nodes" . ,(list->vector (map tree-node->json chain)))
+                            ,@(if (= target-id (ss-tree-head ss)) '() '(("moved" . #t)))))
                 (new-meta
                  `(("id" . ,new-id)
                    ("name" . ,(ss-name ss))
@@ -1060,28 +1066,34 @@
 
 ;; A session is named after the first thing you ask. A command you ran yourself is not that.
 ;; images: ((media-type . base64) ...), carried in the provider's own form.
+;; Said once, after the prompt that follows a move in /tree.
+(define moved-text
+  "[harness] The conversation was moved to another point in its history. Files on disk were not changed with it, so they can differ from what the conversation shows.")
+
 (define (session-append-user! ss text #!optional (names? #t) (images '()) (record-tree? #t))
   (when (and names? (string=? (ss-name ss) ""))
     (let ((ls (str-split-lines (str-trim text))))
       (when (pair? ls) (ss-name-set! ss (truncate-to-width (car ls) 60 "")))))
-  (let ((item
+  (let* ((sent (if (and record-tree? (ss-moved? ss)) (string-append text "\n\n" moved-text) text))
+         (item
          (case (ss-proto ss)
            ((anthropic claude-code)
             `(("role" . "user")
-              ("content" . ,(if (null? images) text (user-content-with-images (ss-proto ss) text images)))))
+              ("content" . ,(if (null? images) sent (user-content-with-images (ss-proto ss) sent images)))))
            ((openai-responses codex)
             `(("type" . "message") ("role" . "user")
               ("content" . ,(if (null? images)
-                                (vector `(("type" . "input_text") ("text" . ,text)))
-                                (user-content-with-images (ss-proto ss) text images)))))
+                                (vector `(("type" . "input_text") ("text" . ,sent)))
+                                (user-content-with-images (ss-proto ss) sent images)))))
            (else
             `(("role" . "user")
-              ("content" . ,(if (null? images) text (user-content-with-images (ss-proto ss) text images))))))))
+              ("content" . ,(if (null? images) sent (user-content-with-images (ss-proto ss) sent images))))))))
     (when (> (vector-length (ss-prev-items-vec ss)) 0)
       (ss-prev-items-vec-set! ss (vec-append-list (ss-prev-items-vec ss) (list item))))
     (ss-items-vec-set! ss (vec-append-list (ss-items-vec ss) (list item)))
     (session-write-transcript! ss)
     (when record-tree?
+      (ss-moved?-set! ss #f)
       (session-tree-push! ss 'user (tree-one-line text 160) text #f #f (vector item)))))
 
 (define (session-append-assistant! ss text thinking tool-calls #!optional (thinking-blocks '()))

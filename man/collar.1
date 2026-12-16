@@ -583,6 +583,8 @@ user prompt rewinds before it and loads its text into the editor; previous
 branches stay in
 .Pa tree.json ) ;
 Ctrl+F forks from the selected turn into a new standalone session.
+Files on disk do not move with the conversation; the next prompt tells the
+model so.
 .It /name Op Ar text
 Name this session, or print its id and name.
 .It /clear , /new

@@ -2750,6 +2750,8 @@
       (check-true "rewinding past Freehand edit restores pre-edit transcript"
                   (and (session-tree-checkout! ss 5)
                        (str-contains? (json->string (ss-items-vec ss)) "Added test_farbfeld.zig.")))
+      (check-true "moving in /tree marks the session moved and the context size unknown"
+                  (and (ss-moved? ss) (= (ss-context-tokens ss) 0)))
       ;; Ctrl+F in /tree forks from selected tool node (node 2) into a brand-new standalone session!
       (tui-handle-slash! ts "/tree")
       (tui-handle-key! ts "ls -a")
@@ -2765,7 +2767,20 @@
                      (vector-length (ss-items-vec forked)) 3)
         ;; Original session on disk stayed untouched at head 5
         (let ((reloaded-orig (session-load! cfg orig-dir #t)))
-          (check-equal "original session remains untouched at head 5" (ss-tree-head reloaded-orig) 5)))
+          (check-equal "original session remains untouched at head 5" (ss-tree-head reloaded-orig) 5))
+        (check-true "a fork from an earlier turn starts moved" (ss-moved? forked))
+        (session-append-user! forked "next")
+        (let ((items (ss-items-vec forked)))
+          (check-true "the prompt after a move tells the model the files did not move"
+                      (str-contains? (json->string (vector-ref items (- (vector-length items) 1)))
+                                     "Files on disk were not changed"))
+          (check-true "the model is told once" (not (ss-moved? forked)))
+          (check-equal "the tree keeps the prompt as typed" (tn-text (last (ss-tree-nodes forked))) "next")
+          (check-equal "the screen shows the prompt as typed"
+                       (vector-ref (last (filter (lambda (it) (eq? (vector-ref it 0) 'user))
+                                                 (transcript->display-items items "bash")))
+                                   1)
+                       "next")))
       ;; Old session without tree.json synthesizes linear tree across wire families
       (for-each
        (lambda (proto items expected-kinds)
