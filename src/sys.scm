@@ -1570,14 +1570,26 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
 
 ;; FNV-1a 32-bit string hash (used for transcript change detection and table IDs)
 (define (fnv1a-hash str)
-  (let ((len (string-length str)))
-    (let loop ((i 0) (h #x811c9dc5))
-      (if (= i len)
-          h
-          (let* ((b (char->integer (string-ref str i)))
-                 (x (bitwise-xor h b))
-                 (m (bitwise-and (* x #x01000193) #xffffffff)))
-            (loop (+ i 1) m))))))
+  ((foreign-lambda* unsigned-integer32 ((scheme-object s) (long len))
+     "const unsigned char *p = (const unsigned char *)C_c_string(s);
+      uint32_t h = 0x811c9dc5u;
+      for (long i = 0; i < len; i++) { h ^= p[i]; h *= 0x01000193u; }
+      C_return(h);")
+   str (string-length str)))
+
+;; Where `sub` begins in `str` at or after `start`, or -1. The caller bounds `start`.
+(define string-search-from
+  (foreign-lambda* long ((scheme-object s) (long slen) (scheme-object sub) (long nlen) (long start))
+    "const char *h = C_c_string(s);
+     const char *p = memmem(h + start, slen - start, C_c_string(sub), nlen);
+     C_return(p ? p - h : -1);"))
+
+;; The first byte at or after `i` that JSON writes as an escape, or `len`.
+(define json-plain-run-end
+  (foreign-lambda* long ((scheme-object s) (long i) (long len))
+    "const unsigned char *p = (const unsigned char *)C_c_string(s);
+     while (i < len && p[i] >= 0x20 && p[i] != 0x22 && p[i] != 0x5c) i++;
+     C_return(i);"))
 
 (define (fnv1a-hex str)
   (number->string (fnv1a-hash str) 16))
