@@ -181,6 +181,23 @@ static int run_smoke(char **argv) {
         goto fail;
     }
 
+    /* A change of height alone: the terminal has moved its rows, so every row is drawn again */
+    ws.ws_row = 34;
+    ioctl(master, TIOCSWINSZ, &ws);
+    len = 0; buf[0] = '\0';
+    if (!read_until(master, buf, 262144, &len, "\x1b[?2026l", 2000)) {
+        fprintf(stderr, "smoke FAIL: no redraw after a change of height alone\n");
+        goto fail;
+    }
+    for (int r = 1; r <= 34; r++) {
+        char at[16];
+        snprintf(at, sizeof at, "\x1b[%d;1H", r);
+        if (!strstr(buf, at)) {
+            fprintf(stderr, "smoke FAIL: row %d was not drawn again after a change of height alone\n", r);
+            goto fail;
+        }
+    }
+
     /* Send /help to populate transcript with copyable Markdown text */
     len = 0; buf[0] = '\0';
     write_all(master, "/help\r");

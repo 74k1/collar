@@ -4848,7 +4848,6 @@
              (bg (if use-bg? (theme-code 'bg #t) ""))
              (base (string-append fg bg))
              (reset-base (if (or use-fg? use-bg?) (string-append "\x1b[0m" base) "\x1b[0m"))
-             (prev-len (if prev (vector-length prev) 0))
              (same-cols? (and prev (= (ts-prev-cols ts) cols)))
              (full? (or (not prev) (not same-cols?) (not (= (ts-prev-rows ts) rows))))
              (need-clear? (or (not prev) (and use-bg? (not same-cols?))))
@@ -4866,8 +4865,7 @@
                   (do ((r 0 (+ r 1)))
                       ((= r rows))
                     (let ((line (vector-ref screen r)))
-                      (when (or (not same-cols?)
-                                (>= r prev-len)
+                      (when (or full?
                                 (not (string=? line (vector-ref prev r))))
                         (display "\x1b[" out)
                         (display (+ r 1) out)
