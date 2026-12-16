@@ -3400,28 +3400,52 @@
                 (reverse (cdr (ts-images ts))))))
 
 ;; Ctrl+V: the image on the clipboard, if there is one, becomes a file and is attached.
-(define (tui-paste-clipboard-image! ts)
+;; Otherwise the text on it is pasted as the terminal would paste it. The text never
+;; goes to disk.
+(define (tui-paste-clipboard! ts)
   (let* ((wl (get-environment-variable "WAYLAND_DISPLAY"))
-         (tool (cond ((and wl (> (string-length wl) 0) (find-in-path "wl-paste")) "wl-paste --type image/png")
-                     ((find-in-path "xclip") "xclip -selection clipboard -t image/png -o")
-                     (else #f)))
+         (wl? (and wl (> (string-length wl) 0) (find-in-path "wl-paste")))
+         (x? (and (not wl?) (find-in-path "xclip")))
          (dir (make-pathname (if (ts-session ts) (ss-dir (ts-session ts)) (collar-state-dir)) "images"))
-         (path (make-pathname dir (string-append "clipboard-" (number->string (now-ms)) ".png"))))
+         (path (make-pathname dir (string-append "clipboard-" (number->string (now-ms)) ".png")))
+         (run (lambda (command env)
+                (let ((sj (shell-job-start! "clipboard" "sh" command 3 env)))
+                  (let wait () (unless (shell-job-pump! sj) (sleep-ms 15) (wait)))
+                  sj))))
     (cond
-      ((not tool)
+      ((not (or wl? x?))
        (tui-flash! ts "no wl-paste or xclip to read the clipboard with" 2000))
       ((not (mkdir-p-mode! dir #o700))
        (tui-flash! ts "nowhere to keep the image" 1600))
+      ((let ((sj (run (string-append (if wl? "wl-paste --type image/png" "xclip -selection clipboard -t image/png -o")
+                                     " > \"$COLLAR_CLIPBOARD_FILE\" 2>/dev/null")
+                      `(("COLLAR_CLIPBOARD_FILE" . ,path)))))
+         (and (eqv? (sj-exit-code sj) 0)
+              (> (or (handle-exceptions _ 0 (file-size path)) 0) 0)))
+       (tui-attach-image! ts path))
       (else
-       (let ((sj (shell-job-start! "clipboard" "sh" (string-append tool " > \"$COLLAR_CLIPBOARD_FILE\" 2>/dev/null") 3
-                                   `(("COLLAR_CLIPBOARD_FILE" . ,path)))))
-         (let wait () (unless (shell-job-pump! sj) (sleep-ms 15) (wait)))
-         (if (and (eqv? (sj-exit-code sj) 0)
-                  (> (or (handle-exceptions _ 0 (file-size path)) 0) 0))
-             (tui-attach-image! ts path)
-             (begin
-               (handle-exceptions _ #f (delete-file path))
-               (tui-flash! ts "no image on the clipboard" 1400))))))))
+       (handle-exceptions _ #f (delete-file path))
+       (let* ((sj (run (if wl? "wl-paste --no-newline --type text 2>/dev/null" "xclip -selection clipboard -o 2>/dev/null")
+                       '()))
+              (text (shell-job-output-string sj)))
+         (cond
+           ((> (sj-total-bytes sj) *shell-max-mem-bytes*)
+            (tui-flash! ts "the text on the clipboard is over 2 MiB" 2000))
+           ((and (eqv? (sj-exit-code sj) 0) (> (string-length text) 0))
+            (tui-paste-text! ts (str-replace-all (str-replace-all text "\r\n" "\n") "\r" "\n")))
+           (else
+            (tui-flash! ts "nothing on the clipboard" 1400))))))))
+
+;; Text pasted into the prompt: a path of an image attaches it, a long text folds to a note.
+(define (tui-paste-text! ts text)
+  (let ((image (and (not (ts-shell-mode ts)) (not (ts-login-session ts))
+                    (pasted-image-path text))))
+    (if image
+        (tui-attach-image! ts image)
+        (begin
+          (editor-insert! (ts-editor ts) (tui-fold-paste! ts text))
+          (tui-absorb-shell-prefix! ts))))
+  (ts-dirty?-set! ts #t))
 
 ;; The images whose markers are in this message, read and encoded. They stop pending.
 (define (tui-take-images! ts ss text)
@@ -4248,7 +4272,7 @@
                  "`ctrl+l` models · `alt+m` cycle favourite models · `tab` complete a command\n"
                  "`ctrl+g` write prompt in `$EDITOR` · `down` in empty prompt: jobs\n"
                  "`alt+o` last command output in `$PAGER` · `alt+p` / `alt+e` open active diff in pager/editor\n"
-                 "`ctrl+v` clipboard image · or paste an image file path\n\n"
+                 "`ctrl+v` paste the clipboard, image or text · or paste an image file path\n\n"
                  "`!` your shell: the model gets the command and its output with your next message\n"
                  "`!!` your shell, and the model sees none of it\n\n"
                  "`/` commands: "
@@ -5324,7 +5348,7 @@
           ((eq? key 'alt-m)
            (tui-cycle-model! ts))
           ((eq? key 'ctrl-v)
-           (tui-paste-clipboard-image! ts))
+           (tui-paste-clipboard! ts))
           ((and (eq? key 'tab) (ts-shell-mode ts))
            (let ((c (tui-shell-history-match ts (ed-text ed))))
              (when c
@@ -5547,14 +5571,7 @@
                         ((ts-picker ts)
                          (tui-handle-picker-key! ts (str-replace-all norm "\n" " ")))
                         (else
-                         (let ((image (and (not (ts-shell-mode ts)) (not (ts-login-session ts))
-                                           (pasted-image-path norm))))
-                           (if image
-                               (tui-attach-image! ts image)
-                               (begin
-                                 (editor-insert! (ts-editor ts) (tui-fold-paste! ts norm))
-                                 (tui-absorb-shell-prefix! ts))))
-                         (ts-dirty?-set! ts #t))))
+                         (tui-paste-text! ts norm))))
                     (loop))
                   ;; Keep trailing partial \x1b[201~ in in-buf
                   (let ((keep (min 5 (string-length buf))))
