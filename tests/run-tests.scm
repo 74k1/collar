@@ -2623,6 +2623,10 @@
               ((pair? reqs)
                (let ((req (make-pathname (asks-dir session) (car reqs))))
                  (check-equal "the request names the secret and says why" (read-file-string req) "NEWKEY\nfor the registry\n")
+    (let ((sj (shell-job-start! "t" "sh" "(sleep 1 &); exit 3" 10 '())))
+      (let wait () (unless (shell-job-pump! sj) (sleep-ms 20) (wait)))
+      (check-equal "a command keeps its exit status while something it started holds its output"
+                   (sj-exit-code sj) 3))
                  (secret-store! session "NEWKEY" "s3cr3t-value")
                  (tui-secret-answer! req "ok")))
               ((< n 240) (sleep-ms 25) (wait (+ n 1)))

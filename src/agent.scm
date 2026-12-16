@@ -93,17 +93,20 @@
                                                       (sj-chunks sj)
                                                       (take (sj-chunks sj) 8)))))
                  (loop))))))
-        ;; Reap child if exited
-        (let ((code (if (> (sj-pid sj) 0) (proc-wait-nb (sj-pid sj)) 127)))
-          (when (and code (< (sj-fd sj) 0))
-            (sj-exit-code-set! sj code)
-            (sj-done?-set! sj #t))
-          (when (and code (>= (sj-fd sj) 0) (sj-timed-out? sj))
-            (fd-close! (sj-fd sj))
-            (sj-fd-set! sj -1)
-            (sj-exit-code-set! sj code)
-            (sj-done?-set! sj #t))
-          (sj-done? sj)))))
+        ;; Reap the shell once and keep its status: something it left running can hold the
+        ;; pipe after it exits, and a second waitpid() finds no child to report on.
+        (unless (sj-exit-code sj)
+          (let ((code (if (> (sj-pid sj) 0) (proc-wait-nb (sj-pid sj)) 127)))
+            (when code (sj-exit-code-set! sj code))))
+        (when (sj-exit-code sj)
+          (cond
+            ((< (sj-fd sj) 0)
+             (sj-done?-set! sj #t))
+            ((sj-timed-out? sj)
+             (fd-close! (sj-fd sj))
+             (sj-fd-set! sj -1)
+             (sj-done?-set! sj #t))))
+        (sj-done? sj))))
 
 (define (shell-job-abort! sj)
   (when (and sj (not (sj-done? sj)))
