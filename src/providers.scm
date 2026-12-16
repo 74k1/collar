@@ -201,7 +201,7 @@
                      tool-blocks http-status stop-reason
                      in-tok cached-tok out-tok
                      on-text on-thinking done?
-                     relay-wfd thinking-blocks claude-state)
+                     relay-wfd thinking-blocks claude-state error)
   prov-stream?
   (proto           ps-proto)
   (pid             ps-pid)
@@ -228,7 +228,9 @@
   ;; alist of (index . (vector 'thinking text-chunks sig-chunks)) or (index . (vector 'redacted data))
   (thinking-blocks ps-thinking-blocks ps-thinking-blocks-set!)
   ;; #f or (vector expected-tool overage-path completed? rejected-limit claude-error)
-  (claude-state    ps-claude-state    ps-claude-state-set!))
+  (claude-state    ps-claude-state    ps-claude-state-set!)
+  ;; #f or the message of an error the provider sent inside the stream
+  (error           ps-error           ps-error-set!))
 
 (define (make-prov-stream proto pid fd req-path cfg-path relay-pid extra-files
                           line-buf raw-acc text-acc thinking-acc
@@ -241,7 +243,7 @@
                      tool-blocks http-status stop-reason
                      in-tok cached-tok out-tok
                      on-text on-thinking done?
-                     relay-wfd thinking-blocks claude-state))
+                     relay-wfd thinking-blocks claude-state #f))
 
 (define *claude-usage-credits-error*
   "Claude Code billing: the plan limit is used up and the request drew from usage credits. Collar aborted it and does not spend usage credits.")
@@ -968,7 +970,10 @@
 (define (ps-finish-responses! ps resp status)
   (let ((u (json-alist-ref resp "usage" #f)))
     (cond
-      ((member status '("response.failed" "failed")) (ps-stop-reason-set! ps "response.failed"))
+      ((member status '("response.failed" "failed"))
+       (ps-stop-reason-set! ps "response.failed")
+       (let ((msg (json-alist-ref (json-alist-ref resp "error" #f) "message" #f)))
+         (when (string? msg) (ps-error-set! ps msg))))
       ((member status '("response.incomplete" "incomplete"))
        (let ((reason (json-alist-ref (json-alist-ref resp "incomplete_details" #f) "reason" #f)))
          (ps-stop-reason-set! ps (if (member reason '("max_output_tokens" "content_filter"))
@@ -1077,6 +1082,19 @@
                      (ps-fail-claude! ps msg (if (claude-too-long-text? msg) 400 500)))))))))))
 
 (define (ps-process-sse-line! ps raw-line)
+;; An error the provider sent in place of an answer: an object with a message or, from
+;; some servers, the message itself.
+(define (ps-note-error! ps obj)
+  (let ((e (json-alist-ref obj "error" #f)))
+    (when (or (equal? (json-alist-ref obj "type" #f) "error")
+              (pair? e)
+              (and (string? e) (> (string-length e) 0)))
+      (ps-stop-reason-set! ps "error")
+      (let ((msg (if (string? e)
+                     e
+                     (or (json-alist-ref e "message" #f) (json-alist-ref obj "message" #f)))))
+        (when (string? msg) (ps-error-set! ps msg))))))
+
   (let ((line (str-trim-right raw-line)))
     (if (eq? (ps-proto ps) 'claude-code)
         (when (> (string-length line) 0)
@@ -1095,9 +1113,7 @@
                      ((anthropic)              (ps-handle-anthropic-json! ps obj))
                      ((openai-responses codex) (ps-handle-openai-responses-json! ps obj))
                      (else                     (ps-handle-openai-chat-json! ps obj)))
-                   (when (or (equal? (json-alist-ref obj "type" #f) "error")
-                             (pair? (json-alist-ref obj "error" #f)))
-                     (ps-stop-reason-set! ps "error")))))))
+                   (ps-note-error! ps obj))))))
           (else
            ;; Retain raw non-SSE lines for non-streaming JSON or HTTP error diagnosis
            (when (> (string-length line) 0)
@@ -1150,7 +1166,8 @@
                       (ps-ensure-tool-block! ps i (json-alist-ref it "call_id" "") (json-alist-ref it "name" ""))
                       (ps-append-tool-args! ps i (json-alist-ref it "arguments" "{}")))))))))
           (else
-           (ps-handle-openai-chat-json! ps obj)))))))
+           (ps-handle-openai-chat-json! ps obj)))
+        (ps-note-error! ps obj)))))
 
 ;; Drain available bytes from curl/claude pipe. Returns #t when stream finished (EOF).
 (define (prov-pump! ps)
@@ -1226,7 +1243,7 @@
                                 (if (> (ps-out-tok ps) 0) (string-append " (" (number->string (ps-out-tok ps)) " tokens)") "")
                                 ". Try a smaller task or lower the thinking level."))
                 ((member reason '("content_filter" "error" "response.incomplete" "response.failed"))
-                 (string-append "Provider stopped the response: " reason "."))
+                 (or (ps-error ps) (string-append "Provider stopped the response: " reason ".")))
                 ((and (null? (ps-tool-blocks ps)) (string=? (str-trim text) ""))
                  "Model returned no answer or command.")
                 (else #f)))

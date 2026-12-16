@@ -465,7 +465,27 @@
    (("type" . "response.incomplete") ("response" . (("incomplete_details" . (("reason" . "other"))))))
    (("choices" . #((("finish_reason" . "content_filter")))))
    (("type" . "error") ("error" . (("message" . "overloaded")))))
- '("output limit" "output limit" "incomplete" "content_filter" "error"))
+ '("output limit" "output limit" "incomplete" "content_filter" "overloaded"))
+
+(let ((ps (make-prov-stream 'codex -1 -1 #f #f -1 '() "" '() '() '() '() 200 #f 0 0 0 #f #f #f)))
+  (ps-process-sse-line! ps (string-append "data: " (json->string
+                                                    '(("type" . "response.failed")
+                                                      ("response" . (("status" . "failed")
+                                                                     ("error" . (("code" . "subscription_sharing_usage_limit_exceeded")
+                                                                                 ("message" . "usage limit reached")))))))))
+  (check-equal "a failed response reports the reason the provider gave"
+               (cdr (assoc 'error (prov-stream-result ps))) "usage limit reached"))
+
+(let ((ps (make-prov-stream 'openai-chat -1 -1 #f #f -1 '() "" '() '() '() '() 200 #f 0 0 0 #f #f #f)))
+  (ps-process-sse-line! ps "data: {\"error\":\"Input validation error: inputs too long\",\"error_type\":\"validation\"}")
+  (check-equal "an error given as a string is reported as it was given"
+               (cdr (assoc 'error (prov-stream-result ps))) "Input validation error: inputs too long"))
+
+(let ((ps (make-prov-stream 'openai-chat -1 -1 #f #f -1 '() "" '() '() '() '() 200 #f 0 0 0 #f #f #f)))
+  (ps-process-sse-line! ps "{\"error\":{\"message\":\"model not loaded\",\"code\":503}}")
+  (ps-finalize-non-sse! ps)
+  (check-equal "an error sent as the whole body with status 200 is reported too"
+               (cdr (assoc 'error (prov-stream-result ps))) "model not loaded"))
 
 (let ((ps (make-prov-stream 'openai-responses -1 -1 #f #f -1 '() "" '() '() '() '() 200 #f 0 0 0 #f #f #f)))
   (ps-process-sse-line! ps "{\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"usage\":{\"output_tokens\":12},\"output\":[{\"type\":\"function_call\",\"name\":\"bash\",\"arguments\":\"{\"}]}")
@@ -552,26 +572,6 @@
   (check-equal "config problems: a missing file is not a problem"
     (config-file-problems p (read-sexp-file p)) '()))
 
-;; Custom provider key resolution (inline apiKey, $ENV indirection, apiKeyEnv, apiKeyFile)
-(let ((cfg (load-config '())))
-  (apply-config-sexp!
-   cfg
-   '(collar-config-v1
-      (default-provider . "example-provider")
-      (default-model . "DeepSeek-V4.1-Flash-TF")
-      (providers . (("example-provider" . (("baseUrl" . "https://llm.example.com/v1")
-                                   ("api" . "openai-chat")
-                                   ("apiKey" . "sk-inline-local")
-                                   ("models" . ("DeepSeek-V4.1-Flash-TF"))))))))
-  (receive (proto url mod key pname _hdrs) (cfg-resolve-endpoint cfg)
-    (check-equal "custom provider protocol" proto 'openai-chat)
-    (check-equal "custom provider baseUrl" url "https://llm.example.com/v1")
-    (check-equal "custom provider model" mod "DeepSeek-V4.1-Flash-TF")
-    (check-equal "custom provider inline apiKey" key "sk-inline-local")
-    (check-equal "custom provider name" pname "example-provider")))
-
-(let ((cfg (load-config '())))
-  (set-environment-variable! "TEST_EXAMPLE_KEY" "sk-from-env")
 (set-environment-variable! "COLLAR_PROVIDER" "claude-code")
 (set-environment-variable! "COLLAR_MODEL" "claude-x")
 (set-environment-variable! "COLLAR_BASE_URL" "cli://claude")
@@ -602,6 +602,26 @@
   (unset-environment-variable! "COLLAR_DECLARED_CONFIG")
   (delete-file p))
 
+;; Custom provider key resolution (inline apiKey, $ENV indirection, apiKeyEnv, apiKeyFile)
+(let ((cfg (load-config '())))
+  (apply-config-sexp!
+   cfg
+   '(collar-config-v1
+      (default-provider . "example-provider")
+      (default-model . "DeepSeek-V4.1-Flash-TF")
+      (providers . (("example-provider" . (("baseUrl" . "https://llm.example.com/v1")
+                                   ("api" . "openai-chat")
+                                   ("apiKey" . "sk-inline-local")
+                                   ("models" . ("DeepSeek-V4.1-Flash-TF"))))))))
+  (receive (proto url mod key pname _hdrs) (cfg-resolve-endpoint cfg)
+    (check-equal "custom provider protocol" proto 'openai-chat)
+    (check-equal "custom provider baseUrl" url "https://llm.example.com/v1")
+    (check-equal "custom provider model" mod "DeepSeek-V4.1-Flash-TF")
+    (check-equal "custom provider inline apiKey" key "sk-inline-local")
+    (check-equal "custom provider name" pname "example-provider")))
+
+(let ((cfg (load-config '())))
+  (set-environment-variable! "TEST_EXAMPLE_KEY" "sk-from-env")
   (apply-config-sexp!
    cfg
    '(collar-config-v1
