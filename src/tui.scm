@@ -2442,9 +2442,11 @@
 ;;; ---------------------------------------------------------------------------
 
 ;; A run lasts from your message until the model stops calling its tool. Tokens are
-;; summed over every call of the run. Speed is output tokens over the time spent
-;; streaming; while a call still streams it is estimated at four characters a token.
-;; Slots: #(0:start-ms 1:in 2:out 3:stream-ms 4:live-chars 5:live-start-ms 6:changes
+;; summed over every call of the run. Speed is output tokens over the time the calls
+;; took, from request to last event: output a provider does not stream, such as hidden
+;; reasoning or the arguments of a call, is generated in that time as well. While a call
+;; still streams, its output is estimated at four characters a token.
+;; Slots: #(0:start-ms 1:in 2:out 3:call-ms 4:live-chars 5:call-start-ms 6:changes
 ;;          7:cached 8:ttft-ms 9:calls 10:cost-usd 11:start-wall)
 (define (tui-run-begin! ts)
   (unless (ts-run ts)
@@ -2455,7 +2457,6 @@
   (let ((r (ts-run ts)))
     (when r
       (let ((now (now-ms)))
-        (unless (vector-ref r 5) (vector-set! r 5 now))
         (unless (vector-ref r 8) (vector-set! r 8 (max 0 (- now (vector-ref r 0)))))
         (vector-set! r 4 (+ (vector-ref r 4) (string-length text)))))))
 
@@ -3811,6 +3812,7 @@
                                         (vector-set! asst 2 (string-append (vector-ref asst 2) d))
                                         (ts-dirty?-set! ts #t))))))
               (when ps
+                (vector-set! (ts-run ts) 5 (now-ms))
                 (tui-append-item! ts asst)
                 (tui-pin-changes-at-end! ts)
                 (ts-stream-set! ts ps)
