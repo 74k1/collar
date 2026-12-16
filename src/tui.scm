@@ -3497,7 +3497,7 @@
     (and record
          (begin
            (tui-append-item! ts (vector 'notice
-                                        (string-append "The context was full. The conversation so far is kept in `"
+                                        (string-append "The provider refused the conversation as it stood, too long or too large. It is kept in `"
                                                        (pathname-strip-directory record)
                                                        "`, beside the transcript, and the model goes on from a pointer to it.")
                                         #f))
@@ -5846,7 +5846,7 @@
                (tui-start-llm-turn! ts))
               ;; refused as too long: start over from a pointer to the record, and ask again
               ((and (not (cdr (assoc 'ok? res)))
-                    (too-long-refusal? (cdr (assoc 'status res)) (cdr (assoc 'error res)))
+                    (oversize-refusal? (cdr (assoc 'status res)) (cdr (assoc 'error res)))
                     (tui-start-over-and-say! ts ss))
                (tui-start-llm-turn! ts))
               ((not (cdr (assoc 'ok? res)))

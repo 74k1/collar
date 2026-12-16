@@ -994,22 +994,25 @@
 ;;; (After Alexander Yue's "context retrieval": the full record and good tools, in place
 ;;; of a summary that someone designed.)
 
-;; Is this the refusal of a request because it was too long?
-(define (too-long-refusal? status text)
-  (and (memv status '(400 413))
-       (string? text)
-       (let ((t (string-downcase text)))
-         (let any ((ws '("prompt is too long" "input is too long" "context length" "context_length"
-                         "context window" "maximum context" "too many tokens" "input token count"
-                         "exceeds the maximum number of tokens")))
-           (and (pair? ws)
-                (or (and (str-contains? t (car ws)) #t)
-                    (any (cdr ws))))))))
+;; Is this the refusal of a request because it was too long or too large? HTTP 413 says
+;; so by itself. A 400 over the images is one too: whatever is wrong with them, too
+;; many, too big, unreadable, starting over takes them out of the request.
+(define (oversize-refusal? status text)
+  (or (eqv? status 413)
+      (and (eqv? status 400)
+           (string? text)
+           (let ((t (string-downcase text)))
+             (let any ((ws '("prompt is too long" "input is too long" "context length" "context_length"
+                             "context window" "maximum context" "too many tokens" "input token count"
+                             "exceeds the maximum number of tokens" "image")))
+               (and (pair? ws)
+                    (or (and (str-contains? t (car ws)) #t)
+                        (any (cdr ws)))))))))
 
 ;; What the new conversation opens with.
 (define (start-over-text record messages)
   (string-append
-   "[harness] The conversation no longer fit your context window, so this is a new one. "
+   "[harness] The provider refused the conversation as it stood, too long or too large, so this is a new one. "
    "You are continuing the same session and task. The full record of it so far is " record
    ": " (number->string messages) " messages in the form your transcript has, the latest last. "
    "Retrieve what you need from it as you go."))
@@ -1381,11 +1384,11 @@
                    (turn-loop #t))
                   ;; refused as too long: the conversation is kept as a file and starts over from a pointer to it
                   ((and (not (cdr (assoc 'ok? res)))
-                        (too-long-refusal? (cdr (assoc 'status res)) (cdr (assoc 'error res)))
+                        (oversize-refusal? (cdr (assoc 'status res)) (cdr (assoc 'error res)))
                         (session-start-over! ss))
                    => (lambda (record)
                         (fprintf (current-error-port)
-                                 "collar: the context was full; the conversation so far is kept in ~A\n" record)
+                                 "collar: the provider refused the conversation as it stood, too long or too large; it is kept in ~A\n" record)
                         (turn-loop reverted-once?)))
                   ((not (cdr (assoc 'ok? res)))
                    (when (cfg-json? cfg)

@@ -2104,10 +2104,14 @@
                     (str-contains? (json-alist-ref (vector-ref (ss-items-vec ss) 0) "content" "") record))
         (check-equal "what is only that message cannot start over again" (session-start-over! ss) #f))))
   (check-true "a refusal for length is recognised in a provider's own words"
-              (and (too-long-refusal? 400 "HTTP 400: {\"error\":{\"message\":\"prompt is too long: 250000 tokens > 200000 maximum\"}}")
-                   (too-long-refusal? 400 "This endpoint's maximum context length is 131072 tokens.")
-                   (not (too-long-refusal? 400 "messages.0.content: field required"))
-                   (not (too-long-refusal? 429 "context length"))))
+              (and (oversize-refusal? 400 "HTTP 400: {\"error\":{\"message\":\"prompt is too long: 250000 tokens > 200000 maximum\"}}")
+                   (oversize-refusal? 400 "This endpoint's maximum context length is 131072 tokens.")
+                   (not (oversize-refusal? 400 "messages.0.content: field required"))
+                   (not (oversize-refusal? 429 "context length"))))
+  (check-true "a refusal for size or over the images is recognised too"
+              (and (oversize-refusal? 413 "<html><head><title>413 Request Entity Too Large</title></head></html>")
+                   (oversize-refusal? 400 "messages.1.content.0.image.source.base64: image exceeds 5 MB maximum")
+                   (not (oversize-refusal? 401 "image"))))
 
   ;;; 16d. The model picker: favourites, their order, when a model was last used
   (let* ((a (make-model-entry "anthropic" "fable" #f '("off" "high")))

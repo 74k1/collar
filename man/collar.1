@@ -1012,7 +1012,8 @@ prints where it is, and what is on disk when you next say something is what
 goes on with.
 An edit that is not a transcript is put back, and you are told.
 When a provider refuses a request because the conversation no longer fits the
-model's window,
+model's window, because the request is too large (HTTP 413), or over its
+images,
 .Nm
 keeps the transcript as it is in a file beside it,
 .Pa transcript.turn- Ns Ar n Ns Pa .json ,
