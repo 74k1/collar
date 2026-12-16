@@ -3083,7 +3083,7 @@
 (define *timeout-steps* '(30 60 120 300 600 1800 3600))
 (define *budget-steps* '(#f 0.5 1.0 2.5 5.0 10.0 25.0))
 (define *diff-limit-steps* '(25 50 100 200))
-(define *settings-tab-names* '("Appearance" "Transcript" "Terminal" "Agent & Safety"))
+(define *settings-tab-names* '("Appearance" "Transcript" "Terminal" "Agent & Safety" "Providers"))
 
 (define (cycle-in-list lst cur dir)
   (let* ((n (length lst))
@@ -3094,7 +3094,7 @@
     (list-ref lst (modulo (+ at (if (< dir 0) -1 1)) n))))
 
 ;; Each row: #(label value-thunk act! description)
-(define (settings-tab-rows tab-idx)
+(define (settings-tab-rows tab-idx cfg)
   (let ((toggle (lambda (label key desc get set! #!optional (on-change #f))
                   (vector label
                           (lambda (cfg) (if (get cfg) "on" "off"))
@@ -3224,7 +3224,7 @@
                 (lambda (ts on?)
                   (tty-set-kitty-active! on?)
                   (tty-write-all (if on? TERM-KITTY-ON TERM-KITTY-OFF))))))
-      (else ;; Tab 3: Agent & Safety
+      ((3) ;; Agent & Safety
        (list
         (vector "model"
                 (lambda (cfg) (let ((mp (cfg-display-model-provider cfg))) (string-append (car mp) " · " (cdr mp))))
@@ -3269,50 +3269,66 @@
                          (next (cycle-in-list *leash-modes* (cfg-leash cfg) dir)))
                     (cfg-leash-set! cfg next)
                     (handle-exceptions _ #f (save-user-setting! "leash" next))))
-                "Linux Landlock child-shell sandbox (off allows local setuid sudo; vault-shield blocks ~/.ssh etc.)"))))))
+                "Linux Landlock child-shell sandbox (off allows local setuid sudo; vault-shield blocks ~/.ssh etc.)")))
+      (else (provider-rows cfg)))))
 
 (define (tui-open-settings! ts #!optional (tab 0))
   (tui-close-panels! ts)
+  (set! *provider-form* #f)
+  (set! *provider-delete* #f)
   (ts-settings-set! ts (cons tab 0))
   (ts-dirty?-set! ts #t))
 
 (define (settings-render ts width)
   (let* ((st (ts-settings ts))
          (tab (car st))
-         (rows (settings-tab-rows tab))
+         (rows (settings-tab-rows tab (ts-cfg ts)))
          (idx (max 0 (min (cdr st) (- (length rows) 1))))
          (dim (lambda (s) (theme-fg 'dim s)))
          (label-w (apply max (map (lambda (r) (string-length (vector-ref r 0))) rows)))
-         (desc (vector-ref (list-ref rows idx) 3))
+         (desc (if (and *provider-delete* (equal? *provider-delete* (vector-ref (list-ref rows idx) 0)))
+                   (string-append "d again deletes " *provider-delete* " and its stored key")
+                   (vector-ref (list-ref rows idx) 3)))
          (tab-rows (render-tab-bar "Settings" *settings-tab-names* tab width)))
     (wrap-panel-chrome
      (map (lambda (l) (truncate-to-width l width "…"))
           (append
            (cons "" tab-rows)
            (list "")
-           (let loop ((rs rows) (i 0) (acc '()))
-             (if (null? rs)
-                 (reverse acc)
-                 (let* ((r (car rs)) (sel? (= i idx)) (label (vector-ref r 0)))
-                   (loop (cdr rs) (+ i 1)
-                         (cons (string-append " " (if sel? (theme-fg 'accent "›") " ") " "
-                                              (theme-fg (if sel? 'accent 'text) label)
-                                              (make-string (+ 3 (- label-w (string-length label))) #\space)
-                                              (theme-fg (if sel? 'strong 'muted) ((vector-ref r 1) (ts-cfg ts))))
-                               acc)))))
-           (list ""
-                 (string-append "   " (theme-fg 'muted desc)))))
+           (if *provider-form*
+               (provider-form-lines)
+               (append
+                 (let loop ((rs rows) (i 0) (acc '()))
+                   (if (null? rs)
+                       (reverse acc)
+                       (let* ((r (car rs)) (sel? (= i idx)) (label (vector-ref r 0)))
+                         (loop (cdr rs) (+ i 1)
+                               (cons (string-append " " (if sel? (theme-fg 'accent "›") " ") " "
+                                                    (theme-fg (if sel? 'accent 'text) label)
+                                                    (make-string (+ 3 (- label-w (string-length label))) #\space)
+                                                    (theme-fg (if sel? 'strong 'muted) ((vector-ref r 1) (ts-cfg ts))))
+                                     acc)))))
+                 (list ""
+                       (string-append "   " (theme-fg 'muted desc)))))))
      width)))
 
 (define (tui-handle-settings-key! ts key)
   (let* ((st (ts-settings ts))
          (tab (car st))
          (ntabs (length *settings-tab-names*))
-         (rows (settings-tab-rows tab))
+         (rows (settings-tab-rows tab (ts-cfg ts)))
          (n (length rows))
          (idx (max 0 (min (cdr st) (- n 1))))
-         (act! (vector-ref (list-ref rows idx) 2)))
+         (act! (vector-ref (list-ref rows idx) 2))
+         (label (vector-ref (list-ref rows idx) 0))
+         (deleting *provider-delete*))
+    (set! *provider-delete* #f)
     (cond
+      (*provider-form* (tui-handle-provider-form-key! ts key))
+      ((and (= tab 4) (equal? key "d") (assoc label (user-providers)))
+       (if (equal? deleting label)
+           (provider-delete! ts label)
+           (set! *provider-delete* label)))
       ((or (eq? key 'esc) (eq? key 'ctrl-c)) (ts-settings-set! ts #f))
       ((eq? key 'tab)       (ts-settings-set! ts (cons (modulo (+ tab 1) ntabs) 0)))
       ((eq? key 'shift-tab) (ts-settings-set! ts (cons (modulo (- tab 1) ntabs) 0)))
@@ -3321,6 +3337,188 @@
       ((eq? key 'left)      (act! ts -1))
       ((or (eq? key 'right) (eq? key 'enter) (equal? key " ")) (act! ts (if (eq? key 'enter) 0 1))))
     (ts-dirty?-set! ts #t)))
+
+;;; ---------------------------------------------------------------------------
+;;; Settings: Providers tab
+;;; ---------------------------------------------------------------------------
+
+(define *builtin-providers* '("anthropic" "openai" "openrouter" "codex" "claude-code"))
+(define *provider-apis* '("openai-chat" "openai-responses" "anthropic"))
+
+;; The add or edit form: #(field name api base-url key editing error), field 0..3,
+;; editing the name of the saved provider being changed or #f.
+(define *provider-form* #f)
+;; The saved provider a first `d` selected for deletion.
+(define *provider-delete* #f)
+
+(define (provider-stored-key? name)
+  (let ((a (auth-get name)))
+    (and a (string? (sexp-ref a 'key #f)) #t)))
+
+(define (provider-rows cfg)
+  (let* ((saved (user-providers))
+         (env-key? (lambda (var) (let ((k (cfg-secret-or-env cfg var))) (and k (> (string-length k) 0)))))
+         (signed-in? (lambda (name) (and (auth-get name) #t)))
+         (login (lambda (name)
+                  (lambda (ts dir)
+                    (when (= dir 0)
+                      (ts-settings-set! ts #f)
+                      (tui-start-login! ts name))))))
+    (append
+     (list
+      (vector "anthropic"
+              (lambda (cfg) (if (env-key? "ANTHROPIC_API_KEY") "ANTHROPIC_API_KEY" "no key"))
+              (lambda (ts dir) #f)
+              "Key from ANTHROPIC_API_KEY, in secretEnv or the environment")
+      (vector "openai"
+              (lambda (cfg) (if (env-key? "OPENAI_API_KEY") "OPENAI_API_KEY" "no key"))
+              (lambda (ts dir) #f)
+              "Key from OPENAI_API_KEY, in secretEnv or the environment")
+      (vector "openrouter"
+              (lambda (cfg) (cond ((signed-in? "openrouter") "signed in")
+                                  ((env-key? "OPENROUTER_API_KEY") "OPENROUTER_API_KEY")
+                                  (else "not signed in")))
+              (login "openrouter")
+              "Enter signs in. /usage shows the credits")
+      (vector "codex"
+              (lambda (cfg) (if (signed-in? "codex") "signed in" "not signed in"))
+              (login "codex")
+              "Enter signs in with ChatGPT")
+      (vector "claude-code"
+              (lambda (cfg) (if (signed-in? "claude-code") "claude CLI" "not set up"))
+              (login "claude-code")
+              "Enter signs the claude CLI in. /usage shows the plan, or that the CLI is signed out"))
+     (map (lambda (p)
+            (let ((name (car p)) (pc (cdr p)) (mine? (assoc (car p) saved)))
+              (vector name
+                      (lambda (cfg)
+                        (string-append (sexp-ref pc "api" "openai-chat") " · " (sexp-ref pc "baseUrl" "")
+                                       (if (provider-stored-key? name) " · key" "")))
+                      (lambda (ts dir)
+                        (when (and mine? (= dir 0))
+                          (set! *provider-form*
+                                (vector 0 name (sexp-ref pc "api" "openai-chat") (sexp-ref pc "baseUrl" "")
+                                        "" name #f))))
+                      (if mine?
+                          "Enter edits. d twice deletes"
+                          "Declared outside config.sexp. Change it there"))))
+          (filter (lambda (p) (and (pair? p) (string? (car p)) (list? (cdr p))
+                                   (not (member (car p) *builtin-providers*))))
+                  (cfg-providers cfg)))
+     (list (vector "+ add" (lambda (cfg) "")
+                   (lambda (ts dir)
+                     (when (= dir 0)
+                       (set! *provider-form* (vector 0 "" "openai-chat" "" "" #f #f))))
+                   "A server that speaks the OpenAI or Anthropic API")))))
+
+(define (provider-name-ok? s)
+  (and (> (string-length s) 0)
+       (not (any (lambda (c) (not (or (char-alphabetic? c) (char-numeric? c) (memv c '(#\. #\_ #\-)))))
+                 (string->list s)))))
+
+;; Why the form's current field cannot be accepted, or #f.
+(define (provider-form-error f cfg)
+  (let ((name (vector-ref f 1)) (url (vector-ref f 3)))
+    (case (vector-ref f 0)
+      ((0) (cond ((not (provider-name-ok? name)) "A name of letters, digits, . _ or -")
+                 ((member name *builtin-providers*) "That is the name of a built-in provider")
+                 ((and (not (equal? name (vector-ref f 5))) (assoc name (cfg-providers cfg)))
+                  "A provider of that name exists")
+                 (else #f)))
+      ((2) (if (and (or (str-prefix? "http://" url) (str-prefix? "https://" url))
+                    (not (any char-whitespace? (string->list url))))
+               #f
+               "A URL that starts with http:// or https://"))
+      (else #f))))
+
+(define (provider-form-lines)
+  (let* ((f *provider-form*)
+         (field (vector-ref f 0))
+         (editing (vector-ref f 5))
+         (stored? (and editing (provider-stored-key? editing)))
+         (key (vector-ref f 4))
+         (shown (vector (vector-ref f 1)
+                        (if (= field 1) (string-append "‹ " (vector-ref f 2) " ›") (vector-ref f 2))
+                        (vector-ref f 3)
+                        (cond ((> (string-length key) 0) (str-repeat "•" (string-length key)))
+                              ((= field 3) "")
+                              (stored? "stored")
+                              (else "none"))))
+         (help (vector "The name /models and --provider use"
+                       "Left and Right choose the API the server speaks"
+                       "The URL the API paths go under, such as https://host/v1"
+                       (if stored?
+                           "Stored in auth.sexp, not config.sexp. Empty keeps the stored key"
+                           "Stored in auth.sexp, not config.sexp. Empty: no key, as for a local server")))
+         (row (lambda (i label)
+                (let ((on? (= i field)))
+                  (string-append " " (if on? (theme-fg 'accent "›") " ") " "
+                                 (theme-fg (if on? 'accent 'text) label)
+                                 (make-string (- 12 (string-length label)) #\space)
+                                 (theme-fg (if on? 'strong 'muted) (vector-ref shown i))
+                                 (if (and on? (not (= i 1))) "\x1b[7m \x1b[27m" ""))))))
+    (list (row 0 "name") (row 1 "api") (row 2 "base URL") (row 3 "key")
+          ""
+          (string-append "   " (if (vector-ref f 6)
+                                   (theme-fg 'error (vector-ref f 6))
+                                   (theme-fg 'muted (vector-ref help field)))))))
+
+(define (tui-handle-provider-form-key! ts key)
+  (let* ((f *provider-form*)
+         (field (vector-ref f 0))
+         (slot (case field ((0) 1) ((2) 3) ((3) 4) (else #f))))
+    (vector-set! f 6 #f)
+    (cond
+      ((or (eq? key 'esc) (eq? key 'ctrl-c)) (set! *provider-form* #f))
+      ((and (= field 1) (memq key '(left right)))
+       (vector-set! f 2 (cycle-in-list *provider-apis* (vector-ref f 2) (if (eq? key 'left) -1 1))))
+      ((eq? key 'up) (when (> field 0) (vector-set! f 0 (- field 1))))
+      ((or (eq? key 'enter) (eq? key 'down))
+       (let ((err (provider-form-error f (ts-cfg ts))))
+         (cond (err (vector-set! f 6 err))
+               ((< field 3) (vector-set! f 0 (+ field 1)))
+               ((eq? key 'enter) (provider-save! ts f)))))
+      ((not slot) #f)
+      ((eq? key 'backspace)
+       (let ((s (vector-ref f slot)))
+         (when (> (string-length s) 0)
+           (vector-set! f slot (substring s 0 (utf8-prev-index s (string-length s)))))))
+      ((eq? key 'ctrl-u) (vector-set! f slot ""))
+      ((string? key)
+       (vector-set! f slot (string-append (vector-ref f slot)
+                                          (list->string (filter (lambda (c) (char>? c #\space))
+                                                                (string->list key)))))))))
+
+;; Write the form to config.sexp and the key to auth.sexp, then use the providers as
+;; the files now have them.
+(define (provider-save! ts f)
+  (let* ((cfg (ts-cfg ts))
+         (name (vector-ref f 1))
+         (key (vector-ref f 4))
+         (old (vector-ref f 5))
+         (renamed? (and old (not (string=? old name))))
+         (ups (user-providers))
+         (prev (if old (cdr (or (assoc old ups) (cons old '()))) '()))
+         (entry (cons name (append `(("api" . ,(vector-ref f 2)) ("baseUrl" . ,(vector-ref f 3)))
+                                   (filter (lambda (kv) (not (member (car kv) '("api" "baseUrl")))) prev))))
+         (next (if (and old (assoc old ups))
+                   (map (lambda (p) (if (equal? (car p) old) entry p)) ups)
+                   (append ups (list entry)))))
+    (handle-exceptions exn
+      (vector-set! f 6 (string-append "Not saved: " (condition->message exn)))
+      (save-user-providers! next)
+      (cond ((> (string-length key) 0) (auth-save! name `((key . ,key))))
+            ((and renamed? (provider-stored-key? old)) (auth-save! name (auth-get old))))
+      (when (and renamed? (auth-get old)) (auth-delete! old))
+      (cfg-providers-set! cfg (layered-providers))
+      (set! *provider-form* #f))))
+
+(define (provider-delete! ts name)
+  (handle-exceptions exn
+    (tui-flash! ts (string-append "Not deleted: " (condition->message exn)) 3000 #t)
+    (save-user-providers! (filter (lambda (p) (not (equal? (car p) name))) (user-providers)))
+    (when (auth-get name) (auth-delete! name))
+    (cfg-providers-set! (ts-cfg ts) (layered-providers))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Secrets, SUDO_ASKPASS / SSH_ASKPASS FIFO prompt, and Outbound Egress Gate

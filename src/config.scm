@@ -233,7 +233,7 @@
           (let ((kk (assoc "kittyKeys" st)))
             (when (and kk (boolean? (cdr kk))) (cfg-kitty-keys?-set! cfg (cdr kk))))))
       (let ((ps (sexp-ref body 'providers #f)))
-        (when (list? ps) (cfg-providers-set! cfg ps)))
+        (when (list? ps) (cfg-providers-set! cfg (providers-merge (cfg-providers cfg) ps))))
       (let ((se (sexp-ref body 'secret-env #f)))
         (when (list? se) (cfg-secret-env-set! cfg se))))))
 
@@ -272,6 +272,32 @@
                       (display ")\n" p)))))
     (when dir (mkdir-p-mode! dir #o700))
     (write-file-atomic! path out-str #o600)))
+
+;; A layer's providers replace those of the same name and add the others, so a provider
+;; saved in config.sexp leaves the ones declared in Nix in place.
+(define (providers-merge old new)
+  (let ((new (filter (lambda (p) (and (pair? p) (string? (car p)))) new)))
+    (append (filter (lambda (p) (not (and (pair? p) (assoc (car p) new)))) old) new)))
+
+;; The providers in config.sexp: the ones /settings may change.
+(define (user-providers)
+  (let ((ps (sexp-ref (read-user-config-body) 'providers '())))
+    (if (list? ps) (filter (lambda (p) (and (pair? p) (string? (car p)))) ps) '())))
+
+(define (save-user-providers! ps)
+  (write-user-config-body!
+   (cons (cons 'providers ps)
+         (filter (lambda (p) (not (and (pair? p) (eq? (car p) 'providers)))) (read-user-config-body)))))
+
+;; The providers of the declared config and config.sexp together, as at start: what
+;; is left once /settings has saved or deleted one.
+(define (layered-providers)
+  (let* ((decl (get-environment-variable "COLLAR_DECLARED_CONFIG"))
+         (form (and decl (> (string-length decl) 0) (read-sexp-file decl)))
+         (ps (if (and (pair? form) (eq? (car form) 'collar-config-v1))
+                 (sexp-ref (cdr form) 'providers '())
+                 '())))
+    (providers-merge (if (list? ps) ps '()) (user-providers))))
 
 (define (read-user-config-body)
   (let ((existing (read-sexp-file (collar-user-config-path))))
@@ -466,7 +492,7 @@
     (for-each
      (lambda (entry)
        (when (and (pair? entry) (list? (cdr entry)))
-         (let ((k (cfg-resolve-custom-key cfg (cdr entry))))
+         (let ((k (cfg-resolve-custom-key cfg (car entry) (cdr entry))))
            (add! (string-append (car entry) "-key") k))))
      (cfg-providers cfg))
     (for-each
@@ -478,7 +504,9 @@
      (auth-load))
     acc))
 
-(define (cfg-resolve-custom-key cfg pcfg)
+;; A custom provider's key: apiKey, apiKeyFile, apiKeyEnv, the key /settings stored in
+;; auth.sexp, then COLLAR_API_KEY.
+(define (cfg-resolve-custom-key cfg name pcfg)
   (let* ((k-inline (sexp-ref pcfg "apiKey" #f))
          (k-inline-val
           (cond
@@ -492,6 +520,8 @@
     (or k-inline-val
         (and kf (read-secret-file kf))
         (and (string? ke) (cfg-secret-or-env cfg ke))
+        (let ((a (auth-get name)))
+          (and a (let ((k (sexp-ref a 'key #f))) (and (string? k) (> (string-length k) 0) k))))
         (cfg-secret-or-env cfg "COLLAR_API_KEY")
         "")))
 
@@ -515,7 +545,7 @@
                (mod (or (cfg-model cfg)
                         (and (pair? models) (string? (car models)) (car models))
                         "default"))
-               (key (cfg-resolve-custom-key cfg pcfg)))
+               (key (cfg-resolve-custom-key cfg pname pcfg)))
           (values proto burl mod key pname '()))
         (let* ((ak (cfg-secret-or-env cfg "ANTHROPIC_API_KEY"))
                (or-auth (auth-get "openrouter"))

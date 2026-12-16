@@ -629,7 +629,7 @@ a pointer to ChatGPT Settings, because Sign in with ChatGPT has no usage API.
 Other providers report no usage.
 .It /settings
 Tabbed configuration panel
-.Pq Cm Appearance , Transcript , Terminal , Agent & Safety :
+.Pq Cm Appearance , Transcript , Terminal , Agent & Safety , Providers :
 Tab switches tabs, Up and Down move rows, Left, Right or Enter change a setting,
 and changes are saved to
 .Pa config.sexp .
@@ -642,6 +642,29 @@ mode), transparent vs. theme background
 panel chrome, diff renderer and inline limit, debug view, bell/notification/progress/Kitty
 keyboard toggles, cost budget, outbound egress secret gate, and Linux Landlock
 leash mode.
+.Pp
+.Cm Providers
+lists the built-in providers with their sign-in state, then the custom ones.
+Enter on a built-in one signs in.
+.Cm + add ,
+or Enter on a custom provider from
+.Pa config.sexp ,
+asks for its name, API
+.Pq Li openai-chat , openai-responses , anthropic ,
+base URL and key, one at a time: Enter accepts a field, Up goes back, Esc cancels.
+The provider is saved to
+.Pa config.sexp
+and its key to
+.Pa auth.sexp ,
+never to
+.Pa config.sexp .
+An empty key keeps a stored one, or means none, as for a local server.
+Pressing d twice deletes a custom provider and its key.
+A provider declared by Nix or
+.Ev COLLAR_DECLARED_CONFIG
+is shown but not changed here; a provider of the same name in
+.Pa config.sexp
+replaces it.
 .It /debug
 Toggle debug telemetry
 .Pq Li debugView :
