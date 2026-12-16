@@ -184,7 +184,8 @@
   (let ((n (string->number (if (str-prefix? "#" arg) (substring arg 1) arg))))
     (and n (exact? n) (> n 0) n)))
 
-;; collar bg [-w|--wake] [-m <note>] <command...>: start it, print its number, return at once.
+;; collar bg [-w|--wake] [-m <note>] [--] <command...>: start it, print its number, return at once.
+;; Any other word that starts with - is a mistake, not a command: a command that does follows --.
 ;; With -w / --wake (or -m <note>), the owning interactive session wakes when the job exits.
 ;; One word is a command line, and the shell runs it. Several words are a program and its
 ;; arguments, and they are run as they are: no shell reads them a second time, so
@@ -200,12 +201,14 @@
        (if (pair? (cdr xs))
            (parse (cddr xs) (cadr xs))
            (jobs-fail "bg: -m takes a note")))
+      ((and (pair? xs) (str-prefix? "-" (car xs)))
+       (jobs-fail "usage: collar bg [-w|--wake] [-m <note>] [--] <command>"))
       (else
        (bg-launch xs wake)))))
 
 (define (bg-launch words wake)
   (if (or (null? words) (string=? (str-trim (str-join words " ")) ""))
-      (jobs-fail "usage: collar bg [-w|--wake] [-m <note>] <command>")
+      (jobs-fail "usage: collar bg [-w|--wake] [-m <note>] [--] <command>")
       (let* ((one? (null? (cdr words)))
              (shell (or (get-environment-variable "COLLAR_SHELL") (current-shell)))
              (argv (if one? (shell-command-argv shell (car words)) words))

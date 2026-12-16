@@ -209,7 +209,7 @@ separated by tabs.
 With
 .Fl -json ,
 one object per line.
-.It Cm bg Oo Fl w | Fl -wake Oc Oo Fl m Ar note Oc Ar command
+.It Cm bg Oo Fl w | Fl -wake Oc Oo Fl m Ar note Oc Oo Fl - Oc Ar command
 Start
 .Ar command
 in the background and print its number.
@@ -233,6 +233,10 @@ after
 no shell reads them a second time, so
 .Li collar bg sh -c 'a && b'
 keeps its quotes.
+Any other option is an error; a command that starts with
+.Sq -
+follows
+.Fl - .
 The job has no terminal, reads nothing, and outlives the command that started
 it, the session and
 .Nm

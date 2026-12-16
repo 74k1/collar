@@ -1963,6 +1963,9 @@
       (wait-main (list "-t" "5" (number->string id)))
       (check-equal "one word is a command line for the shell"
                    (read-file-string (job-path id "log")) "one\ntwo\n")))
+  (let ((n (length (jobs-list #f))))
+    (check-equal "bg refuses an option it does not know, --help too" (bg-main (list "--help")) 2)
+    (check-equal "and starts no job" (length (jobs-list #f)) n))
 
   ;; A rejected request goes back to an earlier transcript only when an edit is pending
   (let ((cfg (load-config '())))
