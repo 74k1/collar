@@ -3525,6 +3525,7 @@
          (query! (lambda (s) (set! *settings-query* s) (ts-settings-set! ts (cons tab 0)))))
     (set! *provider-delete* #f)
     (cond
+      ((eq? key 'ctrl-v) (tui-paste-clipboard! ts))
       (*provider-form* (tui-handle-provider-form-key! ts key))
       ((and (eq? key 'delete) cur (= (car cur) 4) (assoc label (user-providers)))
        (if (equal? deleting label)
@@ -4077,10 +4078,10 @@
            ((> (sj-total-bytes sj) *shell-max-mem-bytes*)
             (tui-flash! ts "the text on the clipboard is over 2 MiB" 2000))
            ((and (eqv? (sj-exit-code sj) 0) (> (string-length text) 0))
-            (tui-paste-text! ts (str-replace-all (str-replace-all text "\r\n" "\n") "\r" "\n")))
+            (tui-take-paste! ts (str-replace-all (str-replace-all text "\r\n" "\n") "\r" "\n")))
            (else
             (tui-flash! ts "nothing on the clipboard" 1400)))))
-      ((member "image/png" types)
+      ((and (member "image/png" types) (not (ts-settings ts)))
        (let* ((dir (make-pathname (if (ts-session ts) (ss-dir (ts-session ts)) (collar-state-dir)) "images"))
               (path (make-pathname dir (string-append "clipboard-" (number->string (now-ms)) ".png"))))
          (if (not (mkdir-p-mode! dir #o700))
@@ -4096,6 +4097,20 @@
                      (tui-flash! ts "the image on the clipboard could not be read" 1600)))))))
       (else
        (tui-flash! ts "nothing on the clipboard" 1400)))))
+
+;; Pasted text, from the terminal or from Ctrl+V, goes where typing goes: a dock or panel
+;; that reads text gets it as one line, the prompt gets it as a paste.
+(define (tui-take-paste! ts text)
+  (cond
+    ((ts-askpass ts) (tui-handle-askpass-key! ts (str-replace-all text "\n" "")))
+    ((ts-secret ts) (tui-handle-secret-key! ts (str-replace-all text "\n" "")))
+    ((ts-settings ts) (tui-handle-settings-key! ts (str-replace-all text "\n" "")))
+    ((or (ts-jobs-panel ts) (ts-usage-panel ts) (ts-egress-gate ts) (ts-dir-prompt ts)) #f)
+    ((ts-resume-panel ts) (tui-handle-resume-panel-key! ts (str-replace-all text "\n" " ")))
+    ((ts-tree-panel ts) (tui-handle-tree-panel-key! ts (str-replace-all text "\n" " ")))
+    ((ts-model-panel ts) (tui-handle-model-panel-key! ts (str-replace-all text "\n" " ")))
+    ((ts-picker ts) (tui-handle-picker-key! ts (str-replace-all text "\n" " ")))
+    (else (tui-paste-text! ts text))))
 
 ;; Text pasted into the prompt: a path of an image attaches it, a long text folds to a note.
 (define (tui-paste-text! ts text)
@@ -6262,23 +6277,7 @@
                     (ts-paste-mode?-set! ts #f)
                     (ts-paste-buf-set! ts "")
                     (ts-in-buf-set! ts (substring buf (+ end-idx 6)))
-                    (let ((norm (str-replace-all (str-replace-all pasted "\r\n" "\n") "\r" "\n")))
-                      (cond
-                        ((ts-askpass ts)
-                         (tui-handle-askpass-key! ts (str-replace-all norm "\n" "")))
-                        ((ts-secret ts)
-                         (tui-handle-secret-key! ts (str-replace-all norm "\n" "")))
-                        ((or (ts-jobs-panel ts) (ts-usage-panel ts) (ts-settings ts) (ts-egress-gate ts) (ts-dir-prompt ts)) #f)
-                        ((ts-resume-panel ts)
-                         (tui-handle-resume-panel-key! ts (str-replace-all norm "\n" " ")))
-                        ((ts-tree-panel ts)
-                         (tui-handle-tree-panel-key! ts (str-replace-all norm "\n" " ")))
-                        ((ts-model-panel ts)
-                         (tui-handle-model-panel-key! ts (str-replace-all norm "\n" " ")))
-                        ((ts-picker ts)
-                         (tui-handle-picker-key! ts (str-replace-all norm "\n" " ")))
-                        (else
-                         (tui-paste-text! ts norm))))
+                    (tui-take-paste! ts (str-replace-all (str-replace-all pasted "\r\n" "\n") "\r" "\n"))
                     (loop))
                   ;; Keep trailing partial \x1b[201~ in in-buf
                   (let ((keep (min 5 (string-length buf))))
