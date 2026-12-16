@@ -78,6 +78,7 @@
                                  acc)))))))))))
 
 (define (tui-enter-alt-seq cfg)
+  (images-forget!)
   (let ((kitty? (cfg-kitty-keys? cfg)))
     (tty-set-kitty-active! kitty?)
     (string-append TERM-ENTER-ALT TERM-NO-AUTOWRAP TERM-BRACKET-ON
@@ -144,6 +145,135 @@
             (if (and (file-exists? cand) (file-executable? cand))
                 cand
                 (loop (cdr dirs))))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Images in answers
+;;; ---------------------------------------------------------------------------
+;; A line of an answer that is only ![alt](path) shows the image, with the path under
+;; it, when the terminal draws kitty graphics by placeholder cells. Elsewhere, and for
+;; a file it cannot show, there is only the path, as a link. PNG is sent as it is; SVG
+;; is drawn by rsvg-convert or resvg first, if one is on PATH.
+
+(define *image-max-file-bytes* 16777216)
+(define *shown-images* '())     ; ((key . #(state id png dims box job)) ...)
+(define *image-next-id* 1)
+(define *images-version* 0)     ; changes when an image draws differently
+(define *image-out* '())        ; for the terminal before the next frame, the last first
+(define *terminal-images?* 'unknown)
+
+;; Ghostty and kitty draw placeholder cells; a multiplexer in between does not pass
+;; the images on.
+(define (terminal-shows-images?)
+  (when (eq? *terminal-images?* 'unknown)
+    (set! *terminal-images?*
+      (and (not (or (get-environment-variable "TMUX") (get-environment-variable "STY")
+                    (get-environment-variable "ZELLIJ")))
+           (let ((term (or (get-environment-variable "TERM") "")))
+             (or (equal? (get-environment-variable "TERM_PROGRAM") "ghostty")
+                 (string=? term "xterm-ghostty")
+                 (string=? term "xterm-kitty")
+                 (and (nonempty-env "KITTY_WINDOW_ID") #t))))))
+  *terminal-images?*)
+
+(define (png-bytes? s)
+  (and (>= (string-length s) 8) (string=? (substring s 0 8) "\x89PNG\r\n\x1a\n")))
+
+;; The line under an image: what the answer calls it, and the file as a link.
+(define (image-caption alt target path note inner)
+  (let* ((alt (if (and (> (string-length alt) 0) (not (string=? alt target)))
+                  (string-append (truncate-to-width (terminal-label alt) (quotient inner 2) "…") "  ")
+                  ""))
+         (note (if note (string-append " (" note ")") ""))
+         (label (theme-fg 'teal (truncate-to-width (terminal-label target)
+                                                   (max 1 (- inner (visible-width alt) (visible-width note)))
+                                                   "…"))))
+    (truncate-to-width
+     (string-append (theme-fg 'dim alt)
+                    (if path
+                        (string-append "\x1b]8;;file://" (terminal-label (sys-hostname)) (url-encode-path path)
+                                       "\x07" label "\x1b]8;;\x07")
+                        (osc8-link target label))
+                    (theme-fg 'dim note))
+     inner "")))
+
+;; A new entry for the file: its bytes when it is a PNG, a converter at work when it is
+;; an SVG, else failed.
+(define (image-entry-new! key path size)
+  (let* ((svg? (string-ci=? (or (pathname-extension path) "") "svg"))
+         (png (and (not svg?) (<= size *image-max-file-bytes*)
+                   (handle-exceptions _ #f (read-file-string path))))
+         (argv (and svg?
+                    (cond ((find-in-path "rsvg-convert") => (lambda (b) (list b path)))
+                          ((find-in-path "resvg") => (lambda (b) (list b "-c" path)))
+                          (else #f))))
+         (p (and argv (proc-spawn argv '() #f #f)))
+         (e (vector (cond (p 'converting) ((and png (png-bytes? png)) 'ready) (else 'failed))
+                    *image-next-id*
+                    (and png (png-bytes? png) png)
+                    (and png (png-bytes? png) (image-dimensions png))
+                    #f
+                    (and p (make-catalog-job "image" 'image (vector-ref p 0) (vector-ref p 1)
+                                             #f '() (+ (now-ms) 10000) #f)))))
+    (set! *image-next-id* (+ *image-next-id* 1))
+    (set! *shown-images* (cons (cons key e) *shown-images*))
+    e))
+
+;; The rows an image line of an answer draws, inner columns wide.
+(define (image-rows alt target inner)
+  (let* ((path (image-target-path target))
+         (file? (and path (handle-exceptions _ #f (regular-file? path))))
+         (caption (lambda (note) (list (image-caption alt target (and file? path) note inner)))))
+    (cond
+      ((not path) (caption #f))
+      ((not file?) (caption "not found"))
+      ((not (terminal-shows-images?)) (caption #f))
+      (else
+       (let* ((size (handle-exceptions _ #f (file-size path)))
+              (mtime (handle-exceptions _ #f (file-modification-time path)))
+              (key (and size mtime (string-append path "\x00" (number->string size) "\x00"
+                                                  (number->string mtime))))
+              (e (and key (or (alist-ref key *shown-images* string=?) (image-entry-new! key path size)))))
+         (if (not (and e (eq? (vector-ref e 0) 'ready)))
+             (caption #f)
+             (let* ((id (vector-ref e 1))
+                    (dims (vector-ref e 3))
+                    (cell (or (tty-cell-pixels) '(10 . 20)))
+                    (box (image-box (car dims) (cdr dims) (car cell) (cdr cell) inner
+                                    (min *image-max-rows* (max 4 (- (cdr (tty-size)) 8))))))
+               (when (vector-ref e 2)
+                 (set! *image-out* (cons (kitty-image-transmit id (vector-ref e 2)) *image-out*))
+                 (vector-set! e 2 #f))
+               (unless (equal? box (vector-ref e 4))
+                 (set! *image-out* (cons (kitty-image-place id (car box) (cdr box)) *image-out*))
+                 (vector-set! e 4 box))
+               (append (map (lambda (r) (string-append CC-SKIP r))
+                            (image-placeholder-rows id (car box) (cdr box)))
+                       (caption #f)))))))))
+
+;; Read what the converters printed. -> #t when an image became ready or failed.
+(define (images-pump!)
+  (let loop ((es *shown-images*) (changed? #f))
+    (if (null? es)
+        changed?
+        (let* ((e (cdar es))
+               (out (and (vector-ref e 5) (cj-pump-output! (vector-ref e 5)))))
+          (when out
+            (vector-set! e 5 #f)
+            (if (and (png-bytes? out) (<= (string-length out) *image-max-file-bytes*) (image-dimensions out))
+                (begin (vector-set! e 0 'ready) (vector-set! e 2 out) (vector-set! e 3 (image-dimensions out)))
+                (vector-set! e 0 'failed)))
+          (loop (cdr es) (or changed? (and out #t)))))))
+
+(define (images-pending?)
+  (any (lambda (kv) (vector-ref (cdr kv) 5)) *shown-images*))
+
+;; Entering the screen again: the terminal may have dropped the images, so they are
+;; sent again.
+(define (images-forget!)
+  (for-each (lambda (kv) (catalog-job-abort! (vector-ref (cdr kv) 5))) *shown-images*)
+  (set! *shown-images* '())
+  (set! *image-out* '())
+  (set! *images-version* (+ *images-version* 1)))
 
 (define (detect-clipboard-cmd!)
   (unless *clip-cmd-checked?*
@@ -4639,7 +4769,8 @@
                 (when (> (string-length text) 0)
                   (close-block!)
                   ;; Guaranteed blank padding row before the assistant answer (via alone!).
-                  (alone! it 'answer (list text) (lambda () (render-markdown text width (gutter-width)))))))
+                  (alone! it 'answer (list text (and (str-contains? text "![") *images-version*))
+                          (lambda () (render-markdown text width (gutter-width)))))))
              ((user)
               (close-block!)
               (alone! it 'user '() (lambda () (cdr (render-user-item (vector-ref it 1) (vector-ref it 2) width)))))
@@ -4990,6 +5121,8 @@
                 (lambda (out)
                   (when lead-seq (display lead-seq out))
                   (display TERM-SYNC-BEGIN out)
+                  (for-each (lambda (s) (display s out)) (reverse *image-out*))
+                  (set! *image-out* '())
                   (unless (and prev (equal? title (ts-prev-title ts)))
                     (display (string-append "\x1b]2;" title "\x1b\\") out)
                     (ts-prev-title-set! ts title))
@@ -5808,6 +5941,7 @@
     (when (> (cdr (ts-jobs ts)) 0) (add-deadline! (+ now 1000)))
     (when (ts-jobs-panel ts) (add-deadline! (+ now 500)))
     (when (and (ts-usage-panel ts) (usage-pending? (ts-usage-panel ts))) (add-deadline! (+ now 100)))
+    (when (images-pending?) (add-deadline! (+ now 50)))
     (when (ts-away ts) (add-deadline! (+ now 100)))
     (when (or (ts-snap ts) (ts-patch-job ts) (ts-tool-delta-job ts)) (add-deadline! (+ now 50)))
     (when (or (mp-slider-moving? (ts-model-panel ts))
@@ -5849,6 +5983,9 @@
               (tp-slider-moving? (ts-thinking-panel ts)))
       (ts-dirty?-set! ts #t))
     (when (and (ts-usage-panel ts) (usage-pump! (ts-usage-panel ts)))
+      (ts-dirty?-set! ts #t))
+    (when (images-pump!)
+      (set! *images-version* (+ *images-version* 1))
       (ts-dirty?-set! ts #t))
     ;; Background model catalog refresh jobs for open /models panel
     (when (and (ts-model-panel ts) (pair? (mp-catalog-jobs (ts-model-panel ts))))

@@ -801,6 +801,24 @@ focus via
 and progressive Kitty keyboard protocol
 .Pq Li CSI > 1 u .
 All terminal modes are restored atomically on exit or signal.
+.Pp
+A line of an answer that is only an image,
+.Li ![alt](path) ,
+shows the image with the path under it, in Ghostty and kitty and not inside a
+multiplexer (kitty graphics protocol, Unicode placeholders).
+A relative path is from the directory
+.Nm
+runs in.
+PNG is sent as it is; SVG is drawn by
+.Xr rsvg-convert 1
+or
+.Xr resvg 1
+first, if one is on
+.Ev PATH .
+In other terminals, and for a file that cannot be shown, the line shows only
+the path, as a link.
+.Nm
+never fetches a URL for an image.
 .Sh JSON EVENTS
 With
 .Fl -json ,

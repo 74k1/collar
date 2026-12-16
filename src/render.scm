@@ -1240,6 +1240,24 @@
                     (and (> e (+ start 8)) e)))
               (loop (+ j 1)))))))
 
+;; A line that is only an image, ![alt](target), the target perhaps in <> or with a
+;; "title" after it. -> (alt . target) or #f
+(define (md-image-line trimmed)
+  (let ((n (string-length trimmed))
+        (mid (and (str-prefix? "![" trimmed) (str-index-of trimmed "](" 2))))
+    (and mid
+         (char=? (string-ref trimmed (- n 1)) #\))
+         (let* ((dest (str-trim (substring trimmed (+ mid 2) (- n 1))))
+                (dn (string-length dest))
+                (target (cond ((and (> dn 1) (char=? (string-ref dest 0) #\<))
+                               (let ((close (str-index-of dest ">" 1)))
+                                 (and close (substring dest 1 close))))
+                              ((str-index-of dest " " 0) => (lambda (sp) (substring dest 0 sp)))
+                              (else dest))))
+           (and target (> (string-length target) 0)
+                (not (str-index-of (substring trimmed 2 mid) "]" 0))
+                (cons (substring trimmed 2 mid) target))))))
+
 ;; A line of command output with its bare http(s) URLs as OSC-8 links.
 (define (linkify-bare-urls line)
   (if (not (str-contains? line "://"))
@@ -1695,6 +1713,10 @@
                                           (rloop (cdr rs) #f
                                                  (cons (string-append wmark hang body) racc)))))))))
                       (loop (+ i 1) (append (reverse rows) acc)))))
+              ;; An image on a line of its own
+              ((md-image-line trimmed)
+               => (lambda (img)
+                    (loop (+ i 1) (append (reverse (image-rows (car img) (cdr img) inner)) acc))))
               ;; Normal paragraph (collect consecutive non-block lines; preserve explicit line breaks)
               (else
                (let* ((styled (theme-fg 'text (render-inline-md line)))

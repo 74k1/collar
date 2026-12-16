@@ -1329,6 +1329,19 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
          (n ((foreign-lambda int "collar_gethostname" scheme-pointer int) buf 256)))
     (if (> n 0) (substring buf 0 n) "localhost")))
 
+;; One cell in pixels as the terminal reports it, or #f if it does not.
+(define (tty-cell-pixels)
+  (let* ((v (make-s32vector 2 0))
+         (ok ((foreign-lambda* bool ((s32vector out))
+                "struct winsize ws;
+                 if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0 && ws.ws_row > 0
+                     && ws.ws_xpixel >= ws.ws_col && ws.ws_ypixel >= ws.ws_row) {
+                     out[0] = ws.ws_xpixel / ws.ws_col; out[1] = ws.ws_ypixel / ws.ws_row; C_return(1);
+                 }
+                 C_return(0);")
+              v)))
+    (and ok (cons (s32vector-ref v 0) (s32vector-ref v 1)))))
+
 (define (tty-size)
   (let* ((v (make-s32vector 2 0))
          (ok ((foreign-lambda* bool ((s32vector out))

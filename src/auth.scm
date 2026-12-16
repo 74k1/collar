@@ -1349,6 +1349,9 @@
                    (cj-done?-set! cj #t)
                    (apply string-append (reverse (cj-chunks cj))))
                   ((string=? c "") #f)
+                  ((>= (length (cj-chunks cj)) 4096)          ; 64 MB at most
+                   (catalog-job-abort! cj)
+                   "")
                   (else
                    (cj-chunks-set! cj (cons c (cj-chunks cj)))
                    (loop)))))))))
