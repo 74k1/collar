@@ -1888,8 +1888,9 @@
       (check-true "joined collapse merges thought count and command count"
                   (and (>= blk-r 0)
                        (str-contains? (list-ref rows blk-r) "2 thoughts · 2 commands · 1 failed · 1.5s")))
-      (check-true "failed command stays visible below joined collapse"
-                  (and (any (lambda (r) (and (str-contains? r "× $ sed -i s/a/b/ x") (str-contains? r "exit 2"))) rows) #t))
+      (check-true "a collapsed row is one row, and ends in ^O when a command in it failed"
+                  (and (not (any (lambda (r) (str-contains? r "$ sed -i s/a/b/ x")) rows))
+                       (str-contains? (list-ref rows blk-r) "^O")))
       (check-equal "guaranteed blank padding row exists directly before final answer"
                    (list-ref rows (- ans-r 1)) "")
       ;; Click joined collapse row via mouse -> unfolds commands
@@ -2156,7 +2157,7 @@
       (check-equal "and the list stays on it" (me-id (mp-selected-model mp)) "zeta")
       (tui-handle-model-panel-key! ts 'alt-up)
       (check-equal "alt+up moves it up among the favourites" *favourites* '("local/zeta" "openai/astra"))
-      (check-true "a favourite has a star and no number" (row-with "★ zeta"))
+      (check-true "a favourite has a heart and no number" (row-with "♥ zeta"))
       (check-true "models header uses idiomatic tabs and has no 'sort' notice"
                   (and (row-with "Custom") (row-with "Recent") (row-with "Name") (not (row-with "sort"))))
       (check-true "the model in use says so, and the others when they were last used"
@@ -2194,7 +2195,7 @@
             (bad (make-tool-item "t" "sh" "make test" 60 'error "failed\n" #t #f))
             (file (make-file-change "+" '("new.txt") "a" "b" 4 0 #f)))
        (vector-set! bad 10 7)
-       (set! *detail* 0)
+       (set! *detail* 1)
        (tui-append-item! ts bad)
        (tui-append-item! ts (vector 'changes "a" "b" (list file)))
        (let ((default (tui-build-transcript-lines ts 28)))
@@ -2208,18 +2209,18 @@
                             (str-contains? (theme-code 'bg #t) "49m")
                             (str-contains? (theme-code 'text #f) "39m")
                             (str-contains? all "\x1b[31m")))
-           (check-true "palette changes invalidate cached command rows" (not (string=? (vector-ref default 2) (list-ref rows 2))))
-           (check-true "narrow folded failures keep the exit code and fit"
-                       (and (str-contains? (strip-terminal-sequences (list-ref rows 2)) "exit 7")
+           (check-true "palette changes invalidate cached command rows" (not (string=? (vector-ref default 1) (list-ref rows 1))))
+           (check-true "narrow compact failures keep the exit code and fit"
+                       (and (str-contains? (strip-terminal-sequences (list-ref rows 1)) "exit 7")
                             (not (any (lambda (line) (> (visible-width line) 28)) rows))))
            (check-true "post-turn Σ handle expands in every chrome style"
-                       (and (tui-click-row! ts 4) (flipped? (ts-flips ts) 'changes (cadr (ts-items ts))))))
+                       (and (tui-click-row! ts 3) (flipped? (ts-flips ts) 'changes (cadr (ts-items ts))))))
          (for-each
           (lambda (name error-code)
             (set-palette! name)
             (set-style! style)
             (check-true "named Base16 palettes color cached failures in every style"
-                        (str-contains? (vector-ref (tui-build-transcript-lines ts 28) 2) error-code)))
+                        (str-contains? (vector-ref (tui-build-transcript-lines ts 28) 1) error-code)))
           '("Nord" "Gruvbox Dark" "Catppuccin Mocha" "Solarized Light" "Velvet & Steel" "Leather & Brass")
           '("38;2;191;97;106m" "38;2;251;73;52m" "38;2;243;139;168m" "38;2;220;50;47m"
             "38;2;254;88;124m" "38;2;224;85;85m"))
@@ -2873,8 +2874,8 @@
       (tui-append-item! ts ch)
       ;; Stage 0 (collapsed): only Σ header, no file rows
       (let ((rows (plain)))
-        (check-true "stage 0 (collapsed) shows Σ header with ^P hint"
-                    (and (any (lambda (r) (and (str-contains? r "▸ Σ 2 files") (str-contains? r "^P"))) rows) #t))
+        (check-true "stage 0 (collapsed) shows the Σ header and no hint"
+                    (and (any (lambda (r) (and (str-contains? r "▸ Σ 2 files") (not (str-contains? r "^P")))) rows) #t))
         (check-true "stage 0 (collapsed) hides file rows"
                     (not (any (lambda (r) (str-contains? r "small.scm")) rows))))
       ;; Ctrl+P -> Stage 1 (files / half-collapsed): Σ open, files folded, auto-scrolls, persisted as "files"

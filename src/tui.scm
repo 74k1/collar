@@ -645,15 +645,8 @@
                   (theme-fg 'accent (sg-diff g)) " "
                   (theme-fg 'strong (string-append (number->string nf) (if (= nf 1) " file" " files")))
                   (if (> tot-a 0) (string-append "  " (theme-fg 'success (string-append "+" (number->string tot-a)))) "")
-                  (if (> tot-d 0) (string-append " " (theme-fg 'error (string-append "-" (number->string tot-d)))) "")))
-           (hint-txt (string-append (if (and *diff-by-difft?* (difft-available?)) "difftastic" "unified")
-                                    " · click or ^P"))
-           (hint (theme-fg 'dim hint-txt))
-           (lw (visible-width left))
-           (hw (visible-width hint)))
-      (if (> (- width lw hw) 3)
-          (truncate-to-width (string-append left (make-string (- width 1 lw hw) #\space) hint) width "…")
-          (truncate-to-width left width "…")))))
+                  (if (> tot-d 0) (string-append " " (theme-fg 'error (string-append "-" (number->string tot-d)))) ""))))
+      (truncate-to-width left width "…"))))
 
 ;; The lines a command printed, without the blank ones it leaves at the end.
 (define (tool-output-lines item)
@@ -863,7 +856,8 @@
                                         (and (> skipped 0) (theme-fg 'dim (string-append (number->string skipped) " skipped")))
                                         (and (>= ms 1000) (theme-fg 'dim (fmt-run-ms ms)))))
                           (theme-fg 'dim " · "))))
-         (hint (theme-fg 'dim (if (> thought-cnt 0) "click or ^O / ^T" "click or ^O")))
+         ;; A failure is the one thing a closed row hides that you may want at once
+         (hint (if (> failed 0) (theme-fg 'dim "^O") ""))
          (lw (visible-width left))
          (hw (visible-width hint)))
     (if (and (not open?) (> (- width lw hw) 3))
@@ -983,12 +977,7 @@
           (list "" (truncate-to-width (string-append " " (theme-fg 'strong (theme-bold (pk-title pk)))) width "…") "" qline ""))
       (if (> start 0) (list (string-append "     " (dim (string-append "↑ " (number->string start) " more")))) '())
       rows
-      (if (< end cnt) (list (string-append "     " (dim (string-append "↓ " (number->string (- cnt end)) " more")))) '())
-      (list "" (truncate-to-width
-                (string-append " " (dim (if (pk-other-tab pk)
-                                            "↑↓ move · tab switch · type to filter · enter select · esc cancel"
-                                            "↑↓ move · type to filter · enter select · esc cancel")))
-                width "…")))
+      (if (< end cnt) (list (string-append "     " (dim (string-append "↓ " (number->string (- cnt end)) " more")))) '()))
      width)))
 
 ;;; ---------------------------------------------------------------------------
@@ -1186,7 +1175,7 @@
                            (sel? (= i idx))
                            (cur? (mp-same-model? m (mp-cur-prov mp) (mp-cur-model mp)))
                            (def? (mp-same-model? m (mp-saved-prov mp) (mp-saved-model mp)))
-                           (star (if (favourite-slot (key m)) (theme-fg 'change "★ ") "  "))
+                           (star (if (favourite-slot (key m)) (theme-fg 'accent "♥ ") "  "))
                            (id (truncate-to-width (me-id m) id-w "…"))
                            (pad (make-string (max 0 (- id-w (visible-width id))) #\space))
                            (prov (me-provider m))
@@ -1215,7 +1204,7 @@
                                    (string-append " " (theme-fg (mp-status-color mp) (mp-status-text mp)))
                                    width "…"))
                          '()))
-         (help (list "ctrl+f favourite · alt+↑↓ reorder · tab view · alt+r refresh"
+         (help (list "ctrl+f favourite · alt+↑↓ reorder · alt+r refresh"
                      "←→ thinking · del forget thinking · ctrl+s save as default")))
     (wrap-panel-chrome
      (append
@@ -2007,7 +1996,7 @@
                                    width "…")
                                   out)))))))
          (n-hint (case nmode ((named) "named") ((unnamed) "unnamed") (else "all")))
-         (help (string-append "↑↓ move · tab here/all · ctrl+n " n-hint " · type to search · enter select · esc back")))
+         (help (string-append "ctrl+n " n-hint)))
     (wrap-panel-chrome
      (append
       (cons "" tab-rows)
@@ -2089,9 +2078,7 @@
                 (string-append " " (theme-fg 'strong (theme-bold "Resume in which directory?")))
                 ""
                 row0
-                row1
-                ""
-                (string-append " " (dim "↑↓ navigate · enter select · esc cancel"))))
+                row1))
      width)))
 
 (define (tui-handle-dir-prompt-key! ts key)
@@ -2295,7 +2282,7 @@
                                      left)))
                       (loop (cdr rs) (+ i 1)
                             (cons (truncate-to-width full width "…") out)))))))
-         (help "↑↓ move · ←→ branch · tab filter · type to search · enter branch · ctrl+f fork · esc back"))
+         (help "←→ branch · ctrl+f fork"))
     (wrap-panel-chrome
      (append
       (cons "" tab-rows)
@@ -2815,7 +2802,7 @@
           (list (string-append rail (dim "(nothing printed yet)")))
           (map (lambda (l) (truncate-to-width (string-append rail (theme-fg 'tool-out (close-sgr l))) width "…")) shown))
       (list "" (truncate-to-width
-                (string-append "   " (dim "↑↓ move · enter more of the log · k kill · esc back"))
+                (string-append "   " (dim "enter more of the log · k kill"))
                 width "…")))
      width)))
 
@@ -3084,8 +3071,7 @@
                                               (theme-fg (if sel? 'strong 'muted) ((vector-ref r 1) (ts-cfg ts))))
                                acc)))))
            (list ""
-                 (string-append "   " (theme-fg 'muted desc))
-                 (string-append "   " (dim "tab switch · ↑↓ move · ←→ or enter change · esc back · saved in config.sexp")))))
+                 (string-append "   " (theme-fg 'muted desc)))))
      width)))
 
 (define (tui-handle-settings-key! ts key)
@@ -4507,7 +4493,7 @@
                 (let* ((it (car rest)) (status (vector-ref it 5))
                        (running? (and (eq? status 'pending) (vector-ref it 8) (>= (- now (vector-ref it 8)) 1000))))
                   (cond
-                    ((or open? (eq? status 'error))
+                    (open?
                      (when apart? (row! ""))
                      (let ((rs (tool-part! it))) (loop (cdr rest) (and (pair? rs) (pair? (cdr rs))))))
                     (running?

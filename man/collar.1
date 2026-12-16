@@ -387,7 +387,10 @@ single foldable row:
 .Pp
 .Dl ▸ 2 thoughts · 6 commands · 1 failed · 4.5s
 .Pp
-Failed commands remain visible with their exit status.
+A collapsed row is one row.
+When a command in it failed, the row ends in
+.Sq ^O .
+A command skipped because you steered counts as skipped, not failed.
 After one second a running command shows its elapsed time and timeout.
 Click a command row to unfold its output and per-tool file delta; click a
 .Sq Σ
@@ -509,14 +512,14 @@ Tab switches between
 and
 .Cm Name
 views.
-Ctrl+F stars a favourite, Alt+Up and Alt+Down reorder favourites, Left and Right
+Ctrl+F marks a favourite with a heart, Alt+Up and Alt+Down reorder favourites, Left and Right
 move the thinking slider of the selected model, Delete makes that model forget
 its thinking level, Ctrl+S saves the provider and model as the default, and
 Alt+R refetches catalogs.
 A model chosen while a turn runs is used from the next request of the turn, or
 from its end.
 .It Alt+M
-Cycle through favourite models (or recent models if no favourites are starred)
+Cycle through favourite models (or recent models if there are no favourites)
 without opening
 .Li /models .
 .It Ctrl+C
