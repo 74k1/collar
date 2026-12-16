@@ -2507,7 +2507,8 @@
          (tps-str   (and (number? tps) (> tps 0.0)
                          (string-append (fmt-fixed tps 1) " tok/s")))
          (cost-str  (and (number? cost) (> cost 0.0)
-                         (string-append "$" (fmt-fixed cost 4))))
+                         (string-append "$" (fmt-fixed cost 4)
+                                        (if (memq proto '(claude-code codex)) " (sub)" ""))))
          (call-str  (and (> calls 0)
                          (string-append (number->string calls) (if (= calls 1) " call" " calls"))))
          (parts (filter identity
@@ -4679,7 +4680,11 @@
                                   (string-append "$" (fmt-fixed cost 2) " / $" (fmt-fixed budget 2)))
                                  ((> cost 0.0)
                                   (string-append "$" (fmt-fixed cost 2)))
-                                 (else #f))))
+                                 (else #f)))
+                     ;; A subscription is not billed by the token: the sum is what the API would charge
+                     (cost-str (if (and cost-str (memq (ss-proto ss) '(claude-code codex)))
+                                   (string-append cost-str " (sub)")
+                                   cost-str)))
                 (append
                  (if (> ctx-tok 0)
                      (list (vector 1 (string-append "ctx " (fmt-tokens ctx-tok)) (lambda (s) (theme-fg ctx-col s))))

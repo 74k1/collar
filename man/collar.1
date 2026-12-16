@@ -409,6 +409,14 @@ mouse just did, and go away by themselves.
 .Pp
 The last line shows the directory, context size, cost, running jobs, model and
 thinking level.
+With the
+.Cm claude-code
+and
+.Cm codex
+providers the cost is followed by
+.Sq (sub) :
+a subscription is not billed by the token, and the sum is what the API would
+charge.
 The terminal title shows the directory and session name.
 The first prompt supplies the name unless you set it with
 .Li /name .
