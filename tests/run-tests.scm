@@ -2627,6 +2627,13 @@
       (let wait () (unless (shell-job-pump! sj) (sleep-ms 20) (wait)))
       (check-equal "a command keeps its exit status while something it started holds its output"
                    (sj-exit-code sj) 3))
+    (check-equal "a call's timeout is a number or a string of one, held to 1..86400, else the default"
+                 (map (lambda (v) (tool-call-timeout `(("command" . "x") ("timeout_s" . ,v)) 77))
+                      (list 30 30.2 "45" 0 -5 'null "soon" 1e9))
+                 '(30 31 45 77 77 77 77 86400))
+    (check-equal "a call without a timeout gets the default" (tool-call-timeout '(("command" . "x")) 77) 77)
+    (check-equal "a command that is not a string runs nothing"
+                 (map tool-call-command (list '(("command" . "ls")) '(("command" . #("ls"))) '()))
                  '("ls" "" ""))
     (let ((sj (shell-job-start! "t" "sh" "sleep 30" 10 '())))
       (sleep-ms 50)

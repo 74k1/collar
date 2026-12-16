@@ -60,6 +60,21 @@
                         now (+ now (* clamped-s 1000))
                         '() 0 #f #f #f))))
 
+;; What a call asks the shell to run. A model can send anything: what is not a string
+;; runs nothing.
+(define (tool-call-command args)
+  (let ((c (json-alist-ref args "command" #f)))
+    (if (string? c) c "")))
+
+;; The seconds a call may run: those it asked for (a number, or a string of one), rounded
+;; up and held to 1..86400, else default-s.
+(define (tool-call-timeout args default-s)
+  (let* ((v (json-alist-ref args "timeout_s" #f))
+         (t (if (string? v) (string->number (str-trim v)) v)))
+    (if (and (real? t) (finite? t) (> t 0))
+        (min 86400 (max 1 (inexact->exact (ceiling t))))
+        default-s)))
+
 (define (shell-job-output-string sj)
   (apply string-append (reverse (sj-chunks sj))))
 
@@ -1494,8 +1509,8 @@
                                  (map (lambda (tc)
                                         (let* ((cid (vector-ref tc 0))
                                                (args (vector-ref tc 2))
-                                               (cmd (or (json-alist-ref args "command" #f) ""))
-                                               (to (json-alist-ref args "timeout_s" (cfg-default-timeout-s cfg))))
+                                               (cmd (tool-call-command args))
+                                               (to (tool-call-timeout args (cfg-default-timeout-s cfg))))
                                           (ss-cmd-seq-set! ss (+ (ss-cmd-seq ss) 1))
                                           (let ((sj (shell-job-start! cid (ss-shell-name ss) cmd to env sandbox))
                                                 (fds (make-s32vector 1 0))
