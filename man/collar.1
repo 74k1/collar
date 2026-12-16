@@ -594,7 +594,7 @@ and
 Left and Right jump between branch tips; Enter branches in place (selecting a
 user prompt rewinds before it and loads its text into the editor; previous
 branches stay in
-.Pa tree.json ) ;
+.Pa tree.jsonl ) ;
 Ctrl+F forks from the selected turn into a new standalone session.
 Files on disk do not move with the conversation; the next prompt tells the
 model so.
@@ -921,12 +921,18 @@ list is open; a provider that has no list yet is asked when the list opens.
 .It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /transcript.json
 The conversation.
 The model may edit it, and so may you.
-.It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /tree.json
+.It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /tree.jsonl
 Sidecar branching history for
 .Li /tree ,
 mode 0600, keeping
 .Pa transcript.json
 flat and provider-native.
+One JSON object per line: a turn, or a move of the head.
+Each step appends one line; collar writes the whole file only to convert or
+repair it.
+A session from before 0.6.0 has
+.Pa tree.json
+instead; collar converts it when the session loads.
 .It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /meta.json
 The session's name, whether you set it, the directory, model and totals.
 .It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /secrets/ Ns Ar NAME

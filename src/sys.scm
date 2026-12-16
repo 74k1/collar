@@ -663,6 +663,19 @@ static int collar_write_atomic(const char *path, const char *data, int len, int 
     return 0;
 }
 
+static int collar_append_file(const char *path, const char *data, int len, int mode) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, (mode_t)mode);
+    if (fd < 0) return -1;
+    int off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, data + off, (size_t)(len - off));
+        if (n > 0) off += (int)n;
+        else if (n < 0 && errno == EINTR) continue;
+        else { close(fd); return -1; }
+    }
+    return close(fd) < 0 ? -1 : 0;
+}
+
 static int collar_mkdir_p(const char *path, int mode) {
     char buf[PATH_MAX];
     size_t len = strlen(path);
@@ -1530,6 +1543,12 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
              path content (string-length content) mode)))
     (unless (= rc 0)
       (error "write-file-atomic!: failed" path))))
+
+(define (file-append! path content #!optional (mode #o600))
+  (let ((rc ((foreign-lambda int "collar_append_file" c-string scheme-pointer int int)
+             path content (string-length content) mode)))
+    (unless (= rc 0)
+      (error "file-append!: failed" path))))
 
 (define (read-file-string path)
   (if (not (file-exists? path))

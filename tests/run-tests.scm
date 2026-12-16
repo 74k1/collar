@@ -2746,9 +2746,36 @@
       (session-append-assistant! ss "Added test_farbfeld.zig." "" '())
       (check-equal "tree tracks 5 legal nodes (user, paired tool, asst, user, asst)"
                    (map tn-kind (ss-tree-nodes ss)) '(user tool assistant user assistant))
-      (check-true "tree.json exists on disk alongside flat transcript.json"
+      (check-true "tree.jsonl exists on disk alongside flat transcript.json"
                   (and (file-exists? (session-tree-path ss))
                        (file-exists? (ss-transcript-path ss))))
+      (let* ((log (read-file-string (session-tree-path ss)))
+             (copy-session
+              (lambda (name tree-file content)
+                (let ((d (make-pathname (sessions-root) name)))
+                  (mkdir-p-mode! d #o700)
+                  (for-each (lambda (f)
+                              (write-file-atomic! (make-pathname d f)
+                                                  (read-file-string (make-pathname orig-dir f)) #o600))
+                            '("transcript.json" "meta.json"))
+                  (write-file-atomic! (make-pathname d tree-file) content #o600)
+                  d))))
+        (check-equal "tree.jsonl holds one line per node"
+                     (length (filter (lambda (l) (> (string-length l) 0)) (str-split-lines log))) 5)
+        (let* ((d (copy-session "torn-tree" "tree.jsonl" (string-append log "{\"id\":6,\"par")))
+               (s2 (session-load! cfg d #f)))
+          (check-equal "a torn last line in tree.jsonl is dropped"
+                       (map tn-kind (ss-tree-nodes s2)) '(user tool assistant user assistant))
+          (check-equal "and the file is written whole again"
+                       (read-file-string (make-pathname d "tree.jsonl")) log))
+        (let* ((doc (json->string `(("version" . 1) ("head" . 5) ("next_id" . 6)
+                                    ("nodes" . ,(list->vector (map tree-node->json (ss-tree-nodes ss)))))))
+               (d (copy-session "old-tree" "tree.json" doc))
+               (s3 (session-load! cfg d #f)))
+          (check-equal "an old tree.json loads" (map tn-kind (ss-tree-nodes s3)) '(user tool assistant user assistant))
+          (check-true "and is replaced by tree.jsonl"
+                      (and (file-exists? (make-pathname d "tree.jsonl"))
+                           (not (file-exists? (make-pathname d "tree.json")))))))
       ;; Double-Esc on empty idle prompt opens /tree on the active head (node 5)
       (tui-handle-key! ts 'esc)
       (check-true "first Esc flashes esc again for tree"
@@ -2761,6 +2788,8 @@
       (tui-handle-key! ts 'up)
       (tui-handle-key! ts 'enter)
       (check-equal "Enter on user node rewinds tree head to parent (asst1)" (ss-tree-head ss) 3)
+      (check-true "the move is one head line at the end of tree.jsonl"
+                  (str-suffix? "{\"head\":3,\"moved\":true}\n" (read-file-string (session-tree-path ss))))
       (check-equal "Enter on user node restores prompt into editor" (ed-text (ts-editor ts)) "add a test")
       (check-equal "flat transcript.json matches rewound branch (4 anthropic items: u1, a_tu, u_tr, a1)"
                    (vector-length (ss-items-vec ss)) 4)
@@ -2770,6 +2799,10 @@
       (session-append-user! ss "actually check benchmarks")
       (session-append-assistant! ss "Benchmarks look fast." "" '())
       (check-equal "new branch keeps original branch intact (7 total nodes)" (length (ss-tree-nodes ss)) 7)
+      (let ((again (session-load! cfg (ss-dir ss) #f)))
+        (check-equal "tree.jsonl replays to the same tree"
+                     (list (map tn-id (ss-tree-nodes again)) (ss-tree-head again) (ss-moved? again))
+                     (list (map tn-id (ss-tree-nodes ss)) (ss-tree-head ss) (ss-moved? ss))))
       ;; Reopen /tree via rapid legacy \x1b\x1b in one chunk
       (ts-in-buf-set! ts "\x1b\x1b")
       (tui-drain-input! ts)

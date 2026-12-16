@@ -164,7 +164,7 @@ absolute directory path instead of an ID.
 
 The first prompt supplies the session name unless you set it with `/name`.
 In `/resume`, press `Tab` to switch between **Here** (this directory) and **All** (every directory) without losing your filter, press `Ctrl+N` to toggle explicitly named vs. unnamed sessions, and type to match either name or path. Resuming a session from another directory lets you either `cd` into the session's directory or fork it into a new session in the current directory (keeping the original untouched).
-Press `Esc` twice on an empty idle prompt (or run `/tree`) to browse turns and branches stored in sidecar `tree.json` (keeping `transcript.json` flat and provider-native): `Tab` filters `All` / `Prompts` / `Branches`, `Enter` rewinds or switches branches non-destructively (reloading user prompts into the editor), and `Ctrl+F` forks from that turn into a new standalone session.
+Press `Esc` twice on an empty idle prompt (or run `/tree`) to browse turns and branches stored in sidecar `tree.jsonl` (keeping `transcript.json` flat and provider-native): `Tab` filters `All` / `Prompts` / `Branches`, `Enter` rewinds or switches branches non-destructively (reloading user prompts into the editor), and `Ctrl+F` forks from that turn into a new standalone session.
 `collar -c` continues the latest one started in this directory, `collar -c <id>` a
 particular one (an id, the tail of an id, or a name), and `collar --resume` asks which.
 If a shell command runs `collar -p`, the child gets its own transcript and meter by default (add `--ephemeral --no-tools` for fast RLM fan-out workers); its USD spend rolls up into the parent session's cost total and budget guard via `COLLAR_COST_FILE`.
