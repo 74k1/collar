@@ -2208,6 +2208,24 @@
       (check-equal "and stays on the model it was on" (me-id (mp-selected-model mp)) "astra")
       (tui-handle-model-panel-key! ts 'tab)
       (check-equal "then by name" (ids (mp-shown mp)) '("astra" "fable" "zeta"))
+      (set! *open-providers* '("local"))
+      (tui-handle-model-panel-key! ts 'tab)
+      (let ((rows (lambda () (map (lambda (r) (if (pair? r) (car r) (me-id r))) (mp-shown mp)))))
+        (check-equal "then by provider: a row for each, models only under the open ones"
+                     (rows) '("anthropic" "local" "zeta" "openai"))
+        (check-equal "a model in a folded provider leaves the list on its provider's row"
+                     (mp-selected-row mp) '("openai" . 1))
+        (tui-handle-model-panel-key! ts 'right)
+        (check-equal "right opens the provider" (rows) '("anthropic" "local" "zeta" "openai" "astra"))
+        (check-true "an open provider shows ▾, a folded one ▸"
+                    (and (row-with "▾ openai") (row-with "▸ anthropic")))
+        (tui-handle-model-panel-key! ts 'enter)
+        (check-equal "enter folds it again, and does not choose a model"
+                     (list (rows) (eq? (ts-model-panel ts) mp)) '(("anthropic" "local" "zeta" "openai") #t))
+        (tui-handle-model-panel-key! ts "ast")
+        (check-equal "a search finds models in a folded provider" (rows) '("openai" "astra"))
+        (for-each (lambda (_) (tui-handle-model-panel-key! ts 'backspace)) '(1 2 3))
+        (mp-index-set! mp (mp-row-index (mp-shown mp) b)))
       (tui-handle-model-panel-key! ts 'tab)
       (tui-handle-model-panel-key! ts 'down)
       (tui-handle-model-panel-key! ts 'ctrl-f)
@@ -2217,7 +2235,8 @@
       (check-equal "alt+up moves it up among the favourites" *favourites* '("local/zeta" "openai/astra"))
       (check-true "a favourite has a heart and no number" (row-with "♥ zeta"))
       (check-true "models header uses idiomatic tabs and has no 'sort' notice"
-                  (and (row-with "Custom") (row-with "Recent") (row-with "Name") (not (row-with "sort"))))
+                  (and (row-with "Custom") (row-with "Recent") (row-with "Name") (row-with "Provider")
+                       (not (row-with "sort"))))
       (check-true "the model in use says so, and the others when they were last used"
                   (and (row-with "in use") (row-with "now")
                        (row-with (fmt-ago (- (now-epoch) 500)))))

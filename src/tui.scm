@@ -1135,7 +1135,7 @@
   (catalog-jobs    mp-catalog-jobs    mp-catalog-jobs-set!)
   (status-text     mp-status-text     mp-status-text-set!)
   (status-color    mp-status-color    mp-status-color-set!)
-  (sort-by         mp-sort-by         mp-sort-by-set!)       ; 'custom | 'recent | 'name
+  (sort-by         mp-sort-by         mp-sort-by-set!)       ; 'custom | 'recent | 'name | 'provider
   (used            mp-used mp-used-set!))                    ; ((provider/id epoch [level]) ...)
 
 (define (mp-same-model? m prov id)
@@ -1168,6 +1168,10 @@
         (vector-set! v j key)
         (favourites-set! (vector->list v))))))
 
+;; The providers open in the Provider tab, for as long as collar runs. #f until the
+;; picker first opens, which opens the provider in use.
+(define *open-providers* #f)
+
 ;; How long ago, in one unit: 5 m, 2 h, 3 d, 9 w.
 (define (fmt-ago secs)
   (cond ((< secs 3600)    (string-append (number->string (max 1 (quotient secs 60))) " m"))
@@ -1195,12 +1199,35 @@
          (append (sort (filter slot models) (lambda (a b) (< (slot a) (slot b))))
                  (sort (filter (lambda (m) (not (slot m))) models) by-recent)))))))
 
+;; The Provider tab: a row (provider . count) before each provider's models, providers
+;; by name. A folded provider shows its row only. open lists the open providers, or
+;; is #f for all of them.
+(define (mp-group models open)
+  (append-map
+   (lambda (p)
+     (let ((ms (filter (lambda (m) (string=? (me-provider m) p)) models)))
+       (cons (cons p (length ms))
+             (if (or (not open) (member p open)) ms '()))))
+   (sort (delete-duplicates (map me-provider models)) string<?)))
+
+;; Where a row is now: the model itself, else the first row of its provider.
+(define (mp-row-index rows row)
+  (let ((find (lambda (ok?)
+                (let loop ((xs rows) (i 0))
+                  (cond ((null? xs) #f)
+                        ((ok? (car xs)) i)
+                        (else (loop (cdr xs) (+ i 1))))))))
+    (or (and (vector? row)
+             (find (lambda (x) (and (vector? x) (mp-same-model? x (me-provider row) (me-id row))))))
+        (let ((p (if (vector? row) (me-provider row) (car row))))
+          (find (lambda (x) (string=? (if (vector? x) (me-provider x) (car x)) p)))))))
+
 (define (mp-refilter! mp #!optional (preferred #f))
   (let* ((q (str-trim (mp-query mp)))
          (all (mp-all mp))
          (sp (mp-saved-prov mp))
          (sm (mp-saved-model mp))
-         (filtered
+         (models
           (if (= (string-length q) 0)
               (mp-order all (mp-sort-by mp) (mp-used mp))
               (let ((scored
@@ -1214,22 +1241,24 @@
                           (and sc (cons sc m))))
                       all)))
                 (map cdr (sort scored (lambda (a b) (> (car a) (car b))))))))
-         (kept (if preferred
-                   (let loop ((xs filtered) (i 0))
-                     (cond ((null? xs) -1)
-                           ((mp-same-model? (car xs) (me-provider preferred) (me-id preferred)) i)
-                           (else (loop (cdr xs) (+ i 1)))))
-                   -1)))
+         (filtered (if (eq? (mp-sort-by mp) 'provider)
+                       (mp-group models (and (= (string-length q) 0) (or *open-providers* '())))
+                       models))
+         (kept (and preferred (mp-row-index filtered preferred))))
     (mp-shown-set! mp filtered)
-    (mp-index-set! mp (cond ((>= kept 0) kept)
+    (mp-index-set! mp (cond (kept kept)
                             ((> (string-length q) 0) 0)
                             (else (min (mp-index mp) (max 0 (- (length filtered) 1))))))))
 
-(define (mp-selected-model mp)
+(define (mp-selected-row mp)
   (let ((sh (mp-shown mp)))
-    (if (null? sh)
-        #f
-        (list-ref sh (max 0 (min (mp-index mp) (- (length sh) 1)))))))
+    (and (pair? sh)
+         (list-ref sh (max 0 (min (mp-index mp) (- (length sh) 1)))))))
+
+;; The selected model, or #f on a provider's row
+(define (mp-selected-model mp)
+  (let ((row (mp-selected-row mp)))
+    (and (vector? row) row)))
 
 ;; The level set for this model here, or #f
 (define (mp-chosen-for mp m)
@@ -1280,16 +1309,18 @@
          (end (min cnt (+ start max-vis)))
          (vis (take (drop shown start) (max 0 (- end start))))
          (key (lambda (m) (model-key (me-provider m) (me-id m))))
-         (id-w (min (max 12 (if (null? vis) 12 (apply max (map (lambda (m) (visible-width (me-id m))) vis))))
+         (vis-models (filter vector? vis))
+         (id-w (min (max 12 (if (null? vis-models) 12 (apply max (map (lambda (m) (visible-width (me-id m))) vis-models))))
                     (max 10 (quotient inner 2))))
-         (prov-w (if (null? vis) 4 (apply max (map (lambda (m) (visible-width (me-provider m))) vis))))
+         (prov-w (if (null? vis-models) 4 (apply max (map (lambda (m) (visible-width (me-provider m))) vis-models))))
+         (grouped? (eq? (mp-sort-by mp) 'provider))
          (now-s (now-epoch))
          (ago (lambda (m)
                 (cond ((mp-same-model? m (mp-cur-prov mp) (mp-cur-model mp)) "now")
                       ((assoc (key m) (mp-used mp)) => (lambda (p) (fmt-ago (max 0 (- now-s (cadr p))))))
                       (else "—"))))
-         (tab-idx (case (mp-sort-by mp) ((custom) 0) ((recent) 1) (else 2)))
-         (tab-rows (render-tab-bar "Models" '("Custom" "Recent" "Name") tab-idx width))
+         (tab-idx (case (mp-sort-by mp) ((custom) 0) ((recent) 1) ((name) 2) (else 3)))
+         (tab-rows (render-tab-bar "Models" '("Custom" "Recent" "Name" "Provider") tab-idx width))
          (q (mp-query mp))
          (qline (string-append " " (acc "┃ ")
                                (if (= (string-length q) 0)
@@ -1301,6 +1332,19 @@
               (let loop ((ms vis) (i start) (out '()))
                 (if (null? ms)
                     (reverse out)
+                    (if (pair? (car ms))
+                    (let* ((p (caar ms))
+                           (sel? (= i idx))
+                           (open? (or (> (string-length (str-trim q)) 0)
+                                      (member p (or *open-providers* '())))))
+                      (loop (cdr ms) (+ i 1)
+                            (cons (truncate-to-width
+                                   (string-append " " (if sel? (acc "› ") "  ")
+                                                  (dim (if open? "▾ " "▸ "))
+                                                  (if sel? (acc (theme-bold p)) (theme-fg 'strong p))
+                                                  "  " (dim (number->string (cdar ms))))
+                                   width "…")
+                                  out)))
                     (let* ((m (car ms))
                            (sel? (= i idx))
                            (cur? (mp-same-model? m (mp-cur-prov mp) (mp-cur-model mp)))
@@ -1318,11 +1362,11 @@
                             (cons (truncate-to-width
                                    (string-append " " (if sel? (acc "› ") "  ") star
                                                   (if sel? (acc (theme-bold id)) id) pad
-                                                  "   " (theme-fg 'muted prov) ppad
+                                                  (if grouped? "" (string-append "   " (theme-fg 'muted prov) ppad))
                                                   "   " apad (dim a)
                                                   (if (null? notes) "" (string-append "   " (str-join notes (dim " · ")))))
                                    width "…")
-                                  out)))))))
+                                  out))))))))
          (sel-m (mp-selected-model mp))
          (sl-levels (if sel-m (me-levels sel-m) '()))
          (sl-level (and sel-m (mp-level-for mp sel-m)))
@@ -4271,6 +4315,7 @@
                                (if (pair? jobs) "Refreshing model catalogs…" #f)
                                'dim
                                'custom used)))
+    (unless *open-providers* (set! *open-providers* (list cur-prov)))
     (mp-refilter! mp (make-model-entry cur-prov cur-model))
     (ts-model-panel-set! ts mp)
     (ts-dirty?-set! ts #t)))
@@ -5389,11 +5434,19 @@
       ((eq? key 'alt-r)
        (tui-refresh-catalogs! ts #t))
       ((eq? key 'tab)
-       (mp-sort-by-set! mp (case (mp-sort-by mp) ((custom) 'recent) ((recent) 'name) (else 'custom)))
-       (mp-refilter! mp (mp-selected-model mp)))
+       (mp-sort-by-set! mp (case (mp-sort-by mp) ((custom) 'recent) ((recent) 'name) ((name) 'provider) (else 'custom)))
+       (mp-refilter! mp (mp-selected-row mp)))
       ((eq? key 'shift-tab)
-       (mp-sort-by-set! mp (case (mp-sort-by mp) ((custom) 'name) ((name) 'recent) (else 'custom)))
-       (mp-refilter! mp (mp-selected-model mp)))
+       (mp-sort-by-set! mp (case (mp-sort-by mp) ((custom) 'provider) ((provider) 'name) ((name) 'recent) (else 'custom)))
+       (mp-refilter! mp (mp-selected-row mp)))
+      ((and (pair? (mp-selected-row mp)) (memq key '(enter left right alt-h alt-l)))
+       ;; a provider's row: enter folds or opens it, ← folds it, → opens it
+       (let* ((p (car (mp-selected-row mp)))
+              (open (or *open-providers* '()))
+              (others (filter (lambda (x) (not (string=? x p))) open))
+              (open? (if (eq? key 'enter) (not (member p open)) (memq key '(right alt-l)))))
+         (set! *open-providers* (if open? (cons p others) others))
+         (mp-refilter! mp (mp-selected-row mp))))
       ((eq? key 'ctrl-f)
        (let ((m (mp-selected-model mp)))
          (when m
@@ -5990,7 +6043,7 @@
     ;; Background model catalog refresh jobs for open /models panel
     (when (and (ts-model-panel ts) (pair? (mp-catalog-jobs (ts-model-panel ts))))
       (let* ((mp (ts-model-panel ts))
-             (sel (mp-selected-model mp))
+             (sel (mp-selected-row mp))
              (added '())
              (refreshed-provs '())
              (still '()))
