@@ -3,6 +3,13 @@
 ;;;; Compiles all flat modules into a single optimized CHICKEN 5 native ELF
 ;;;; binary with zero external egg dependencies and minimal cold-start overhead.
 
+;; The Makefile compiles with -explicit-use, so the interpreter units (eval,
+;; expand, modules, chicken-syntax) are neither linked nor initialised at
+;; startup; collar never calls eval. That flag also drops csc's default
+;; imports, which these two forms restore at compile time only.
+(declare (uses library))
+(import-syntax scheme (chicken base) (chicken syntax))
+
 (include "sys.scm")
 (include "text.scm")
 (include "config.scm")
