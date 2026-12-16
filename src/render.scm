@@ -1208,9 +1208,11 @@
 ;;; Markdown inline & block parser + renderer (`lines` fenced code blocks)
 ;;; ---------------------------------------------------------------------------
 
-(define (safe-http-url? url)
+;; A URL a click may open: http(s) or file, printable ASCII only. A Markdown link
+;; prints its URL beside its label, so the target of a file link is always seen.
+(define (safe-link-url? url)
   (and (string? url)
-       (or (str-prefix? "https://" url) (str-prefix? "http://" url))
+       (or (str-prefix? "https://" url) (str-prefix? "http://" url) (str-prefix? "file://" url))
        (> (string-length url) 8)
        (let loop ((i 0))
          (or (= i (string-length url))
@@ -1218,9 +1220,9 @@
                (and (> b 32) (< b 127) (loop (+ i 1))))))))
 
 ;; Emit an OSC-8 clickable hyperlink (empty params so it never collides with
-;; clean-copy id=pc* markers). Only safe http(s) URLs are emitted.
+;; clean-copy id=pc* markers). Only safe URLs are emitted.
 (define (osc8-link url label)
-  (if (safe-http-url? url)
+  (if (safe-link-url? url)
       (string-append "\x1b]8;;" url "\x07" label "\x1b]8;;\x07")
       label))
 

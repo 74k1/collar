@@ -2821,6 +2821,11 @@
                  (* 6 1024 1024))
 
     ;; 18d-bis. Prompt/dock separators (hairline ─ & dotted ┄), debug view telemetry, and C visible-width parity
+    (check-equal "OSC-8 links open http(s) and file URLs only"
+                 (map (lambda (u) (str-prefix? "\x1b]8;;" (osc8-link u "x")))
+                      '("file:///home/u/a.html" "https://example.com" "javascript:alert(1)"
+                        "file:///a\x1b]8;;b" "ftp://example.com/a"))
+                 '(#t #t #f #f #f))
     (check-equal "C visible-width handles ASCII, CSI, OSC-8, APC, CJK, and Braille"
                  (list (visible-width "hello")
                        (visible-width "\x1b[38;2;114;133;254mhello\x1b[0m")
