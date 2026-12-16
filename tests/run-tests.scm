@@ -572,6 +572,36 @@
 
 (let ((cfg (load-config '())))
   (set-environment-variable! "TEST_EXAMPLE_KEY" "sk-from-env")
+(set-environment-variable! "COLLAR_PROVIDER" "claude-code")
+(set-environment-variable! "COLLAR_MODEL" "claude-x")
+(set-environment-variable! "COLLAR_BASE_URL" "cli://claude")
+(let ((endpoint (lambda (args) (let ((cfg (load-config args))) (list (cfg-model cfg) (cfg-base-url cfg))))))
+  (check-equal "another provider on the command line drops the inherited model and base URL"
+               (endpoint '("--provider" "codex")) '(#f #f))
+  (check-equal "the same provider keeps them"
+               (endpoint '("--provider" "claude-code")) '("claude-x" "cli://claude"))
+  (check-equal "a model and base URL on the command line stay, in any order"
+               (endpoint '("-m" "m1" "--base-url" "https://x" "--provider" "codex")) '("m1" "https://x")))
+(for-each unset-environment-variable! '("COLLAR_PROVIDER" "COLLAR_MODEL" "COLLAR_BASE_URL"))
+(let ((p (make-pathname *test-tmp* "declared.sexp"))
+      (endpoint (lambda (cfg) (list (cfg-provider cfg) (cfg-model cfg) (cfg-base-url cfg)))))
+  (with-output-to-file p
+    (lambda () (write '(collar-config-v1 (default-provider . "anthropic") (default-model . "claude-x")
+                                         (base-url . "https://proxy.example")))))
+  (set-environment-variable! "COLLAR_DECLARED_CONFIG" p)
+  (set-environment-variable! "COLLAR_PROVIDER" "codex")
+  (check-equal "another provider in the environment drops the configured model and base URL"
+               (endpoint (load-config '())) '("codex" #f #f))
+  (unset-environment-variable! "COLLAR_PROVIDER")
+  (check-equal "the configured provider keeps them"
+               (endpoint (load-config '())) '("anthropic" "claude-x" "https://proxy.example"))
+  (let ((cfg (load-config '())))
+    (apply-config-sexp! cfg '(collar-config-v1 (default-provider . "openrouter")))
+    (check-equal "a later file that names another provider gives it no model of the one before"
+                 (endpoint cfg) '("openrouter" #f #f)))
+  (unset-environment-variable! "COLLAR_DECLARED_CONFIG")
+  (delete-file p))
+
   (apply-config-sexp!
    cfg
    '(collar-config-v1

@@ -201,7 +201,9 @@
        (cond
          ((= turn-num 1)
           (send-sse-response out (anthropic-tool-events "bash" "toolu_nested"
-                                  "\"$COLLAR_BIN\" --provider openai -p first && \"$COLLAR_BIN\" --provider openai-responses -p second")))
+                                  (string-append
+                                   "\"$COLLAR_BIN\" --provider openai --base-url \"$COLLAR_BASE_URL\" -p first && "
+                                   "\"$COLLAR_BIN\" --provider openai-responses --base-url \"$COLLAR_BASE_URL\" -p second"))))
          (is-anthropic? (send-sse-response out (anthropic-text-events "PARENT_DONE")))
          (is-responses? (send-sse-response out (openai-responses-text-events "RESPONSES_DONE")))
          (else (send-sse-response out (openai-chat-text-events "CHAT_DONE")))))

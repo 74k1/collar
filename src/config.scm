@@ -178,6 +178,15 @@
         ((file-exists? path) '("does not read as an S-expression; nothing in it is read"))
         (else '())))
 
+;; Each layer of configuration (Nix, your file, the environment, the command line) can
+;; name a provider. A model and base URL an earlier layer gave were meant for the
+;; provider it named, so another provider starts without them.
+(define (cfg-provider-switch! cfg provider)
+  (unless (equal? provider (cfg-provider cfg))
+    (cfg-model-set! cfg #f)
+    (cfg-base-url-set! cfg #f))
+  (cfg-provider-set! cfg provider))
+
 ;; The problems load-config found, as "where: problem" lines.
 (define *config-problems* '())
 
@@ -189,7 +198,7 @@
       (let ((v (sexp-ref body 'shell #f)))
         (when (string? v) (cfg-shell-set! cfg v)))
       (let ((v (sexp-ref body 'default-provider #f)))
-        (when (string? v) (cfg-provider-set! cfg v)))
+        (when (string? v) (cfg-provider-switch! cfg v)))
       (let ((v (sexp-ref body 'default-model #f)))
         (when (string? v) (cfg-model-set! cfg v)))
       (let ((v (sexp-ref body 'base-url #f)))
@@ -438,7 +447,7 @@
     (let ((sh (get-environment-variable "COLLAR_SHELL")))
       (when (and sh (> (string-length sh) 0)) (cfg-shell-set! cfg sh)))
     (let ((pr (get-environment-variable "COLLAR_PROVIDER")))
-      (when (and pr (> (string-length pr) 0)) (cfg-provider-set! cfg pr)))
+      (when (and pr (> (string-length pr) 0)) (cfg-provider-switch! cfg pr)))
     (let ((mo (get-environment-variable "COLLAR_MODEL")))
       (when (and mo (> (string-length mo) 0)) (cfg-model-set! cfg mo)))
     (let ((bu (get-environment-variable "COLLAR_BASE_URL")))
@@ -455,6 +464,10 @@
     (let ((sd (get-environment-variable "COLLAR_SESSION")))
       (when (and sd (> (string-length sd) 0) (not (get-environment-variable "COLLAR_TRANSCRIPT")))
         (cfg-session-dir-set! cfg sd)))
+    ;; A provider named on the command line takes no model or base URL meant for another.
+    (let ((p (member "--provider" cli-args)))
+      (when (and p (pair? (cdr p)))
+        (cfg-provider-switch! cfg (cadr p))))
     ;; 4. CLI flags
     (let loop ((xs cli-args))
       (when (pair? xs)
