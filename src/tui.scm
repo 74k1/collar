@@ -3399,34 +3399,32 @@
                         width "…")))
                 (reverse (cdr (ts-images ts))))))
 
-;; Ctrl+V: the image on the clipboard, if there is one, becomes a file and is attached.
-;; Otherwise the text on it is pasted as the terminal would paste it. The text never
-;; goes to disk.
+;; Ctrl+V pastes the text on the clipboard as the terminal would paste it. When the
+;; clipboard holds an image and no text, the image becomes a file and is attached.
+;; Spreadsheet cells come as both, and paste as their text. The text never goes to disk.
 (define (tui-paste-clipboard! ts)
   (let* ((wl (get-environment-variable "WAYLAND_DISPLAY"))
          (wl? (and wl (> (string-length wl) 0) (find-in-path "wl-paste")))
          (x? (and (not wl?) (find-in-path "xclip")))
-         (dir (make-pathname (if (ts-session ts) (ss-dir (ts-session ts)) (collar-state-dir)) "images"))
-         (path (make-pathname dir (string-append "clipboard-" (number->string (now-ms)) ".png")))
          (run (lambda (command env)
                 (let ((sj (shell-job-start! "clipboard" "sh" command 3 env)))
                   (let wait () (unless (shell-job-pump! sj) (sleep-ms 15) (wait)))
-                  sj))))
+                  sj)))
+         (types (if (or wl? x?)
+                    (str-split-lines (shell-job-output-string
+                                      (run (if wl? "wl-paste --list-types 2>/dev/null"
+                                               "xclip -selection clipboard -t TARGETS -o 2>/dev/null")
+                                           '())))
+                    '()))
+         (text-type (find (lambda (t) (member t types))
+                          '("text/plain;charset=utf-8" "UTF8_STRING" "text/plain" "STRING" "TEXT"))))
     (cond
       ((not (or wl? x?))
        (tui-flash! ts "no wl-paste or xclip to read the clipboard with" 2000))
-      ((not (mkdir-p-mode! dir #o700))
-       (tui-flash! ts "nowhere to keep the image" 1600))
-      ((let ((sj (run (string-append (if wl? "wl-paste --type image/png" "xclip -selection clipboard -t image/png -o")
-                                     " > \"$COLLAR_CLIPBOARD_FILE\" 2>/dev/null")
-                      `(("COLLAR_CLIPBOARD_FILE" . ,path)))))
-         (and (eqv? (sj-exit-code sj) 0)
-              (> (or (handle-exceptions _ 0 (file-size path)) 0) 0)))
-       (tui-attach-image! ts path))
-      (else
-       (handle-exceptions _ #f (delete-file path))
-       (let* ((sj (run (if wl? "wl-paste --no-newline --type text 2>/dev/null" "xclip -selection clipboard -o 2>/dev/null")
-                       '()))
+      (text-type
+       (let* ((sj (run (string-append (if wl? "wl-paste --no-newline --type" "xclip -selection clipboard -o -t")
+                                      " \"$COLLAR_CLIPBOARD_TYPE\" 2>/dev/null")
+                       `(("COLLAR_CLIPBOARD_TYPE" . ,text-type))))
               (text (shell-job-output-string sj)))
          (cond
            ((> (sj-total-bytes sj) *shell-max-mem-bytes*)
@@ -3434,7 +3432,23 @@
            ((and (eqv? (sj-exit-code sj) 0) (> (string-length text) 0))
             (tui-paste-text! ts (str-replace-all (str-replace-all text "\r\n" "\n") "\r" "\n")))
            (else
-            (tui-flash! ts "nothing on the clipboard" 1400))))))))
+            (tui-flash! ts "nothing on the clipboard" 1400)))))
+      ((member "image/png" types)
+       (let* ((dir (make-pathname (if (ts-session ts) (ss-dir (ts-session ts)) (collar-state-dir)) "images"))
+              (path (make-pathname dir (string-append "clipboard-" (number->string (now-ms)) ".png"))))
+         (if (not (mkdir-p-mode! dir #o700))
+             (tui-flash! ts "nowhere to keep the image" 1600)
+             (let ((sj (run (string-append (if wl? "wl-paste --type image/png" "xclip -selection clipboard -t image/png -o")
+                                           " > \"$COLLAR_CLIPBOARD_FILE\" 2>/dev/null")
+                            `(("COLLAR_CLIPBOARD_FILE" . ,path)))))
+               (if (and (eqv? (sj-exit-code sj) 0)
+                        (> (or (handle-exceptions _ 0 (file-size path)) 0) 0))
+                   (tui-attach-image! ts path)
+                   (begin
+                     (handle-exceptions _ #f (delete-file path))
+                     (tui-flash! ts "the image on the clipboard could not be read" 1600)))))))
+      (else
+       (tui-flash! ts "nothing on the clipboard" 1400)))))
 
 ;; Text pasted into the prompt: a path of an image attaches it, a long text folds to a note.
 (define (tui-paste-text! ts text)
@@ -4272,7 +4286,7 @@
                  "`ctrl+l` models · `alt+m` cycle favourite models · `tab` complete a command\n"
                  "`ctrl+g` write prompt in `$EDITOR` · `down` in empty prompt: jobs\n"
                  "`alt+o` last command output in `$PAGER` · `alt+p` / `alt+e` open active diff in pager/editor\n"
-                 "`ctrl+v` paste the clipboard, image or text · or paste an image file path\n\n"
+                 "`ctrl+v` paste the clipboard, text or image · or paste an image file path\n\n"
                  "`!` your shell: the model gets the command and its output with your next message\n"
                  "`!!` your shell, and the model sees none of it\n\n"
                  "`/` commands: "

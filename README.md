@@ -84,7 +84,7 @@ Thoughts appear dimmed inline with `⬩` and commands appear as compact one-line
 | `Esc` | cancel the run; twice on an empty idle prompt to open `/tree` |
 | `Tab` | complete the command being typed; in panels, switch tabs; in shell mode, complete from `!` history |
 | `Ctrl+G` | write the prompt in `$VISUAL` or `$EDITOR` |
-| `Ctrl+V` | attach the image on the clipboard, or paste the text on it |
+| `Ctrl+V` | paste the text on the clipboard, or attach the image on it |
 | `Down` | in an empty prompt: the session's jobs, and the end of the picked one's log |
 | `Ctrl+O` | cycle commands: `collapsed` · `compact` (default) · `expanded` (persisted) |
 | `Alt+O` | all that the last command printed, in `$PAGER`; the run goes on behind it |
