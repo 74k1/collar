@@ -141,7 +141,7 @@
                        (cond
                          ((not c)
                           (fd-close! fd)
-                          (proc-wait-nb pid)
+                          (proc-reap! pid)
                           (let* ((raw (apply string-append (reverse chunks)))
                                  (marker "\n__COLLAR_STATUS__:")
                                  (idx (str-last-index-of raw marker)))
@@ -152,7 +152,7 @@
                                 (cons 0 raw))))
                          ((string=? c "")
                           (if (>= (now-ms) deadline)
-                              (begin (proc-kill-group! pid SIGKILL) (fd-close! fd) (proc-wait-nb pid)
+                              (begin (proc-kill-group! pid SIGKILL) (fd-close! fd) (proc-reap! pid)
                                      (cons 0 "request timed out"))
                               (begin (sys-poll fds evs revs 1 100) (loop chunks))))
                          (else (loop (cons c chunks))))))))))
@@ -210,7 +210,7 @@
                     (cond
                       ((not c)
                        (fd-close! fd)
-                       (proc-wait-nb pid)
+                       (proc-reap! pid)
                        (let* ((raw (str-trim (apply string-append (reverse chunks))))
                               (obj (json-parse-safe raw)))
                          (cond
@@ -226,7 +226,7 @@
                             (values #f #f "Claude subscription login required. Run `claude auth login`.")))))
                       ((string=? c "")
                        (if (>= (now-ms) deadline)
-                           (begin (proc-kill-group! pid SIGKILL) (fd-close! fd) (proc-wait-nb pid)
+                           (begin (proc-kill-group! pid SIGKILL) (fd-close! fd) (proc-reap! pid)
                                   (values #f #f "Cannot verify the Claude subscription. Run `claude auth login` and check `claude auth status`."))
                            (begin (sys-poll fds evs revs 1 50) (loop chunks))))
                       (else (loop (cons c chunks))))))))))))
@@ -1044,14 +1044,15 @@
   (deadline-ms cj-deadline-ms)
   (done?       cj-done?       cj-done?-set!))
 
+;; Once a job is done its process has been reaped, and its number may be another's.
 (define (catalog-job-abort! cj)
-  (when cj
+  (when (and cj (not (cj-done? cj)))
     (when (>= (cj-fd cj) 0)
       (fd-close! (cj-fd cj))
       (cj-fd-set! cj -1))
     (when (> (cj-pid cj) 0)
       (proc-kill-group! (cj-pid cj) SIGTERM)
-      (proc-wait-nb (cj-pid cj)))
+      (proc-reap! (cj-pid cj)))
     (when (and (cj-cfg-path cj) (file-exists? (cj-cfg-path cj)))
       (handle-exceptions _ #f (delete-file (cj-cfg-path cj))))
     (cj-done?-set! cj #t)))
@@ -1364,7 +1365,7 @@
                   ((not c)
                    (fd-close! (cj-fd cj))
                    (cj-fd-set! cj -1)
-                   (proc-wait-nb (cj-pid cj))
+                   (proc-reap! (cj-pid cj))
                    (when (and (cj-cfg-path cj) (file-exists? (cj-cfg-path cj)))
                      (handle-exceptions _ #f (delete-file (cj-cfg-path cj))))
                    (cj-done?-set! cj #t)

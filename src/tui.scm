@@ -330,7 +330,7 @@
                   (let ((c (proc-wait-nb pid)))
                     (cond
                       ((integer? c) (= c 0))
-                      ((>= tries 8) #t) ;; background clipboard holder still running
+                      ((>= tries 8) (proc-reap! pid 0) #t) ;; background clipboard holder still running
                       (else
                        (let ((fds (make-s32vector 1 0))
                              (evs (make-s32vector 1 0))

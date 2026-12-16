@@ -113,7 +113,7 @@
     (when (> (sj-pid sj) 0)
       (proc-kill-group! (sj-pid sj) SIGTERM)
       (proc-kill-group! (sj-pid sj) SIGKILL)
-      (proc-wait-nb (sj-pid sj)))
+      (proc-reap! (sj-pid sj)))
     (when (>= (sj-fd sj) 0)
       (fd-close! (sj-fd sj))
       (sj-fd-set! sj -1))

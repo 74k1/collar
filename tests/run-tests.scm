@@ -2627,6 +2627,13 @@
       (let wait () (unless (shell-job-pump! sj) (sleep-ms 20) (wait)))
       (check-equal "a command keeps its exit status while something it started holds its output"
                    (sj-exit-code sj) 3))
+                 '("ls" "" ""))
+    (let ((sj (shell-job-start! "t" "sh" "sleep 30" 10 '())))
+      (sleep-ms 50)
+      (shell-job-abort! sj)
+      (check-true "a command that is stopped is reaped, not left a zombie"
+                  (or (not (directory-exists? "/proc/self"))
+                      (not (directory-exists? (string-append "/proc/" (number->string (sj-pid sj))))))))
                  (secret-store! session "NEWKEY" "s3cr3t-value")
                  (tui-secret-answer! req "ok")))
               ((< n 240) (sleep-ms 25) (wait (+ n 1)))

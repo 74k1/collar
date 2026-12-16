@@ -281,7 +281,7 @@
         (wait (+ i 1))))
     (when (not (proc-wait-nb (ps-relay-pid ps)))
       (proc-kill-group! (ps-relay-pid ps) SIGKILL)
-      (proc-wait-nb (ps-relay-pid ps)))
+      (proc-reap! (ps-relay-pid ps)))
     (ps-relay-pid-set! ps -1))
   (when (and (ps-req-path ps) (file-exists? (ps-req-path ps)))
     (handle-exceptions _ #f (delete-file (ps-req-path ps))))
@@ -293,14 +293,15 @@
             (ps-extra-files ps))
   (ps-extra-files-set! ps '()))
 
+;; Once a stream is done its process has been reaped, and its number may be another's.
 (define (prov-abort! ps)
-  (when ps
+  (when (and ps (not (ps-done? ps)))
     (when (>= (ps-fd ps) 0)
       (fd-close! (ps-fd ps))
       (ps-fd-set! ps -1))
     (when (> (ps-pid ps) 0)
       (proc-kill-group! (ps-pid ps) (if (eq? (ps-proto ps) 'claude-code) SIGKILL SIGTERM))
-      (proc-wait-nb (ps-pid ps)))
+      (proc-reap! (ps-pid ps)))
     (prov-cleanup-files! ps)
     (ps-done?-set! ps #t)))
 
@@ -589,7 +590,7 @@
           (unless (and rport (> rport 0))
             (when (>= rwfd 0) (fd-close! rwfd))
             (proc-kill-group! rpid SIGKILL)
-            (proc-wait-nb rpid)
+            (proc-reap! rpid)
             (error "claude-code: relay failed to bind loopback port"))
           (receive (use-effort? eff max-th-tok) (claude-resolve-thinking-params model thinking)
             (let* ((relay-url (string-append "http://127.0.0.1:" (number->string rport) "/" token))
@@ -634,7 +635,7 @@
                   (begin
                     (when (>= rwfd 0) (fd-close! rwfd))
                     (proc-kill-group! rpid SIGTERM)
-                    (proc-wait-nb rpid)
+                    (proc-reap! rpid)
                     (error "claude-code: failed to spawn claude CLI"))
                   (let* ((cpid (vector-ref cproc 0))
                          (cfd (vector-ref cproc 1))
@@ -1081,7 +1082,6 @@
                                   "Claude Code ended before completing the response.")))
                      (ps-fail-claude! ps msg (if (claude-too-long-text? msg) 400 500)))))))))))
 
-(define (ps-process-sse-line! ps raw-line)
 ;; An error the provider sent in place of an answer: an object with a message or, from
 ;; some servers, the message itself.
 (define (ps-note-error! ps obj)
@@ -1095,6 +1095,7 @@
                      (or (json-alist-ref e "message" #f) (json-alist-ref obj "message" #f)))))
         (when (string? msg) (ps-error-set! ps msg))))))
 
+(define (ps-process-sse-line! ps raw-line)
   (let ((line (str-trim-right raw-line)))
     (if (eq? (ps-proto ps) 'claude-code)
         (when (> (string-length line) 0)
@@ -1185,7 +1186,7 @@
                (ps-line-buf-set! ps ""))
              (fd-close! (ps-fd ps))
              (ps-fd-set! ps -1)
-             (proc-wait-nb (ps-pid ps))
+             (proc-reap! (ps-pid ps))
              (prov-cleanup-files! ps)
              (ps-finalize-non-sse! ps)
              (ps-done?-set! ps #t)

@@ -1471,6 +1471,20 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
   (let ((r ((foreign-lambda int "collar_proc_wait_nb" int) pid)))
     (if (< r 0) #f r)))
 
+;; Children that had not ended when collar was done with them. Each later proc-reap!
+;; tries them again, so a long session does not collect zombies.
+(define *proc-unreaped* '())
+
+;; Reap a child that was signalled or has closed its output, waiting at most ms for it
+;; to end. One that has not ended by then is reaped later.
+(define (proc-reap! pid #!optional (ms 50))
+  (set! *proc-unreaped* (filter (lambda (p) (not (proc-wait-nb p))) *proc-unreaped*))
+  (when (> pid 0)
+    (let wait ((left ms))
+      (cond ((proc-wait-nb pid) #t)
+            ((> left 0) (sleep-ms 1) (wait (- left 1)))
+            (else (set! *proc-unreaped* (cons pid *proc-unreaped*)))))))
+
 (define SIGTERM (foreign-value "SIGTERM" int))
 (define SIGKILL (foreign-value "SIGKILL" int))
 (define SIGINT  (foreign-value "SIGINT" int))
