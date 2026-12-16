@@ -502,7 +502,6 @@
        (let* ((mi (str-index-of body "\n[harness] turn "))
               (b (if mi (substring body 0 mi) body)))
          (or (string=? b "[cancelled before execution]")
-             (string=? b "[skipped due to user steering]")
              (and (str-last-index-of b "\n[timed out") #t)
              (let ((ei (str-last-index-of b "\n[exit ")))
                (and ei
