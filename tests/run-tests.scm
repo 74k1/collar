@@ -1796,14 +1796,28 @@
     (check-true "a rename moves the entry" (and (assoc "box" (user-providers)) (not (assoc "local" (user-providers)))))
     (check-equal "a rename moves the key" (sexp-ref (auth-get "box") 'key #f) "sk-local")
     (check-true "a rename leaves no key under the old name" (not (auth-get "local")))
-    ;; delete takes two presses of d
+    ;; delete takes two presses of Delete
     (go! "box")
-    (type! "d")
-    (check-true "one d only asks" (and (assoc "box" (user-providers)) #t))
-    (type! "d")
-    (check-true "a second d deletes the provider" (not (assoc "box" (user-providers))))
+    (press! 'delete)
+    (check-true "one Delete only asks" (and (assoc "box" (user-providers)) #t))
+    (press! 'delete)
+    (check-true "a second Delete deletes the provider" (not (assoc "box" (user-providers))))
     (check-true "and its key" (not (auth-get "box")))
     (check-true "and the running config forgets it" (not (assoc "box" (cfg-providers cfg))))
+    ;; typing filters the rows of every tab
+    (tui-open-settings! ts 4)
+    (type! "palet")
+    (check-equal "a query finds a row of another tab, label matches first"
+                 (car (map (lambda (tr) (vector-ref (cdr tr) 0)) (settings-shown-rows 4 cfg))) "palette")
+    (press! 'backspace)
+    (check-equal "backspace shortens the query" *settings-query* "pale")
+    (type! "zzz")
+    (check-equal "a query that matches nothing shows no row" (settings-shown-rows 4 cfg) '())
+    (press! 'esc)
+    (check-true "Esc clears the query and keeps the panel open"
+                (and (string=? *settings-query* "") (ts-settings ts) #t))
+    (press! 'esc)
+    (check-true "a second Esc closes it" (not (ts-settings ts)))
     (ts-settings-set! ts #f))
 
   (check-equal "the diff of one file does not name it a second time"

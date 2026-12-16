@@ -657,6 +657,8 @@ Tabbed configuration panel
 Tab switches tabs, Up and Down move rows, Left, Right or Enter change a setting,
 and changes are saved to
 .Pa config.sexp .
+Typing searches the rows of every tab, by name, then by description;
+Esc clears the search.
 Includes chrome style, Base16 palettes (and custom Stylix
 .Li base16
 or ANSI-16
@@ -683,7 +685,7 @@ and its key to
 never to
 .Pa config.sexp .
 An empty key keeps a stored one, or means none, as for a local server.
-Pressing d twice deletes a custom provider and its key.
+Pressing Delete twice deletes a custom provider and its key.
 A provider declared by Nix or
 .Ev COLLAR_DECLARED_CONFIG
 is shown but not changed here; a provider of the same name in
