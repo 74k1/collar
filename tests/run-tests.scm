@@ -907,6 +907,10 @@
                           ("supportedEffortLevels" . #()) ("supportsThinkingOff" . #t)))))))))))
              (parsed (catalog-parse-output "claude-code" 'claude-code (string-append init-json "\n")))
              (find-m (lambda (id) (find (lambda (m) (string=? (me-id m) id)) parsed))))
+        (check-equal "the codex catalog leaves out the rows its own picker leaves out"
+                     (map me-id (catalog-parse-output "codex" 'codex
+                                  "{\"models\":[{\"slug\":\"gpt-a\",\"visibility\":\"list\"},{\"slug\":\"gpt-b\",\"visibility\":\"hide\"},{\"slug\":\"gpt-c\"}]}"))
+                     '("gpt-a" "gpt-c"))
         (check-equal "claude catalog deduplicates default and skips bare aliases"
                      (map me-id parsed)
                      '("claude-opus-5-5" "claude-fable-5-2[1m]" "claude-opus-4-6" "claude-opus-4-6[1m]" "claude-sonnet-4-5"))

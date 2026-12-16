@@ -265,6 +265,10 @@
 (define *codex-auth-url*     "https://auth.openai.com/oauth/authorize")
 (define *codex-token-url*    "https://auth.openai.com/oauth/token")
 (define *codex-base-url*     "https://chatgpt.com/backend-api/codex")
+;; The model list leaves out every model that needs a later client release than the
+;; request claims. collar is no release of that client, so it claims one later than
+;; any: a model it cannot drive then fails where the operator sees it, not by absence.
+(define *codex-client-version* "99.0.0")
 
 (define (jwt-extract-codex-account-id token)
   (if (not (string? token))
@@ -958,7 +962,7 @@
       (receive (acc aid) (auth-resolve-codex!)
         (when (and (string? acc) (> (string-length acc) 0))
           (add-job! "codex" (catalog-spawn-curl "codex" 'codex
-                                        "https://chatgpt.com/backend-api/codex/models?client_version=0.100.0"
+                                        (string-append *codex-base-url* "/models?client_version=" *codex-client-version*)
                                         (append `(("Authorization" . ,(string-append "Bearer " acc))
                                                   ("originator" . "codex_cli_rs")
                                                   ("Accept" . "application/json"))
@@ -1083,6 +1087,9 @@
                                          (json-alist-ref row "context_window" #f))))
                            (and (string? id) (> (string-length id) 0)
                                 (not (str-suffix? ":batch" id))
+                                ;; codex marks the rows its own picker leaves out
+                                (or (not (eq? kind 'codex))
+                                    (equal? (json-alist-ref row "visibility" "list") "list"))
                                 (if (eq? kind 'openrouter)
                                     ;; Filter to chat models supporting tools when metadata is present
                                     (let ((sp (json-alist-ref row "supported_parameters" #f)))
