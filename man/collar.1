@@ -106,6 +106,12 @@ anywhere.
 .Ar id
 is a session id, the tail of one, a session name, or the absolute path to a
 session directory.
+The session runs with the provider and model it last ran, unless
+.Fl -provider ,
+.Fl -model
+or
+.Fl -base-url
+is given.
 .It Fl -resume Op Ar id
 As
 .Fl c ,

@@ -53,7 +53,7 @@
                     providers secret-env session-dir print-prompt
                     secrets-loaded? json? resume
                     budget ephemeral? no-tools? leash egress-gate
-                    bell notify progress? kitty-keys? secret-vals base16)
+                    bell notify progress? kitty-keys? secret-vals base16 model-named?)
   collar-config?
   (name                 cfg-name                 cfg-name-set!)
   (shell                cfg-shell                cfg-shell-set!)
@@ -84,7 +84,9 @@
   (progress?            cfg-progress?            cfg-progress?-set!)
   (kitty-keys?          cfg-kitty-keys?          cfg-kitty-keys?-set!)
   (secret-vals          cfg-secret-vals          cfg-secret-vals-set!)
-  (base16               cfg-base16               cfg-base16-set!))
+  (base16               cfg-base16               cfg-base16-set!)
+  ;; The command line named a provider or model: a session it opens keeps that one
+  (model-named?         cfg-model-named?         cfg-model-named?-set!))
 
 (define (xdg-dir env-var fallback-rel)
   (let ((v (get-environment-variable env-var)))
@@ -319,7 +321,7 @@
               #t #t #f 120
               '() '() #f #f #f #f #f
               #f #f #f "off" "ask"
-              "unfocused" "unfocused" #t #t '() #f)))
+              "unfocused" "unfocused" #t #t '() #f #f)))
     ;; 1. Nix declared defaults
     (let ((decl (get-environment-variable "COLLAR_DECLARED_CONFIG")))
       (when (and decl (> (string-length decl) 0))
@@ -357,11 +359,11 @@
             ((and (or (string=? a "--shell") (string=? a "-s")) (pair? (cdr xs)))
              (cfg-shell-set! cfg (cadr xs)) (loop (cddr xs)))
             ((and (string=? a "--provider") (pair? (cdr xs)))
-             (cfg-provider-set! cfg (cadr xs)) (loop (cddr xs)))
+             (cfg-provider-set! cfg (cadr xs)) (cfg-model-named?-set! cfg #t) (loop (cddr xs)))
             ((and (or (string=? a "--model") (string=? a "-m")) (pair? (cdr xs)))
-             (cfg-model-set! cfg (cadr xs)) (loop (cddr xs)))
+             (cfg-model-set! cfg (cadr xs)) (cfg-model-named?-set! cfg #t) (loop (cddr xs)))
             ((and (string=? a "--base-url") (pair? (cdr xs)))
-             (cfg-base-url-set! cfg (cadr xs)) (loop (cddr xs)))
+             (cfg-base-url-set! cfg (cadr xs)) (cfg-model-named?-set! cfg #t) (loop (cddr xs)))
             ((and (string=? a "--thinking") (pair? (cdr xs)))
              (when (valid-thinking-level? (cadr xs))
                (cfg-thinking-set! cfg (cadr xs)))

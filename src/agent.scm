@@ -447,10 +447,20 @@
       (else
        (car (or (find (lambda (e) (string=? (meta-str (cdr e) "cwd") cwd)) all) (car all)))))))
 
-;; Open a stored session against today's configuration. If the wire format changed
-;; since (another provider), the transcript is converted the way a model switch does it.
+;; Open a stored session with the provider and model it last ran, unless the command
+;; line named one. If the wire format changed since (another provider), the transcript
+;; is converted the way a model switch does it.
 (define (session-load! cfg dir interactive?)
   (let* ((meta (session-read-meta dir))
+         (_ (when meta
+              (let ((sp (meta-str meta "provider")) (sm (meta-str meta "model")))
+                (if (cfg-model-named? cfg)
+                    (cfg-model-named?-set! cfg #f)
+                    (unless (or (string=? sp "") (string=? sm "")
+                                (and (equal? sp (cfg-provider cfg)) (equal? sm (cfg-model cfg))))
+                      (cfg-provider-set! cfg sp)
+                      (cfg-model-set! cfg sm)
+                      (cfg-base-url-set! cfg #f))))))
          (tpath (make-pathname dir "transcript.json"))
          (raw (read-file-string tpath))
          (parsed (and raw (json-parse-safe raw)))
