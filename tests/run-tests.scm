@@ -499,6 +499,40 @@
   (check-equal "DeepSeek chat_template_kwargs enable_thinking=#f when off"
                (json-alist-ref (json-alist-ref dso "chat_template_kwargs" '()) "enable_thinking" #t) #f))
 
+;; The config checker: unknown keys and refused values are reported, not ignored
+(check-equal "config problems: a clean form has none"
+  (config-problems '(collar-config-v1 (default-model . "m")
+                      (settings . (("leash" . "workspace") ("budget" . 5) ("width" . #f)
+                                   ("favourites" . ("a/b")) ("kittyKeys" . #t)))))
+  '())
+(check-equal "config problems: unknown keys and refused values"
+  (config-problems '(collar-config-v1 (default-modle . "m")
+                      (settings . (("leahs" . "workspace") ("leash" . "landlok")
+                                   ("budget" . "five") ("diffLimit" . 5)))))
+  '("unknown key default-modle"
+    "settings: unknown key \"leahs\""
+    "settings: invalid value for \"leash\""
+    "settings: invalid value for \"budget\""
+    "settings: invalid value for \"diffLimit\""))
+(check-equal "config problems: not a config form"
+  (config-problems '(settings . ()))
+  '("not a (collar-config-v1 ...) form; nothing in it is read"))
+(let ((p (make-pathname *test-tmp* "broken.sexp")))
+  (with-output-to-file p (lambda () (write '(collar-config-v1 malformed (settings bad)))))
+  (set-environment-variable! "COLLAR_DECLARED_CONFIG" p)
+  (load-config '())
+  (check-equal "config problems: malformed entries do not abort startup" (length *config-problems*) 2)
+  (unset-environment-variable! "COLLAR_DECLARED_CONFIG")
+  (load-config '())
+  (check-equal "config problems: no stale warnings on reload" *config-problems* '())
+  (with-output-to-file p (lambda () (display "(collar-config-v1 (settings . ((\"leash\" . \"off\"))")))
+  (check-equal "config problems: a file that does not read is reported"
+    (config-file-problems p (read-sexp-file p))
+    '("does not read as an S-expression; nothing in it is read"))
+  (delete-file p)
+  (check-equal "config problems: a missing file is not a problem"
+    (config-file-problems p (read-sexp-file p)) '()))
+
 ;; Custom provider key resolution (inline apiKey, $ENV indirection, apiKeyEnv, apiKeyFile)
 (let ((cfg (load-config '())))
   (apply-config-sexp!

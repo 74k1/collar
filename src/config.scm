@@ -126,9 +126,64 @@
       (let ((p (assoc key alist)))
         (if p (cdr p) default))))
 
+;; What a config form holds that collar does not read: a key it does not know, or a
+;; value the reader refuses and so ignores. One line each, for the operator.
+(define (config-problems form)
+  (let* ((one-of (lambda xs (lambda (v) (member v xs))))
+         (strings? (lambda (v) (and (list? v) (null? (filter (lambda (x) (not (string? x))) v)))))
+         (int-in (lambda (lo hi) (lambda (v) (and (integer? v) (>= v lo) (<= v hi)))))
+         (top `((name . ,string?) (shell . ,string?) (default-provider . ,string?)
+                (default-model . ,string?) (base-url . ,string?)
+                (default-thinking . ,valid-thinking-level?) (base16 . ,list?) (settings . ,list?)
+                (providers . ,list?) (secret-env . ,list?)))
+         (settings
+          `(("thinking" . ,valid-thinking-level?) ("thinkingLevels" . ,list?)
+            ("style" . ,(one-of "leash" "buckle" "heel" "choker" "rail" "tags"))
+            ("base16" . ,list?) ("palette" . ,string?) ("themeBackground" . ,boolean?)
+            ("panel" . ,(one-of "frameless" "hairline" "dotted" "recessed"))
+            ("debugView" . ,boolean?)
+            ("detail" . ,(one-of "collapsed" "quiet" "compact" "commands" "expanded" "output"))
+            ("showThoughts" . ,boolean?) ("diffView" . ,(one-of "collapsed" "files" "expanded"))
+            ("favourites" . ,strings?) ("diff" . ,string?) ("diffLimit" . ,(int-in 10 2000))
+            ("width" . ,integer?)
+            ("spinner" . ,string?) ("spinnerLabel" . ,string?) ("nsfw" . ,boolean?)
+            ("copyOnSelect" . ,boolean?) ("showHardwareCursor" . ,boolean?)
+            ("defaultTimeoutS" . ,(int-in 1 86400))
+            ("budget" . ,parse-positive-number)
+            ("leash" . ,valid-leash-mode?) ("egressGate" . ,valid-egress-gate-mode?)
+            ("bell" . ,valid-notify-mode?) ("notify" . ,valid-notify-mode?)
+            ("progress" . ,boolean?) ("kittyKeys" . ,boolean?)))
+         (check (lambda (entries known where)
+                  (let loop ((es entries) (acc '()))
+                    (cond
+                      ((null? es) (reverse acc))
+                      ((not (pair? (car es)))
+                       (loop (cdr es) (cons (string-append where "an entry that is not (key . value)") acc)))
+                      (else
+                       (let* ((k (caar es)) (v (cdar es)) (rule (assoc k known))
+                              (name (lambda () (with-output-to-string (lambda () (write k))))))
+                         (loop (cdr es)
+                               (cond ((not rule) (cons (string-append where "unknown key " (name)) acc))
+                                     ((or (not v) ((cdr rule) v)) acc) ; #f: not set (the Nix module writes it)
+                                     (else (cons (string-append where "invalid value for " (name)) acc)))))))))))
+    (if (not (and (pair? form) (eq? (car form) 'collar-config-v1) (list? (cdr form))))
+        '("not a (collar-config-v1 ...) form; nothing in it is read")
+        (append (check (cdr form) top "")
+                (let ((st (sexp-ref (filter pair? (cdr form)) 'settings #f)))
+                  (if (list? st) (check st settings "settings: ") '()))))))
+
+;; A file that exists but does not read as one S-expression is ignored whole.
+(define (config-file-problems path form)
+  (cond (form (config-problems form))
+        ((file-exists? path) '("does not read as an S-expression; nothing in it is read"))
+        (else '())))
+
+;; The problems load-config found, as "where: problem" lines.
+(define *config-problems* '())
+
 (define (apply-config-sexp! cfg form)
-  (when (and (pair? form) (eq? (car form) 'collar-config-v1))
-    (let ((body (cdr form)))
+  (when (and (pair? form) (eq? (car form) 'collar-config-v1) (list? (cdr form)))
+    (let ((body (filter pair? (cdr form))))
       (let ((v (sexp-ref body 'name #f)))
         (when (string? v) (cfg-name-set! cfg v)))
       (let ((v (sexp-ref body 'shell #f)))
@@ -146,7 +201,8 @@
           (cfg-base16-set! cfg b16)
           (apply-base16-alist! b16)
           (set-palette! "custom")))
-      (let ((st (sexp-ref body 'settings #f)))
+      (let* ((raw (sexp-ref body 'settings #f))
+             (st (and (list? raw) (filter pair? raw))))
         (when (list? st)
           (let ((th (sexp-ref st "thinking" #f)))
             (when (valid-thinking-level? th) (cfg-default-thinking-set! cfg th)))
@@ -352,6 +408,7 @@
 
 ;; Fast boot config loader (reads at most 2 tiny sexp files, zero secret I/O).
 (define (load-config cli-args)
+  (set! *config-problems* '())
   (let ((cfg (make-collar-config
               (or (get-environment-variable "COLLAR_BIN_NAME") "collar")
               (current-shell)
@@ -365,10 +422,18 @@
     (let ((decl (get-environment-variable "COLLAR_DECLARED_CONFIG")))
       (when (and decl (> (string-length decl) 0))
         (let ((form (read-sexp-file decl)))
-          (when form (apply-config-sexp! cfg form)))))
+          (when form (apply-config-sexp! cfg form))
+          (set! *config-problems*
+            (map (lambda (p) (string-append "COLLAR_DECLARED_CONFIG: " p))
+                 (config-file-problems decl form))))))
     ;; 2. User XDG config
-    (let ((user-form (read-sexp-file (collar-user-config-path))))
-      (when user-form (apply-config-sexp! cfg user-form)))
+    (let* ((path (collar-user-config-path))
+           (user-form (read-sexp-file path)))
+      (when user-form (apply-config-sexp! cfg user-form))
+      (set! *config-problems*
+        (append *config-problems*
+                (map (lambda (p) (string-append path ": " p))
+                     (config-file-problems path user-form)))))
     ;; 3. Environment overrides
     (let ((sh (get-environment-variable "COLLAR_SHELL")))
       (when (and sh (> (string-length sh) 0)) (cfg-shell-set! cfg sh)))

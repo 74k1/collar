@@ -103,7 +103,9 @@
                           (p p)
                           (else piped))))
        (if prompt
-           (agent-run-headless! cfg prompt)
+           (begin
+             (for-each (lambda (p) (fprintf (current-error-port) "collar: ~a\n" p)) *config-problems*)
+             (agent-run-headless! cfg prompt))
            (tui-main cfg))))))
 
 (exit (collar-main (command-line-arguments)))

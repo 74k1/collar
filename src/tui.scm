@@ -6619,6 +6619,7 @@
                      (if dir
                          (tui-resume! ts dir)
                          (tui-append-item! ts (vector 'notice "No session to continue." #t)))))))
+        (for-each (lambda (p) (tui-append-item! ts (vector 'notice p #t))) *config-problems*)
         (tui-render-frame! ts (tui-enter-alt-seq cfg))
         ;; The thinking level needs the stops of the model, and those are a file
         (let* ((asked (cfg-thinking cfg))
