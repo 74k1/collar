@@ -1545,6 +1545,11 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
   (let ((v ((foreign-lambda double "collar_file_mtime_ms" c-string) path)))
     (if (< v 0.0) #f (inexact->exact (truncate v)))))
 
+;; Stops collar as Ctrl+Z stops a program in cooked mode. In an orphaned process group
+;; the stop does not happen and this returns at once.
+(define (sys-suspend!)
+  ((foreign-lambda* int () "C_return(raise(SIGTSTP));")))
+
 (define (sys-getpid)
   ((foreign-lambda int "getpid")))
 

@@ -1434,17 +1434,25 @@
 ;;; ---------------------------------------------------------------------------
 
 (define-record-type editor-state
-  (make-editor-state text cursor history hist-idx saved-draft scroll-top)
+  (make-editor-state text cursor history hist-idx saved-draft scroll-top
+                     undo typing? kill history-loaded?)
   editor-state?
   (text        ed-text        ed-text-set!)
   (cursor      ed-cursor      ed-cursor-set!)
   (history     ed-history     ed-history-set!)
   (hist-idx    ed-hist-idx    ed-hist-idx-set!)
   (saved-draft ed-saved-draft ed-saved-draft-set!)
-  (scroll-top  ed-scroll-top  ed-scroll-top-set!))
+  (scroll-top  ed-scroll-top  ed-scroll-top-set!)
+  ;; earlier states of the prompt for Ctrl+/, newest first: (text . cursor)
+  (undo        ed-undo        ed-undo-set!)
+  ;; whether the last key typed a character of a word, so a word is one undo step
+  (typing?     ed-typing?     ed-typing?-set!)
+  ;; what the last Ctrl+W, Ctrl+K, Ctrl+U or word deletion removed, for Ctrl+Y
+  (kill        ed-kill        ed-kill-set!)
+  (history-loaded? ed-history-loaded? ed-history-loaded?-set!))
 
 (define (editor-new)
-  (make-editor-state "" 0 '() -1 "" 0))
+  (make-editor-state "" 0 '() -1 "" 0 '() #f "" #f))
 
 (define (editor-insert! ed s)
   (let* ((t (ed-text ed))
@@ -1516,12 +1524,69 @@
       (when (< start end)
         (ed-text-set! ed (string-append (substring t 0 start) (substring t end)))))))
 
+;; Ctrl+W: back to the previous whitespace, so a path goes in one step.
+(define (editor-delete-space-word-back! ed)
+  (let* ((t (ed-text ed))
+         (end (ed-cursor ed))
+         (blank? (lambda (i) (char-whitespace? (string-ref t (- i 1)))))
+         (start (let skip ((i end))
+                  (if (and (> i 0) (blank? i))
+                      (skip (- i 1))
+                      (let word ((i i))
+                        (if (and (> i 0) (not (blank? i))) (word (- i 1)) i))))))
+    (ed-text-set! ed (string-append (substring t 0 start) (substring t end)))
+    (ed-cursor-set! ed start)))
+
+;; After a key changed the prompt: remember the state before it for Ctrl+/, and what a
+;; deleting key removed for Ctrl+Y. A run of typed word characters is one undo step.
+(define (editor-note-change! ed key before before-cursor)
+  (let ((typing (and (string? key) (= (string-length key) 1)
+                     (editor-word-char? (string-ref key 0)))))
+    (unless (or (memq key '(undo enter up down alt-up)) (string=? before (ed-text ed)))
+      (unless (and typing (ed-typing? ed))
+        (ed-undo-set! ed (cons (cons before before-cursor)
+                               (take (ed-undo ed) (min 199 (length (ed-undo ed)))))))
+      (when (memq key '(ctrl-w word-back alt-d ctrl-k ctrl-u))
+        (let ((start (min before-cursor (ed-cursor ed))))
+          (ed-kill-set! ed (substring before start
+                                      (+ start (- (string-length before)
+                                                  (string-length (ed-text ed)))))))))
+    (ed-typing?-set! ed typing)))
+
+(define (editor-undo! ed)
+  (when (pair? (ed-undo ed))
+    (let ((state (car (ed-undo ed))))
+      (ed-undo-set! ed (cdr (ed-undo ed)))
+      (ed-text-set! ed (car state))
+      (ed-cursor-set! ed (cdr state)))))
+
+(define (text-line-start t i)
+  (cond ((<= i 0) 0)
+        ((char=? (string-ref t (- i 1)) #\newline) i)
+        (else (text-line-start t (- i 1)))))
+
 (define (editor-line-start ed)
-  (let ((t (ed-text ed)))
-    (let loop ((i (ed-cursor ed)))
-      (cond ((<= i 0) 0)
-            ((char=? (string-ref t (- i 1)) #\newline) i)
-            (else (loop (- i 1)))))))
+  (text-line-start (ed-text ed) (ed-cursor ed)))
+
+;; Up and Down inside a prompt of several lines: to the line above or below, the same
+;; number of characters in, or that line's end if it is shorter.
+(define (editor-move-line! ed dir)
+  (let* ((t (ed-text ed))
+         (len (string-length t))
+         (start (editor-line-start ed))
+         (col (let count ((i start) (n 0))
+                (if (>= i (ed-cursor ed))
+                    n
+                    (count (+ i 1) (if (= (bitwise-and (char->integer (string-ref t i)) #xc0) #x80)
+                                       n (+ n 1))))))
+         (target (if (< dir 0)
+                     (text-line-start t (- start 1))
+                     (+ (editor-line-end ed) 1))))
+    (ed-cursor-set!
+     ed (let walk ((i target) (n col))
+          (if (or (= n 0) (>= i len) (char=? (string-ref t i) #\newline))
+              i
+              (receive (_ next) (utf8-decode-at t i) (walk next (- n 1))))))))
 
 (define (editor-line-end ed)
   (let* ((t (ed-text ed))
@@ -1531,7 +1596,37 @@
             ((char=? (string-ref t i) #\newline) i)
             (else (loop (+ i 1)))))))
 
+(define (prompt-history-path)
+  (make-pathname (collar-state-dir) "history.jsonl"))
+
+;; Prompts of earlier runs, read on the first Up or the first submit, never at start.
+;; One JSON string per line, oldest first; the file is cut back to the last 100 when it
+;; passes 256 KB.
+(define (editor-history-ensure! ed)
+  (unless (ed-history-loaded? ed)
+    (ed-history-loaded?-set! ed #t)
+    (let* ((path (prompt-history-path))
+           (body (handle-exceptions _ #f (read-file-string path)))
+           (lines (if body (filter (lambda (l) (> (string-length l) 0)) (str-split-lines body)) '()))
+           (lines (if (> (length lines) 100) (list-tail lines (- (length lines) 100)) lines))
+           (old (filter-map (lambda (l) (let ((v (json-parse-safe l))) (and (string? v) v))) lines)))
+      (when (and body (> (string-length body) 262144))
+        (handle-exceptions _ #f
+          (write-file-atomic! path (apply string-append (map (lambda (s) (string-append (json->string s) "\n")) old))
+                              #o600)))
+      (ed-history-set! ed (let ((all (append (ed-history ed) (reverse old))))
+                            (take all (min 100 (length all))))))))
+
+(define (editor-history-push! ed text private?)
+  (editor-history-ensure! ed)
+  (ed-history-set! ed (cons text (take (ed-history ed) (min 99 (length (ed-history ed))))))
+  (unless private?
+    (handle-exceptions _ #f
+      (when (mkdir-p-mode! (collar-state-dir) #o700)
+        (file-append! (prompt-history-path) (string-append (json->string text) "\n"))))))
+
 (define (editor-history-prev! ed)
+  (editor-history-ensure! ed)
   (let ((hist (ed-history ed)))
     (when (pair? hist)
       (when (= (ed-hist-idx ed) -1)
@@ -3892,8 +3987,11 @@
                     (pasted-image-path text))))
     (if image
         (tui-attach-image! ts image)
-        (begin
-          (editor-insert! (ts-editor ts) (tui-fold-paste! ts text))
+        (let* ((ed (ts-editor ts))
+               (before (ed-text ed))
+               (before-cursor (ed-cursor ed)))
+          (editor-insert! ed (tui-fold-paste! ts text))
+          (editor-note-change! ed 'paste before before-cursor)
           (tui-absorb-shell-prefix! ts))))
   (ts-dirty?-set! ts #t))
 
@@ -3959,6 +4057,12 @@
   (ts-in-buf-set! ts "")
   (ts-away-set! ts #f)
   (ts-dirty?-set! ts #t))
+
+;; Ctrl+Z: the shell gets the terminal until fg. A command collar runs is not stopped.
+(define (tui-suspend! ts)
+  (tty-leave-raw!)
+  (sys-suspend!)
+  (tui-take-terminal-back! ts))
 
 (define (tui-lend-terminal! ts argv k)
   (tty-leave-raw!)
@@ -4847,8 +4951,10 @@
       ((and mode (not (eq? (ts-phase ts) 'idle)))
        (tui-flash! ts "a command is running" 1400))
       (else
-       (ed-history-set! ed (cons text (take (ed-history ed) (min 99 (length (ed-history ed))))))
+       (editor-history-push! ed text (eq? mode 'private))
        (ed-hist-idx-set! ed -1)
+       (ed-undo-set! ed '())
+       (ed-typing?-set! ed #f)
        (ed-text-set! ed "")
        (ed-cursor-set! ed 0)
        (ed-scroll-top-set! ed 0)
@@ -5772,7 +5878,9 @@
     ((ts-picker ts)
      (tui-handle-picker-key! ts key))
     (else
-      (let ((ed (ts-editor ts)))
+      (let* ((ed (ts-editor ts))
+             (before (ed-text ed))
+             (before-cursor (ed-cursor ed)))
         (cond
           ((eq? key 'ctrl-c)
            (cond
@@ -5889,8 +5997,12 @@
           ((eq? key 'word-right) (editor-move-word-right! ed) (ts-dirty?-set! ts #t))
           ((eq? key 'home)       (ed-cursor-set! ed (editor-line-start ed)) (ts-dirty?-set! ts #t))
           ((eq? key 'end)        (ed-cursor-set! ed (editor-line-end ed)) (ts-dirty?-set! ts #t))
-          ((eq? key 'ctrl-w)     (editor-delete-word-back! ed) (ts-dirty?-set! ts #t))
+          ((eq? key 'ctrl-w)     (editor-delete-space-word-back! ed) (ts-dirty?-set! ts #t))
+          ((eq? key 'word-back)  (editor-delete-word-back! ed) (ts-dirty?-set! ts #t))
           ((eq? key 'alt-d)      (editor-delete-word-fwd! ed) (ts-dirty?-set! ts #t))
+          ((eq? key 'ctrl-y)     (editor-insert! ed (ed-kill ed)) (ts-dirty?-set! ts #t))
+          ((eq? key 'undo)       (editor-undo! ed) (ts-dirty?-set! ts #t))
+          ((eq? key 'ctrl-z)     (tui-suspend! ts))
           ((eq? key 'ctrl-k)
            (let ((t (ed-text ed)) (c (ed-cursor ed)) (e (editor-line-end ed)))
              (ed-text-set! ed (string-append (substring t 0 c) (substring t e)))
@@ -5913,7 +6025,7 @@
              ((= (editor-line-start ed) 0)
               (tui-history! ts editor-history-prev!))
              (else
-              (ed-cursor-set! ed (max 0 (- (editor-line-start ed) 1)))
+              (editor-move-line! ed -1)
               (ts-dirty?-set! ts #t))))
           ;; Down in an empty prompt that is not walking its history: the jobs, if there are any
           ((and (eq? key 'down) (= (string-length (ed-text ed)) 0) (< (ed-hist-idx ed) 0)
@@ -5923,13 +6035,14 @@
            (let ((le (editor-line-end ed)))
              (if (= le (string-length (ed-text ed)))
                  (tui-history! ts editor-history-next!)
-                 (ed-cursor-set! ed (min (string-length (ed-text ed)) (+ le 1)))))
+                 (editor-move-line! ed 1)))
            (ts-dirty?-set! ts #t))
           ((string? key)
            (tui-clear-selection! ts)
            (editor-insert! ed key)
            (tui-absorb-shell-prefix! ts)
-           (ts-dirty?-set! ts #t)))))))
+           (ts-dirty?-set! ts #t)))
+        (editor-note-change! ed key before before-cursor)))))
 
 ;;; Incremental VT/CSI/SGR-mouse/bracketed-paste input parser
 
@@ -5968,7 +6081,7 @@
             ((= cp 27) 'esc)
             ((= cp 9)  (if shift? 'shift-tab 'tab))
             ((= cp 13) (cond (alt? 'alt-enter) ((or shift? ctrl?) 'newline) (else 'enter)))
-            ((= cp 127) (if alt? 'ctrl-w 'backspace))
+            ((= cp 127) (if (or alt? ctrl?) 'word-back 'backspace))
             ((and ctrl? (not alt?))
              (case cp
                ((97 65)  'home)
@@ -5987,6 +6100,9 @@
                ((117 85) 'ctrl-u)
                ((118 86) 'ctrl-v)
                ((119 87) 'ctrl-w)
+               ((121 89) 'ctrl-y)
+               ((122 90) 'ctrl-z)
+               ((47)     'undo)
                (else #f)))
             ((and alt? (not ctrl?))
              (case cp
@@ -6093,6 +6209,7 @@
                              ((or (string=? csi "H") (string=? csi "1~")) (tui-handle-key! ts 'home))
                              ((or (string=? csi "F") (string=? csi "4~")) (tui-handle-key! ts 'end))
                              ((string=? csi "3~") (tui-handle-key! ts 'delete))
+                             ((or (string=? csi "3;5~") (string=? csi "3;3~")) (tui-handle-key! ts 'alt-d))
                              ((string=? csi "5~") (tui-handle-key! ts 'page-up))
                              ((string=? csi "6~") (tui-handle-key! ts 'page-down))
                              ((or (string=? csi "1;5D") (string=? csi "1;3D")) (tui-handle-key! ts 'word-left))
@@ -6136,7 +6253,7 @@
                       (ts-esc-pending-ms-set! ts #f)
                       (cond
                         ((or (char=? c1 #\return) (char=? c1 #\newline)) (tui-handle-key! ts 'alt-enter))
-                        ((or (char=? c1 #\backspace) (= (char->integer c1) 127)) (tui-handle-key! ts 'ctrl-w))
+                        ((or (char=? c1 #\backspace) (= (char->integer c1) 127)) (tui-handle-key! ts 'word-back))
                         ((or (char=? c1 #\b) (char=? c1 #\B)) (tui-handle-key! ts 'word-left))
                         ((or (char=? c1 #\f) (char=? c1 #\F)) (tui-handle-key! ts 'word-right))
                         ((or (char=? c1 #\d) (char=? c1 #\D)) (tui-handle-key! ts 'alt-d))
@@ -6168,6 +6285,9 @@
                 ((= b0 21) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-u) (loop))
                 ((= b0 22) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-v) (loop))
                 ((= b0 23) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-w) (loop))
+                ((= b0 25) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-y) (loop))
+                ((= b0 26) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'ctrl-z) (loop))
+                ((= b0 31) (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'undo) (loop))
                 ((or (= b0 127) (= b0 8))
                  (ts-in-buf-set! ts (substring buf 1)) (tui-handle-key! ts 'backspace) (loop))
                 ((< b0 32)

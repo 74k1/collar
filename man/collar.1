@@ -440,7 +440,7 @@ prints the path to the last saved
 and the command to continue that session on standard error.
 It does not print the conversation.
 .Ss Keys
-.Bl -tag -width "Alt+Enter" -compact
+.Bl -tag -width "Ctrl+Backspace" -compact
 .It Enter
 Send.
 While the model works: steer.
@@ -449,6 +449,30 @@ The message is delivered after the command that is running.
 Queue the message for when the run is over.
 .It Up
 In an empty prompt: take queued messages back.
+With none queued: the prompts sent before, from this run and earlier ones
+.Pq Pa ~/.local/state/collar/history.jsonl ,
+the last 100, without
+.Sq \&!!
+commands.
+In a prompt of more than one line, Up and Down move between lines and keep the column.
+.It Ctrl+W
+Delete back to the last space.
+.It Ctrl+Backspace , Alt+Backspace
+Delete back to the start of the word.
+.It Ctrl+Delete , Alt+D
+Delete to the end of the word.
+.It Ctrl+K , Ctrl+U
+Delete to the end, or to the start, of the line.
+.It Ctrl+Y
+Put back what the last of these deleted.
+.It Ctrl+/
+Undo the last change to the prompt.
+A typed word is one step.
+.It Ctrl+Z
+Suspend collar; the shell's
+.Ic fg
+brings it back.
+A command collar runs is not stopped.
 .It Esc
 Cancel the run, close a panel, clear selection, or press twice on an empty
 idle prompt to open the session tree
