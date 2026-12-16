@@ -2733,6 +2733,13 @@
                      (local-url? "cli://claude")
                      (not (local-url? "https://api.anthropic.com"))
                      (not (local-url? "https://openrouter.ai/api/v1"))))
+    (check-equal "local-url? goes by the host, not by how the URL starts"
+                 (map local-url? '("http://localhost" "https://[::1]:8443/v1" "http://127.1.2.3/x"
+                                   "http://user@127.0.0.1:8080" "http://0.0.0.0:1234"
+                                   "http://localhost.example.com/v1" "http://127.0.0.1.example.com"
+                                   "http://localhost@example.com/" "http://127.example.com"
+                                   "http://localhost-gpu.corp:8000" "ftp://localhost" "localhost"))
+                 '(#t #t #t #t #t #f #f #f #f #f #f #f))
     (let* ((sample (string-append
                     "ANTHROPIC_KEY=sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456\n"
                     "AWS=AKIA9X8W7V6U5T4S3R2Q\n"

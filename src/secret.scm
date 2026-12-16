@@ -247,19 +247,48 @@
 ;;; Outbound Egress Secret Scanner & Gate
 ;;; ---------------------------------------------------------------------------
 
-;; True for local/loopback API endpoints where egress scanning is unnecessary.
+;; True for local/loopback API endpoints where egress scanning is unnecessary. Only the
+;; host counts: http://localhost.example.com and http://127.0.0.1@example.com are not local.
 (define (local-url? url)
-  (if (not (string? url))
-      #f
-      (let ((u (string-downcase (str-trim url))))
-        (or (str-prefix? "cli://" u)
-            (str-prefix? "http://localhost" u)
-            (str-prefix? "https://localhost" u)
-            (str-prefix? "http://127." u)
-            (str-prefix? "https://127." u)
-            (str-prefix? "http://[::1]" u)
-            (str-prefix? "https://[::1]" u)
-            (str-prefix? "http://0.0.0.0" u)))))
+  (and (string? url)
+       (let* ((u (string-downcase (str-trim url)))
+              (sep (str-index-of u "://")))
+         (or (str-prefix? "cli://" u)
+             (and sep
+                  (member (substring u 0 sep) '("http" "https"))
+                  (let* ((rest (substring u (+ sep 3)))
+                         (end (let scan ((i 0))
+                                (if (or (= i (string-length rest)) (memv (string-ref rest i) '(#\/ #\? #\#)))
+                                    i
+                                    (scan (+ i 1)))))
+                         (authority (substring rest 0 end))
+                         (at (str-last-index-of authority "@"))
+                         (hostport (if at (substring authority (+ at 1)) authority))
+                         (host (if (str-prefix? "[" hostport)
+                                   (let ((rb (str-index-of hostport "]")))
+                                     (and rb (substring hostport 0 (+ rb 1))))
+                                   (let ((colon (str-index-of hostport ":")))
+                                     (if colon (substring hostport 0 colon) hostport)))))
+                    (and host
+                         (or (member host '("localhost" "[::1]" "0.0.0.0"))
+                             (loopback-ipv4? host))
+                         #t)))))))
+
+;; 127.x.y.z, written as four decimal numbers of at most three digits each.
+(define (loopback-ipv4? host)
+  (let loop ((i 0) (start 0) (parts '()))
+    (cond
+      ((or (= i (string-length host)) (char=? (string-ref host i) #\.))
+       (let* ((part (substring host start i))
+              (n (and (<= 1 (string-length part) 3)
+                      (not (any (lambda (c) (not (char-numeric? c))) (string->list part)))
+                      (string->number part))))
+         (cond
+           ((not (and n (<= n 255))) #f)
+           ((< i (string-length host)) (loop (+ i 1) (+ i 1) (cons n parts)))
+           (else (let ((parts (reverse (cons n parts))))
+                   (and (= (length parts) 4) (= (car parts) 127)))))))
+      (else (loop (+ i 1) start parts)))))
 
 (define (egress-mask-value s)
   (let ((n (string-length s)))
