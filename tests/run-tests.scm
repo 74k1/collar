@@ -209,6 +209,23 @@
   (check-true "long URL wrapped across rows" (>= (length (car res)) 3))
   (check-equal "mid-word broken URL rejoins cleanly" (cdr res) src))
 
+(let ((paint (code-styler "Python")))
+  (check-equal "fence keywords, strings, numbers and comments"
+    (paint "return '#42' + 7 # ...")
+    (string-append (theme-fg 'purple "return") (theme-fg 'text " ")
+                   (theme-fg 'literal "'#42'") (theme-fg 'text " + ")
+                   (theme-fg 'warning "7") (theme-fg 'text " ") (theme-fg 'dim "# ...")))
+  (check-equal "no keyword inside an identifier" (paint "return_42") (theme-fg 'text "return_42")))
+(let ((paint (code-styler "c")))
+  (check-equal "open block comment" (paint "/* if") (theme-fg 'dim "/* if"))
+  (check-equal "end block comment" (paint "*/while")
+    (string-append (theme-fg 'dim "*/") (theme-fg 'purple "while"))))
+(check-equal "unknown fence stays plain" ((code-styler "txt") "if 42") (theme-fg 'text "if 42"))
+(check-equal "Scheme identifiers and comments" ((code-styler "scm") "set!; ok")
+  (string-append (theme-fg 'purple "set!") (theme-fg 'dim "; ok")))
+(let ((src "const s = \"猫 // α\"; // 1234567890"))
+  (check-equal "copy rejoins coloured UTF-8 code" (cdr (copy-all (string-append "```js\n" src "\n```") 16)) src))
+
 ;; `lines`-framed code block
 (let* ((code-src "const demo = { description: \"a deliberately long line with spaces at the breaks\", ok: true };")
        (md (string-append "```ts\n" code-src "\nnext();\n```"))

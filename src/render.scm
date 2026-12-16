@@ -6,6 +6,7 @@
 ;;;; stay permanently in lockstep. Fenced code blocks use `lines` style only.
 
 (import (chicken base)
+        (chicken foreign)
         (chicken port)
         (chicken sort)
         (chicken string))
@@ -632,7 +633,7 @@
                 (if esc-end
                     (let* ((seq (substring line i esc-end))
                            (next-active (if (ansi-sgr? seq)
-                                            (sgr-accumulate active seq)
+                                            (if (string=? seq "\x1b[39m") "" (sgr-accumulate active seq))
                                             active)))
                       (loop esc-end (string-append row seq) cells next-active rows))
                     (receive (cp next) (utf8-decode-at line i)
@@ -1530,6 +1531,36 @@
                 (loop (cdr ls) (+ idx 1)
                       (cons (string-append (cc-table-mark id idx) (car ls)) acc))))))))))
 
+(foreign-declare "#include \"syntax.h\"")
+(define syntax-language (foreign-lambda int "syntax_language" nonnull-c-string))
+(define syntax-line! (foreign-lambda int "syntax_line" int int scheme-pointer int scheme-pointer))
+
+;; The tags and keywords live in read-only storage. Build the five colour
+;; sequences only for a recognised fence, once per block, in the current theme.
+(define (code-styler lang)
+  (let* ((tag (and lang (not (string=? lang "")) (<= (string-length lang) 32)
+                   (substring lang 0 (or (str-index-of lang " ") (string-length lang)))))
+         (id (if tag (syntax-language (string-append " " (string-downcase tag) " ")) -1)))
+    (if (< id 0)
+        (lambda (s) (theme-fg 'text s))
+        (let ((colours (list->vector (map (lambda (slot) (theme-code slot #f))
+                                          '(text dim literal warning purple))))
+              (state 0))
+          (lambda (s)
+            (let* ((n (string-length s)) (classes (make-string n)) (out (open-output-string)))
+              (set! state (syntax-line! id state s n classes))
+              (let loop ((start 0))
+                (if (= start n)
+                    (get-output-string out)
+                    (let* ((kind (string-ref classes start))
+                           (end (let scan ((i (+ start 1)))
+                                  (if (and (< i n) (char=? kind (string-ref classes i)))
+                                      (scan (+ i 1)) i))))
+                      (display (vector-ref colours (char->integer kind)) out)
+                      (display (substring s start end) out)
+                      (display "\x1b[39m" out)
+                      (loop end))))))))))
+
 ;; Fenced code block (`lines` style ONLY per user decision).
 (define (md-render-code-block lang code-text width)
   (let* ((dim (lambda (s) (theme-fg 'dim s)))
@@ -1539,10 +1570,11 @@
          (top-rule (string-append CC-SKIP (dim (string-append label (str-repeat "─" (max 0 (- width (visible-width label))))))))
          (bot-rule (string-append CC-SKIP (dim (str-repeat "─" width))))
          (src-lines (str-split-lines code-text))
+         (style (code-styler lang))
          (body
           (append-map
            (lambda (sline)
-             (let* ((styled (theme-fg 'text sline))
+             (let* ((styled (style sline))
                     (parts (cc-hard-wrap styled width)))
                (let loop ((ps parts) (idx 0) (acc '()))
                  (if (null? ps)

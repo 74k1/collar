@@ -46,7 +46,7 @@ all: build
 # Everything that is built goes to $(BUILD_DIR); nothing is written beside the sources.
 build: $(BUILD_DIR)/collar
 
-$(BUILD_DIR)/collar: $(SRCS) src/spinners_data.h
+$(BUILD_DIR)/collar: $(SRCS) src/spinners_data.h src/syntax.h
 	@mkdir -p $(BUILD_DIR)
 	$(CSC) $(CSC_FLAGS) $(STATIC_FLAG) src/main.scm -o $(BUILD_DIR)/collar
 

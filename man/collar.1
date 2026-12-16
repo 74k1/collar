@@ -744,6 +744,13 @@ of the model whose levels it takes:
     ("local/qwen" "off" "low" "high")
     ("local/other" . "openrouter/qwen/qwen3")))
 .Ed
+.Ss Code blocks
+In fenced Markdown blocks, the language tag selects the colours for
+comments, strings, numbers and keywords.
+The renderer recognises C, C++, Go, Rust, JavaScript, TypeScript, Python,
+shell, Scheme, Lisp, Nix, JSON, YAML, TOML, SQL and Lua.
+An absent or unknown tag gives plain text.
+Copying a block removes the colours and rejoins wrapped lines.
 .Ss Images
 An image goes with a message in two ways: Ctrl+V takes the one on the clipboard
 (with
