@@ -15,6 +15,7 @@ All modules are whole-program `include`d from [src/main.scm](src/main.scm) into 
 - `src/providers.scm` — Lazy non-blocking `curl -sS -N` SSE client (`0600` `-K` headers, zero keys in `argv`) for Anthropic Messages, OpenAI Chat/OpenRouter, OpenAI Responses, Codex Responses, and Claude Code CLI relay; strictly 1 tool schema (or 0 with `--no-tools`).
 - `src/goal.scm` — `collar goal`: runs collar until a check command passes, as a loop around the harness and not a mode inside it.
 - `src/jobs.scm` — `collar bg` / `jobs` / `wait` / `kill`: detached commands as directories under `~/.local/state/collar/jobs/`, no daemon.
+- `src/usage.scm` — `/usage`: what each provider reports about plan and credit use (the `claude` CLI's own `/usage`, OpenRouter `GET /key`).
 - `src/secret.scm` — `collar secret NAME` (session secrets, `0600`), `collar askpass` (one-shot `0600` FIFO prompt for `SUDO_ASKPASS` / `SSH_ASKPASS`), and the outbound egress secret scanner & redactor.
 - `src/images.scm` — which files are images, their dimensions, and the image block each provider wants.
 - `src/changes.scm` — Zero-GPG, zero-`jj`-mutation read-only Git object-store overlay snapshots, `--numstat` `+A -D` counts, and `difft`/unified patches.

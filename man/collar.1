@@ -604,6 +604,23 @@ Name this session, or print its id and name.
 Start a new session.
 .It /jobs
 The session's background jobs, and the end of the picked one's log.
+.It /usage
+Plan and credit use per provider.
+For
+.Cm claude-code ,
+the
+.Nm claude
+CLI answers its own
+.Ql /usage ,
+which costs no tokens: one bar per limit window.
+For
+.Cm openrouter ,
+the key's spending limit and what it spent
+.Pq Ql GET /key .
+For
+.Cm codex ,
+a pointer to ChatGPT Settings, because Sign in with ChatGPT has no usage API.
+Other providers report no usage.
 .It /settings
 Tabbed configuration panel
 .Pq Cm Appearance , Transcript , Terminal , Agent & Safety :

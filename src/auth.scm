@@ -1327,15 +1327,16 @@
                                                     'default (and th (cdr th))))))))
                   (vector->list arr)))))))))
 
-;; Pump one catalog job. Returns #f while still running, or list of discovered model-entries when done.
-(define (catalog-job-pump! cj)
+;; Pump one background job. Returns #f while it runs, then everything it printed
+;; ("" if it was aborted or ran out of time).
+(define (cj-pump-output! cj)
   (if (cj-done? cj)
-      '()
+      ""
       (begin
         (when (>= (now-ms) (cj-deadline-ms cj))
           (catalog-job-abort! cj))
         (if (cj-done? cj)
-            '()
+            ""
             (let loop ()
               (let ((c (fd-read-nb (cj-fd cj) 16384)))
                 (cond
@@ -1346,12 +1347,19 @@
                    (when (and (cj-cfg-path cj) (file-exists? (cj-cfg-path cj)))
                      (handle-exceptions _ #f (delete-file (cj-cfg-path cj))))
                    (cj-done?-set! cj #t)
-                   (let* ((raw (apply string-append (reverse (cj-chunks cj))))
-                          (parsed (catalog-parse-output (cj-provider cj) (cj-kind cj) raw)))
-                     (when (pair? parsed)
-                       (models-cache-save! (cj-provider cj) parsed))
-                     parsed))
+                   (apply string-append (reverse (cj-chunks cj))))
                   ((string=? c "") #f)
                   (else
                    (cj-chunks-set! cj (cons c (cj-chunks cj)))
                    (loop)))))))))
+
+;; Pump one catalog job. Returns #f while still running, or list of discovered model-entries when done.
+(define (catalog-job-pump! cj)
+  (let ((raw (cj-pump-output! cj)))
+    (and raw
+         (let ((parsed (if (string=? raw "")
+                           '()
+                           (catalog-parse-output (cj-provider cj) (cj-kind cj) raw))))
+           (when (pair? parsed)
+             (models-cache-save! (cj-provider cj) parsed))
+           parsed))))

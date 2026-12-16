@@ -8,6 +8,7 @@
 (include "render.scm")
 (include "providers.scm")
 (include "jobs.scm")
+(include "usage.scm")
 (include "changes.scm")
 (include "images.scm")
 (include "secret.scm")
@@ -809,6 +810,36 @@
                      (list (entry-resolve-thinking m "xhigh" "max" "off")
                            (entry-resolve-thinking m "xhigh" "max" "low"))
                      '("medium" "low")))
+      (check-equal "usage: the claude CLI's /usage lines become bars, the rest is dropped"
+                   (usage-parse-claude-code
+                    (json->string `(("type" . "result") ("is_error" . #f)
+                                   ("result" . ,(string-append
+                                                 "You are currently using your subscription to power your Claude Code usage\n\n"
+                                                 "Current session: 74% used · 2h 54m of 5h · resets Dec 16, 12:40pm (Europe/Zurich)\n"
+                                                 "Current week (Fable): 100% used · resets Dec 20, 3am (Europe/Zurich)\n\n"
+                                                 "What's contributing to your usage?\n"
+                                                 "  Top MCP servers: figcraft 6%, other 1%\n")))))
+                   (list (vector "Current session" 74 "74% used" "2h 54m of 5h · resets Dec 16, 12:40pm (Europe/Zurich)")
+                         (vector "Current week (Fable)" 100 "100% used" "resets Dec 20, 3am (Europe/Zurich)")))
+      (check-equal "usage: without a percentage the CLI's first lines say why"
+                   (usage-parse-claude-code (json->string '(("is_error" . #t) ("result" . "Not logged in · Please run /login\n"))))
+                   '("Not logged in · Please run /login"))
+      (check-equal "usage: no JSON from the claude CLI"
+                   (usage-parse-claude-code "")
+                   '("no answer from the claude CLI"))
+      (check-equal "usage: an OpenRouter key's limit is a bar, its spend a line"
+                   (usage-parse-openrouter
+                    (json->string '(("data" . (("limit" . 100) ("limit_remaining" . 74.5) ("limit_reset" . "monthly")
+                                              ("usage" . 25.5) ("usage_daily" . 1.25) ("usage_weekly" . 5)
+                                              ("usage_monthly" . 25.5))))))
+                   (list (vector "Key limit" 25.5 "$25.50 of $100.00" "resets monthly")
+                         "today $1.25 · week $5.00 · month $25.50 · total $25.50"))
+      (check-equal "usage: an OpenRouter key without a limit has no bar"
+                   (usage-parse-openrouter (json->string '(("data" . (("limit" . null) ("usage" . 3))))))
+                   '("today $0.00 · week $0.00 · month $0.00 · total $3.00"))
+      (check-equal "usage: OpenRouter's error message is shown"
+                   (usage-parse-openrouter (json->string '(("error" . (("message" . "No auth credentials found") ("code" . 401))))))
+                   '("No auth credentials found"))
       (check-equal "the codex catalog gives each model its levels and its default"
                    (let ((m (car (catalog-parse-output "codex" 'codex
                                    "{\"models\":[{\"slug\":\"gpt-a\",\"default_reasoning_level\":\"medium\",\"supported_reasoning_levels\":[{\"effort\":\"low\"},{\"effort\":\"medium\"},{\"effort\":\"ultra\"}]}]}"))))

@@ -28,6 +28,7 @@ SRCS := \
 	src/render.scm \
 	src/providers.scm \
 	src/jobs.scm \
+	src/usage.scm \
 	src/changes.scm \
 	src/images.scm \
 	src/secret.scm \

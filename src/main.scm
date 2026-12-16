@@ -11,6 +11,7 @@
 (include "render.scm")
 (include "providers.scm")
 (include "jobs.scm")
+(include "usage.scm")
 (include "changes.scm")
 (include "images.scm")
 (include "secret.scm")

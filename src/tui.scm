@@ -1545,7 +1545,7 @@
                   egress-gate egress-allowed tool-delta-job active-diff-file
                   last-tps last-frame-ms
                   ;; /resume panel, cross-directory resume prompt, and /tree panel
-                  resume-panel dir-prompt tree-panel held-model)
+                  resume-panel dir-prompt tree-panel held-model usage-panel)
   tui-state?
   (cfg                ts-cfg)
   (cols               ts-cols               ts-cols-set!)
@@ -1633,7 +1633,8 @@
   (resume-panel       ts-resume-panel       ts-resume-panel-set!)   ;; #f | resume-panel-state
   (dir-prompt         ts-dir-prompt         ts-dir-prompt-set!)     ;; #f | #(dir cwd exists? index)
   (tree-panel         ts-tree-panel         ts-tree-panel-set!)     ;; #f | tree-panel-state
-  (held-model         ts-held-model         ts-held-model-set!))    ;; #f | (prov id thinking save?) chosen during a turn
+  (held-model         ts-held-model         ts-held-model-set!)     ;; #f | (prov id thinking save?) chosen during a turn
+  (usage-panel        ts-usage-panel        ts-usage-panel-set!))   ;; #f | (#(provider job rows) ...) while /usage is open
 
 (define (tui-state-new cfg cols rows branch)
   (make-tui-state cfg cols rows branch
@@ -1654,7 +1655,7 @@
                   #f '() (cons 0 '()) #f #f #f
                   #t 'clear #f #f '() #f '() #f #f
                   #f 0.0
-                  #f #f #f #f))
+                  #f #f #f #f #f))
 
 ;; Notes: a few words at the bottom right of the transcript, on no ground of their own,
 ;; that go away by themselves. The newest is the lowest. flash-msg holds them as
@@ -2395,7 +2396,7 @@
 (define (tui-any-panel-open? ts)
   (or (ts-picker ts) (ts-model-panel ts) (ts-thinking-panel ts)
       (ts-jobs-panel ts) (ts-settings ts)
-      (ts-resume-panel ts) (ts-dir-prompt ts) (ts-tree-panel ts)))
+      (ts-resume-panel ts) (ts-dir-prompt ts) (ts-tree-panel ts) (ts-usage-panel ts)))
 
 (define (tui-close-panels! ts)
   (when (ts-model-panel ts)
@@ -2407,7 +2408,10 @@
   (ts-picker-set! ts #f)
   (ts-resume-panel-set! ts #f)
   (ts-dir-prompt-set! ts #f)
-  (ts-tree-panel-set! ts #f))
+  (ts-tree-panel-set! ts #f)
+  (when (ts-usage-panel ts)
+    (usage-abort! (ts-usage-panel ts))
+    (ts-usage-panel-set! ts #f)))
 
 (define (tui-has-queued? ts)
   (or (pair? (ts-steer-queue ts)) (pair? (ts-followup-queue ts))))
@@ -2615,6 +2619,7 @@
     ("/new"        ""           "start a new session")
     ("/clear"      ""           "start a new session")
     ("/jobs"       ""           "what runs in the background")
+    ("/usage"      ""           "plan and credit use per provider")
     ("/settings"   ""           "what config.sexp holds")
     ("/debug"      ""           "toggle debug telemetry (tok/s, ms timings, timestamps)")
     ("/transcript" ""           "where the model's memory is, and the meter")
@@ -2827,6 +2832,52 @@
          (when (and (eq? (job-state j) 'running) (job-pid j))
            (proc-kill-group! (job-pid j) SIGTERM)))))
     (ts-dirty?-set! ts #t)))
+
+(define (tui-open-usage-panel! ts)
+  (let ((es (usage-start (ts-cfg ts))))
+    (tui-close-panels! ts)
+    (if (null? es)
+        (tui-append-item! ts (vector 'notice "No signed-in provider reports usage." #f))
+        (ts-usage-panel-set! ts es))
+    (ts-dirty?-set! ts #t)))
+
+;; Per provider: its name, then per row a bar (label, bar and amount, detail) or a line.
+(define (up-render ts width)
+  (let* ((dim (lambda (s) (theme-fg 'dim s)))
+         (pad "   ")
+         (row-lines
+          (lambda (r)
+            (if (string? r)
+                (list (string-append pad (dim r)))
+                (let* ((pct (max 0 (min 100 (vector-ref r 1))))
+                       (right (vector-ref r 2))
+                       (bw (max 10 (- width (string-length pad) (visible-width right) 3)))
+                       (fill (inexact->exact (round (* bw (/ pct 100))))))
+                  (append
+                   (list (string-append pad (theme-fg 'text (vector-ref r 0)))
+                         (string-append pad
+                                        (theme-fg (if (>= pct 100) 'error 'accent) (str-repeat "━" fill))
+                                        (dim (str-repeat "─" (- bw fill)))
+                                        "  " right))
+                   (if (string=? (vector-ref r 3) "") '() (list (string-append pad (dim (vector-ref r 3)))))
+                   (list ""))))))
+         (block
+          (lambda (e)
+            (let* ((rows (vector-ref e 2))
+                   (body (if rows (append-map row-lines rows) (list (string-append pad (dim "…"))))))
+              (append (list (string-append " " (theme-fg 'strong (vector-ref e 0))))
+                      body
+                      (if (and (pair? body) (string=? (last body) "")) '() (list "")))))))
+    (wrap-panel-chrome
+     (map (lambda (l) (truncate-to-width l width "…"))
+          (append (list "" (string-append " " (theme-fg 'strong (theme-bold "Usage"))) "")
+                  (append-map block (ts-usage-panel ts))))
+     width)))
+
+(define (tui-handle-usage-panel-key! ts key)
+  (when (or (eq? key 'esc) (eq? key 'ctrl-c) (eq? key 'enter) (equal? key "q"))
+    (tui-close-panels! ts))
+  (ts-dirty?-set! ts #t))
 
 ;;; ---------------------------------------------------------------------------
 ;;; A long paste is one row in the prompt
@@ -4300,6 +4351,8 @@
                 #f)))
       ((string=? cmd "/jobs")
        (tui-open-jobs-panel! ts))
+      ((string=? cmd "/usage")
+       (tui-open-usage-panel! ts))
       ((string=? cmd "/settings")
        (tui-open-settings! ts))
       ((string=? cmd "/debug")
@@ -4790,6 +4843,8 @@
      (values (tp-render (ts-thinking-panel ts) cols now) #f #f))
     ((ts-jobs-panel ts)
      (values (jp-render ts cols (max 8 (- rows 2))) #f #f))
+    ((ts-usage-panel ts)
+     (values (up-render ts cols) #f #f))
     ((ts-settings ts)
      (values (settings-render ts cols) #f #f))
     ((ts-dir-prompt ts)
@@ -5306,6 +5361,8 @@
      (tui-handle-thinking-panel-key! ts key))
     ((ts-jobs-panel ts)
      (tui-handle-jobs-panel-key! ts key))
+    ((ts-usage-panel ts)
+     (tui-handle-usage-panel-key! ts key))
     ((ts-settings ts)
      (tui-handle-settings-key! ts key))
     ((ts-dir-prompt ts)
@@ -5583,7 +5640,7 @@
                          (tui-handle-askpass-key! ts (str-replace-all norm "\n" "")))
                         ((ts-secret ts)
                          (tui-handle-secret-key! ts (str-replace-all norm "\n" "")))
-                        ((or (ts-jobs-panel ts) (ts-settings ts) (ts-egress-gate ts) (ts-dir-prompt ts)) #f)
+                        ((or (ts-jobs-panel ts) (ts-usage-panel ts) (ts-settings ts) (ts-egress-gate ts) (ts-dir-prompt ts)) #f)
                         ((ts-resume-panel ts)
                          (tui-handle-resume-panel-key! ts (str-replace-all norm "\n" " ")))
                         ((ts-tree-panel ts)
@@ -5750,6 +5807,7 @@
     (when (ts-model-panel ts) (add-deadline! (+ now 10000)))
     (when (> (cdr (ts-jobs ts)) 0) (add-deadline! (+ now 1000)))
     (when (ts-jobs-panel ts) (add-deadline! (+ now 500)))
+    (when (and (ts-usage-panel ts) (usage-pending? (ts-usage-panel ts))) (add-deadline! (+ now 100)))
     (when (ts-away ts) (add-deadline! (+ now 100)))
     (when (or (ts-snap ts) (ts-patch-job ts) (ts-tool-delta-job ts)) (add-deadline! (+ now 50)))
     (when (or (mp-slider-moving? (ts-model-panel ts))
@@ -5789,6 +5847,8 @@
     ;; Animated thinking slider frames (only while high/xhigh/max panel is open)
     (when (or (mp-slider-moving? (ts-model-panel ts))
               (tp-slider-moving? (ts-thinking-panel ts)))
+      (ts-dirty?-set! ts #t))
+    (when (and (ts-usage-panel ts) (usage-pump! (ts-usage-panel ts)))
       (ts-dirty?-set! ts #t))
     ;; Background model catalog refresh jobs for open /models panel
     (when (and (ts-model-panel ts) (pair? (mp-catalog-jobs (ts-model-panel ts))))

@@ -104,7 +104,7 @@ the start of the line leaves the mode.
 **Commands.** Type `/` and the commands are listed above the prompt with what each does;
 `Tab` completes, and `Enter` runs the one the list points at, so `/lo` and `Enter` is
 `/login`: `/models`, `/thinking`, `/login`, `/logout`, `/resume [id]`, `/tree`, `/name [text]`,
-`/new`, `/clear`, `/jobs`, `/settings`, `/debug`, `/transcript`, `/help`, `/quit`.
+`/new`, `/clear`, `/jobs`, `/usage`, `/settings`, `/debug`, `/transcript`, `/help`, `/quit`.
 
 **Changes.** Collar snapshots the working tree via a strictly read-only Git object-store overlay inside `$COLLAR_SESSION/snap/` — it never invokes `jj`, never mutates `.git` or `.jj`, and never triggers GPG signing. Beneath the final answer, `Σ N files  +A -D` summarizes net edits; expanding an individual command also shows its per-tool file delta. Patches render with [Difftastic](https://difftastic.wilfred.me.uk/) (`difft`) by default when on `PATH` (falling back to colorized unified diff). Files exceeding 50 changed lines offer `[p] $PAGER`, `[e] $EDITOR`, or `[show inline]` instead of flooding scrollback. The model receives none of this.
 
