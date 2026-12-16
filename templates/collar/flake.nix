@@ -55,7 +55,7 @@
             # Custom providers; apiKeyFile stays out of the store:
             # defaultProvider = "my-proxy";
             # defaultModel = "claude-sonnet-4-5";
-            # defaultThinking = "medium"; # "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+            # defaultThinking = "medium"; # for a model that has this level and remembers none; see collar(1), Thinking
             # providers.my-proxy = {
             #   baseUrl = "https://llm.example.com/v1";
             #   api = "openai-chat"; # "anthropic" | "openai-chat" | "openai-responses"

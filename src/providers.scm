@@ -84,28 +84,13 @@
                         ("description" . ,desc)
                         ("parameters" . ,schema))))))))
 
-(define (anthropic-thinking-budget level)
+;; The word a thinking level is sent as in an effort field: the level itself. "off" is
+;; that field's "none", and for "default" there is nothing to send.
+(define (thinking-effort level)
   (cond
-    ((not (string? level))      #f)
-    ((string=? level "minimal") 1024)
-    ((string=? level "low")     2048)
-    ((string=? level "medium")  8192)
-    ((string=? level "high")    16384)
-    ((string=? level "xhigh")   24576)
-    ((string=? level "max")     32768)
-    (else                       #f)))
-
-(define (responses-reasoning-effort level)
-  (cond
-    ((not (string? level))      #f)
-    ((string=? level "off")     #f)
-    ((string=? level "minimal") "low")
-    ((string=? level "low")     "low")
-    ((string=? level "medium")  "medium")
-    ((string=? level "high")    "high")
-    ((string=? level "xhigh")   "xhigh")
-    ((string=? level "max")     "xhigh")
-    (else                       #f)))
+    ((string=? level "default") #f)
+    ((string=? level "off")     "none")
+    (else                       level)))
 
 (define (deepseek-chat-template-model? model)
   (or (string=? model "DeepSeek-V4.1-Flash-TF")
@@ -114,8 +99,8 @@
 ;;; Build JSON request payload for the active provider protocol.
 ;;; items-vec: vector of provider-native message/input objects.
 (define (prov-build-request proto model system-prompt items-vec shell-name
-                            #!key (provider #f) (thinking "off") (session-id #f) (no-tools? #f))
-  (let ((th (if (string? thinking) thinking "off"))
+                            #!key (provider #f) (thinking "default") (session-id #f) (no-tools? #f))
+  (let ((th (if (string? thinking) thinking "default"))
         (max-tokens 16384)
         (tools (if no-tools? #() (vector (prov-tool-schema proto shell-name)))))
     (case proto
@@ -128,7 +113,8 @@
          (thinking   . ,th)
          (session-id . ,session-id)))
       ((anthropic)
-       (let* ((budget (anthropic-thinking-budget th))
+       ;; A level is an effort; a number is the budget of a model from before efforts
+       (let* ((budget (string->number th))
               (mtok (if budget (max max-tokens (+ budget 4096)) max-tokens)))
          (append
           `(("model" . ,model)
@@ -137,11 +123,17 @@
             ("messages" . ,items-vec)
             ("stream" . #t))
           (if no-tools? '() `(("tools" . ,tools)))
-          (if budget
-              `(("thinking" . (("type" . "enabled") ("budget_tokens" . ,budget))))
-              '()))))
+          ;; With an effort the thoughts are asked for as well: left alone, the models
+          ;; that think by themselves send them back empty.
+          (cond
+            (budget `(("thinking" . (("type" . "enabled") ("budget_tokens" . ,budget)))))
+            ((string=? th "default") '())
+            ((string=? th "off") `(("thinking" . (("type" . "disabled")))))
+            ((string=? th "between_tools") `(("thinking" . (("type" . "between_tools")))))
+            (else `(("thinking" . (("type" . "adaptive") ("display" . "summarized")))
+                    ("output_config" . (("effort" . ,th)))))))))
       ((codex)
-       (let ((eff (responses-reasoning-effort th)))
+       (let ((eff (thinking-effort th)))
          (append
           `(("model" . ,model)
             ("instructions" . ,system-prompt)
@@ -153,7 +145,7 @@
               `(("reasoning" . (("effort" . ,eff) ("summary" . "auto"))))
               '()))))
       ((openai-responses)
-       (let ((eff (responses-reasoning-effort th)))
+       (let ((eff (thinking-effort th)))
          (append
           `(("model" . ,model)
             ("instructions" . ,system-prompt)
@@ -169,28 +161,18 @@
        (let* ((msgs (list->vector
                      (cons `(("role" . "system") ("content" . ,system-prompt))
                            (vector->list items-vec))))
+              (eff (thinking-effort th))
               (reason-fields
                (cond
+                 ((not eff) '())
                  ((deepseek-chat-template-model? model)
                   (if (string=? th "off")
                       `(("chat_template_kwargs" . (("enable_thinking" . #f))))
-                      (let ((eff (cond
-                                   ((or (string=? th "minimal") (string=? th "low")) "low")
-                                   ((or (string=? th "medium") (string=? th "high")) "high")
-                                   (else "max"))))
-                        `(("chat_template_kwargs" . (("enable_thinking" . #t)
-                                                     ("reasoning_effort" . ,eff)))))))
+                      `(("chat_template_kwargs" . (("enable_thinking" . #t)
+                                                   ("reasoning_effort" . ,th))))))
                  ((equal? provider "openrouter")
-                  (if (string=? th "off")
-                      '()
-                      `(("reasoning" . (("effort" . ,th))))))
-                 ((not (string=? th "off"))
-                  (let ((eff (cond
-                               ((or (string=? th "minimal") (string=? th "low")) "low")
-                               ((string=? th "medium") "medium")
-                               (else "high"))))
-                    `(("reasoning_effort" . ,eff))))
-                 (else '()))))
+                  `(("reasoning" . (("effort" . ,eff)))))
+                 (else `(("reasoning_effort" . ,eff))))))
          (append
           `(("model" . ,model)
             ("messages" . ,msgs)
@@ -508,21 +490,16 @@
 ;; Returns (values use-effort? effort-str-or-#f max-thinking-tokens-str-or-#f).
 (define (claude-resolve-thinking-params model thinking)
   (let* ((entry (model-lookup-entry "claude-code" model))
-         (levels (me-levels entry))
-         (mode (me-thinking-mode entry))
-         (effective (clamp-thinking-level levels (if (string? thinking) thinking "off")))
-         (has-reasoning? (and (any (lambda (lv) (not (string=? lv "off"))) levels) #t))
-         (fixed-budget? (eq? mode 'budget))
-         (use-effort? (and has-reasoning? (not fixed-budget?)))
-         (effort (if (or (string=? effective "off") (string=? effective "minimal"))
-                     "low"
-                     effective))
-         (max-th-tok
-          (cond
-            ((string=? effective "off") "0")
-            (fixed-budget? (number->string (or (anthropic-thinking-budget effective) 2048)))
-            (else #f))))
-    (values use-effort? (and use-effort? effort) max-th-tok)))
+         (th (if (string? thinking) thinking "default"))
+         (off? (string=? th "off"))
+         (budget? (and (string->number th) #t))
+         ;; a model that takes a budget takes no effort, and "off" runs at the lowest one
+         (use-effort? (not (or (eq? (me-thinking-mode entry) 'budget)
+                               (string=? th "default")
+                               budget?))))
+    (values use-effort?
+            (and use-effort? (if off? "low" th))
+            (cond (off? "0") (budget? th) (else #f)))))
 
 ;; Spawn Claude Code CLI stream with loopback history relay + inert tool server.
 (define (prov-start-claude-code! req-obj work-dir on-text on-thinking #!optional (base-url #f))

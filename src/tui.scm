@@ -997,7 +997,7 @@
 
 (define-record-type model-panel-state
   (make-model-panel all shown index query
-                    cur-prov cur-model saved-prov saved-model saved-thinking
+                    cur-prov cur-model saved-prov saved-model default-thinking
                     cur-thinking chosen-thinking
                     catalog-jobs status-text status-color
                     sort-by used)
@@ -1010,14 +1010,14 @@
   (cur-model       mp-cur-model)
   (saved-prov      mp-saved-prov)
   (saved-model     mp-saved-model)
-  (saved-thinking  mp-saved-thinking)
+  (default-thinking mp-default-thinking)                     ; the level configuration names
   (cur-thinking    mp-cur-thinking)
-  (chosen-thinking mp-chosen-thinking mp-chosen-thinking-set!)
+  (chosen-thinking mp-chosen-thinking mp-chosen-thinking-set!) ; (provider/id . level) set here, or #f
   (catalog-jobs    mp-catalog-jobs    mp-catalog-jobs-set!)
   (status-text     mp-status-text     mp-status-text-set!)
   (status-color    mp-status-color    mp-status-color-set!)
   (sort-by         mp-sort-by         mp-sort-by-set!)       ; 'custom | 'recent | 'name
-  (used            mp-used))                                 ; ((provider/id . epoch) ...)
+  (used            mp-used mp-used-set!))                    ; ((provider/id epoch [level]) ...)
 
 (define (mp-same-model? m prov id)
   (and m (string? prov) (string? id)
@@ -1060,7 +1060,7 @@
 ;; each was last used. recent: all of them by that. name: by name.
 (define (mp-order models sort-by used)
   (let* ((key (lambda (m) (model-key (me-provider m) (me-id m))))
-         (last-used (lambda (m) (let ((p (assoc (key m) used))) (if p (cdr p) 0))))
+         (last-used (lambda (m) (let ((p (assoc (key m) used))) (if p (cadr p) 0))))
          (by-name (lambda (a b)
                     (if (string=? (me-id a) (me-id b))
                         (string<? (me-provider a) (me-provider b))
@@ -1112,10 +1112,19 @@
         #f
         (list-ref sh (max 0 (min (mp-index mp) (- (length sh) 1)))))))
 
+;; The level set for this model here, or #f
+(define (mp-chosen-for mp m)
+  (let ((ch (mp-chosen-thinking mp)))
+    (and ch (string=? (car ch) (model-key (me-provider m) (me-id m))) (cdr ch))))
+
 (define (mp-level-for mp m)
-  (if (not m)
-      "off"
-      (clamp-thinking-level (me-levels m) (or (mp-chosen-thinking mp) (mp-cur-thinking mp) "off"))))
+  (let ((row (assoc (model-key (me-provider m) (me-id m)) (mp-used mp))))
+    (entry-resolve-thinking
+     m
+     (or (mp-chosen-for mp m)
+         (and (mp-same-model? m (mp-cur-prov mp) (mp-cur-model mp)) (mp-cur-thinking mp)))
+     (and row (pair? (cddr row)) (caddr row))
+     (mp-default-thinking mp))))
 
 (define (mp-shift-thinking! mp delta)
   (let ((m (mp-selected-model mp)))
@@ -1127,7 +1136,8 @@
                           ((string=? (car xs) cur) i)
                           (else (loop (cdr xs) (+ i 1))))))
              (next-idx (max 0 (min (- (length levels) 1) (+ idx delta)))))
-        (mp-chosen-thinking-set! mp (list-ref levels next-idx))))))
+        (mp-chosen-thinking-set! mp (cons (model-key (me-provider m) (me-id m))
+                                          (list-ref levels next-idx)))))))
 
 (define (mp-dispose! mp)
   (when mp
@@ -1157,7 +1167,7 @@
          (now-s (now-epoch))
          (ago (lambda (m)
                 (cond ((mp-same-model? m (mp-cur-prov mp) (mp-cur-model mp)) "now")
-                      ((assoc (key m) (mp-used mp)) => (lambda (p) (fmt-ago (max 0 (- now-s (cdr p))))))
+                      ((assoc (key m) (mp-used mp)) => (lambda (p) (fmt-ago (max 0 (- now-s (cadr p))))))
                       (else "—"))))
          (tab-idx (case (mp-sort-by mp) ((custom) 0) ((recent) 1) (else 2)))
          (tab-rows (render-tab-bar "Models" '("Custom" "Recent" "Name") tab-idx width))
@@ -1197,11 +1207,7 @@
          (sel-m (mp-selected-model mp))
          (sl-levels (if sel-m (me-levels sel-m) '()))
          (sl-level (and sel-m (mp-level-for mp sel-m)))
-         (sl-note (if (and (mp-saved-thinking mp) sl-level
-                           (not (string=? (mp-saved-thinking mp) sl-level))
-                           (mp-same-model? sel-m (mp-saved-prov mp) (mp-saved-model mp)))
-                      (string-append "default: " (mp-saved-thinking mp))
-                      "thinking"))
+         (sl-note "thinking")
          (slider-rows (map (lambda (r) (truncate-to-width (string-append " " r) width ""))
                            (render-thinking-slider inner sl-levels sl-level sl-note now-ms-val)))
          (status-row (if (mp-status-text mp)
@@ -1209,8 +1215,8 @@
                                    (string-append " " (theme-fg (mp-status-color mp) (mp-status-text mp)))
                                    width "…"))
                          '()))
-         (help (list "enter use · ctrl+f favourite · alt+↑↓ reorder · ←→ thinking · tab view"
-                     "ctrl+s save as default · alt+r refresh · esc back")))
+         (help (list "ctrl+f favourite · alt+↑↓ reorder · tab view · alt+r refresh"
+                     "←→ thinking · del forget thinking · ctrl+s save as default")))
     (wrap-panel-chrome
      (append
       (cons "" tab-rows)
@@ -1252,8 +1258,7 @@
                 " · "))
          (slider-rows (map (lambda (r) (truncate-to-width (string-append " " r) width ""))
                            (render-thinking-slider inner levels lvl note now-ms-val)))
-         (help (string-append "←→ adjust · 1–" (number->string (min 9 cnt))
-                              " choose · enter select · ctrl+s save as default · esc back")))
+         (help (string-append "1–" (number->string (min 9 cnt)) " choose · del reset")))
     (wrap-panel-chrome
      (append
       (list "" (string-append " " (theme-fg 'strong (theme-bold "Thinking"))) "")
@@ -3941,38 +3946,38 @@
 ;;; Slash commands
 ;;; ---------------------------------------------------------------------------
 
+;; `thinking` is a level chosen for this model now, which the model then remembers, or
+;; #f for the level the model has already.
 (define (tui-apply-model! ts prov id thinking save?)
   (let ((cfg (ts-cfg ts)))
+    (unless (and (not thinking) (equal? prov (cfg-provider cfg)) (equal? id (cfg-model cfg)))
+      (cfg-thinking-set! cfg thinking))
     (cfg-provider-set! cfg prov)
     (cfg-model-set! cfg id)
     ;; Clear stale --base-url override when switching to a different provider
     (cfg-base-url-set! cfg #f)
-    (when (valid-thinking-level? thinking)
-      (cfg-thinking-set! cfg thinking))
-    (when (ts-session ts)
-      (session-refresh-endpoint! (ts-session ts) cfg))
+    (if (ts-session ts)
+        (session-refresh-endpoint! (ts-session ts) cfg)
+        (cfg-resolve-thinking! cfg prov id))
+    (when thinking
+      (handle-exceptions _ #f (model-used-put! prov id (cfg-thinking cfg))))
     (when save?
-      (handle-exceptions _ #f (save-user-defaults! prov id (cfg-thinking cfg))))
-    (let ((lvl-str (if (and (string? (cfg-thinking cfg)) (not (string=? (cfg-thinking cfg) "off")))
-                       (string-append " · " (cfg-thinking cfg))
-                       "")))
-      (tui-flash! ts
-                  (if save?
-                      (string-append "default · " prov "/" id lvl-str)
-                      (string-append "model · " id lvl-str))
-                  2000))))
+      (handle-exceptions _ #f (save-user-defaults! prov id)))
+    (tui-flash! ts
+                (string-append (if save? (string-append "default · " prov "/") "model · ")
+                               id " · " (cfg-thinking cfg))
+                2000)))
 
-(define (tui-apply-thinking! ts level save?)
-  (let ((cfg (ts-cfg ts)))
+;; The model in use remembers `level`. With #f it forgets, and is back at its own level.
+(define (tui-apply-thinking! ts level)
+  (let* ((cfg (ts-cfg ts))
+         (ss (ts-session ts))
+         (cur (if ss (cons (ss-model ss) (ss-provider ss)) (cfg-display-model-provider cfg))))
+    (handle-exceptions _ #f (model-used-put! (cdr cur) (car cur) level))
     (cfg-thinking-set! cfg level)
-    (when (ts-session ts)
-      (ss-thinking-set! (ts-session ts) level))
-    (when save?
-      (handle-exceptions _ #f (save-user-defaults! #f #f level)))
-    (tui-flash! ts (if save?
-                       (string-append "default thinking · " level)
-                       (string-append "thinking · " level))
-                1600)))
+    (let ((th (cfg-resolve-thinking! cfg (cdr cur) (car cur))))
+      (when ss (ss-thinking-set! ss th))
+      (tui-flash! ts (string-append (if level "thinking · " "thinking · reset · ") th) 1600))))
 
 ;; Split "provider/model-id" at the first '/' so OpenRouter ids ("openrouter/a/b") stay intact.
 (define (split-model-key k)
@@ -4004,10 +4009,7 @@
                (next-key (list-ref pool (modulo (+ at 1) n)))
                (parts (split-model-key next-key)))
           (when parts
-            (let* ((prov (car parts))
-                   (id (cdr parts))
-                   (th (clamp-thinking-level (model-thinking-levels prov id) (or (cfg-thinking cfg) "off"))))
-              (tui-apply-model! ts prov id th #f)))))))
+            (tui-apply-model! ts (car parts) (cdr parts) #f #f))))))
 
 (define (tui-open-models-panel! ts #!optional (initial-query ""))
   (tui-close-panels! ts)
@@ -4019,11 +4021,13 @@
          (saved (user-saved-defaults))
          (saved-prov (vector-ref saved 0))
          (saved-model (vector-ref saved 1))
-         (saved-th (vector-ref saved 2))
          (raw-models (collect-available-models cfg cur-prov cur-model))
          ;; when each model was last used; the one in use counts as used now
-         (used (cons (cons (model-key cur-prov cur-model) (now-epoch))
-                     (handle-exceptions _ '() (models-used-read))))
+         (used (let* ((rows (handle-exceptions _ '() (models-used-read)))
+                      (key (model-key cur-prov cur-model))
+                      (row (assoc key rows)))
+                 (cons (cons key (cons (now-epoch) (if row (cddr row) '())))
+                       rows)))
          ;; Older than five minutes: ask every provider. Otherwise ask only those that
          ;; have no list yet, which is the provider you have just signed in to.
          (jobs (handle-exceptions _ '()
@@ -4031,8 +4035,8 @@
                      (begin (catalog-mark!) (catalog-start-refreshes! cfg))
                      (catalog-start-refreshes! cfg #t))))
          (mp (make-model-panel raw-models '() 0 (or initial-query "")
-                               cur-prov cur-model saved-prov saved-model saved-th
-                               (or (cfg-thinking cfg) "off") #f
+                               cur-prov cur-model saved-prov saved-model (cfg-default-thinking cfg)
+                               (cfg-thinking cfg) #f
                                jobs
                                (if (pair? jobs) "Refreshing model catalogs…" #f)
                                'dim
@@ -4059,9 +4063,11 @@
   (let* ((cfg (ts-cfg ts))
          (ss (ts-session ts))
          (mp (if ss (cons (ss-model ss) (ss-provider ss)) (cfg-display-model-provider cfg)))
-         (levels (model-thinking-levels (cdr mp) (car mp)))
-         (cur (clamp-thinking-level levels (or (cfg-thinking cfg) "off")))
-         (saved (vector-ref (user-saved-defaults) 2))
+         (m (model-lookup-entry (cdr mp) (car mp)))
+         (levels (me-levels m))
+         (cur (cfg-resolve-thinking! cfg (cdr mp) (car mp)))
+         ;; where the model is when it remembers no level
+         (saved (entry-resolve-thinking m #f #f (cfg-default-thinking cfg)))
          (idx (let loop ((xs levels) (i 0))
                 (cond ((null? xs) 0)
                       ((string=? (car xs) cur) i)
@@ -4253,13 +4259,19 @@
       ((string=? cmd "/models")
        (tui-open-models-panel! ts arg))
       ((string=? cmd "/thinking")
-       (if (= (string-length arg) 0)
-           (tui-open-thinking-panel! ts)
-           (if (valid-thinking-level? arg)
-               (tui-apply-thinking! ts arg #f)
-               (tui-append-item! ts (vector 'notice
-                                            (string-append "Unknown thinking level: `" arg "` (valid: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`)")
-                                            #t)))))
+       (let* ((ss (ts-session ts))
+              (cur (if ss (cons (ss-model ss) (ss-provider ss)) (cfg-display-model-provider (ts-cfg ts))))
+              (levels (model-thinking-levels (cdr cur) (car cur))))
+         (cond
+           ((= (string-length arg) 0) (tui-open-thinking-panel! ts))
+           ((string=? arg "reset") (tui-apply-thinking! ts #f))
+           ((member arg levels) (tui-apply-thinking! ts arg))
+           (else
+            (tui-append-item! ts (vector 'notice
+                                         (string-append "`" (car cur) "` has no thinking level `" arg
+                                                        "`. It has: `" (str-join levels "`, `")
+                                                        "`. `/thinking reset` forgets the level chosen for it.")
+                                         #t))))))
       ((string=? cmd "/login")
        (if (= (string-length arg) 0)
            (tui-open-login-picker! ts)
@@ -4691,7 +4703,7 @@
          (right (dim (str-join (filter identity
                                        (list (and (not (string=? sh "bash")) sh)
                                              model-id
-                                             (and (not (string=? th "off")) th)))
+                                             (and (not (member th '("off" "default"))) th)))
                                " · ")))
          (inner (max 10 (- width 2))))
     (string-append " " (format-footer-line left right (dim " · ") inner) " ")))
@@ -5152,11 +5164,20 @@
       ((or (eq? key 'enter) (eq? key 'ctrl-s))
        (let ((m (mp-selected-model mp)))
          (when m
-           (let ((lvl (mp-level-for mp m))
+           (let ((lvl (mp-chosen-for mp m))
                  (save? (eq? key 'ctrl-s)))
              (mp-dispose! mp)
              (ts-model-panel-set! ts #f)
              (tui-apply-model! ts (me-provider m) (me-id m) lvl save?)))))
+      ((eq? key 'delete)
+       ;; the model forgets its level, and shows the one it has of its own
+       (let ((m (mp-selected-model mp)))
+         (when m
+           (let ((k (model-key (me-provider m) (me-id m))))
+             (handle-exceptions _ #f (model-used-put! (me-provider m) (me-id m) #f))
+             (mp-chosen-thinking-set! mp #f)
+             (mp-used-set! mp (map (lambda (r) (if (string=? (car r) k) (list k (cadr r)) r))
+                                   (mp-used mp)))))))
       ((eq? key 'up)
        (when (> cnt 0) (mp-index-set! mp (modulo (- (mp-index mp) 1) cnt))))
       ((eq? key 'down)
@@ -5186,11 +5207,13 @@
     (cond
       ((or (eq? key 'esc) (eq? key 'ctrl-c))
        (ts-thinking-panel-set! ts #f))
-      ((or (eq? key 'enter) (eq? key 'ctrl-s))
-       (let ((lvl (tp-selected-level tp))
-             (save? (eq? key 'ctrl-s)))
+      ((eq? key 'enter)
+       (let ((lvl (tp-selected-level tp)))
          (ts-thinking-panel-set! ts #f)
-         (tui-apply-thinking! ts lvl save?)))
+         (tui-apply-thinking! ts lvl)))
+      ((eq? key 'delete)
+       (ts-thinking-panel-set! ts #f)
+       (tui-apply-thinking! ts #f))
       ((or (eq? key 'left) (eq? key 'down) (equal? key "h") (equal? key "j"))
        (when (> cnt 0) (tp-index-set! tp (max 0 (- (tp-index tp) 1)))))
       ((or (eq? key 'right) (eq? key 'up) (equal? key "l") (equal? key "k"))
@@ -5202,7 +5225,7 @@
            (tp-index-set! tp idx)
            (let ((lvl (tp-selected-level tp)))
              (ts-thinking-panel-set! ts #f)
-             (tui-apply-thinking! ts lvl #f))))))
+             (tui-apply-thinking! ts lvl))))))
     (ts-dirty?-set! ts #t)))
 
 (define (tui-handle-key! ts key)
@@ -5922,6 +5945,17 @@
                          (tui-resume! ts dir)
                          (tui-append-item! ts (vector 'notice "No session to continue." #t)))))))
         (tui-render-frame! ts (tui-enter-alt-seq cfg))
+        ;; The thinking level needs the stops of the model, and those are a file
+        (let* ((asked (cfg-thinking cfg))
+               (ss (ts-session ts))
+               (cur (if ss (cons (ss-model ss) (ss-provider ss)) (cfg-display-model-provider cfg)))
+               (th (cfg-resolve-thinking! cfg (cdr cur) (car cur))))
+          (when (and asked (not (string=? asked th)))
+            (tui-append-item! ts (vector 'notice
+                                         (string-append "`" (car cur) "` has no thinking level `" asked
+                                                        "`. It runs at `" th "`.")
+                                         #t)))
+          (ts-dirty?-set! ts #t))
         ;; Event loop (with instant first-snap + 60Hz drag coalescing on SIGWINCH)
         (let ((last-resize-ms 0)
               (resize-due-ms #f))

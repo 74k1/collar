@@ -538,19 +538,35 @@
 ;;; Model catalog representation, built-in defaults, cache & async refresh
 ;;; ---------------------------------------------------------------------------
 
-;; Model entry: (vector provider id name thinking-levels context-window thinking-mode)
+;; Model entry: (vector provider id name thinking-levels context-window thinking-mode default-level
+;;                      catalog-levels catalog-default)
 ;; thinking-mode: 'default | 'effort | 'budget | 'none
-(define (make-model-entry prov id #!optional (name #f) (levels #f) (ctx #f) (thinking-mode 'default))
-  (vector prov id (or name id) (or levels (model-default-thinking-levels prov id))
-          (or ctx (model-default-ctx-window id))
-          thinking-mode))
+;;
+;; A thinking level is the word the provider's API defines, sent as it is. Two words are
+;; collar's own: "off" (the way that API turns thinking off) and "default" (the field is
+;; left out and the provider decides). A level that is a number is a budget in tokens.
+;; `levels` and `default` are what a catalog said; settings may replace them.
+(define (make-model-entry prov id #!optional (name #f) (levels #f) (ctx #f) (thinking-mode 'default) (default #f))
+  (let* ((ov (thinking-override prov id))
+         (lv (cond (ov (car ov))
+                   ((and (string? default) levels (member default levels)) levels)
+                   (else (let ((l (or levels (provider-thinking-levels prov id))))
+                           (if (member "default" l) l (cons "default" l))))))
+         (df (or (and ov (cdr ov) (member (cdr ov) lv) (cdr ov))
+                 (and (member "default" lv) "default")
+                 (and (string? default) (member default lv) default)
+                 (car lv))))
+    (vector prov id (or name id) lv
+            (or ctx (model-default-ctx-window id))
+            thinking-mode df levels default)))
 
 (define (me-provider m)      (vector-ref m 0))
 (define (me-id m)            (vector-ref m 1))
 (define (me-name m)          (vector-ref m 2))
 (define (me-levels m)        (vector-ref m 3))
 (define (me-ctx m)           (vector-ref m 4))
-(define (me-thinking-mode m) (if (> (vector-length m) 5) (vector-ref m 5) 'default))
+(define (me-thinking-mode m) (vector-ref m 5))
+(define (me-default-level m) (vector-ref m 6))
 
 (define (claude-5-model? id)
   (let ((lo (string-downcase id)))
@@ -578,25 +594,39 @@
         (str-prefix? "claude-opus-4-6-" lo)
         (str-prefix? "claude-sonnet-4-6-" lo))))
 
-(define (model-default-thinking-levels prov id)
-  (let ((lo (string-downcase id)))
+;; The stops of a model no catalog describes: the values its protocol defines.
+(define (provider-thinking-levels prov id)
+  (cond
+    ((or (string=? id "DeepSeek-V4.1-Flash-TF")
+         (string=? id "DeepSeek-V4.1-Flash-TF-Ablit"))
+     '("off" "low" "high" "max"))
+    ((or (string=? prov "anthropic") (string=? prov "claude-code"))
+     '("low" "medium" "high" "xhigh" "max"))
+    (else *thinking-levels*)))
+
+;; The order stops are shown in: the order of the known words, then the rest as given.
+(define (order-thinking-levels levels)
+  (let ((known '("default" "off" "between_tools" "minimal" "low" "medium" "high" "xhigh" "max")))
+    (append (filter (lambda (k) (member k levels)) known)
+            (filter (lambda (l) (not (member l known))) levels))))
+
+;; What settings declare for a model under "thinkingLevels": its stops, or the model whose
+;; stops it takes. Returns (levels . default) or #f. A model named this way is read with
+;; its own declared stops, and does not lead on to a third.
+(define thinking-like-open? (make-parameter #t))
+
+(define (thinking-override prov id)
+  (let ((v (sexp-ref *thinking-levels-by-model* (model-key prov id) #f)))
     (cond
-      ((or (string=? id "DeepSeek-V4.1-Flash-TF")
-           (string=? id "DeepSeek-V4.1-Flash-TF-Ablit"))
-       '("off" "low" "high" "max"))
-      ((or (string=? prov "codex")
-           (str-contains? lo "codex")
-           (str-prefix? "gpt-5" lo)
-           (str-prefix? "gpt-6" lo))
-       '("off" "low" "medium" "high" "xhigh"))
-      ((and (string=? prov "claude-code") (claude-5-model? lo))
-       '("low" "medium" "high" "xhigh" "max"))
-      ((string=? prov "claude-code")
-       '("off" "low" "medium" "high" "xhigh" "max"))
-      ((or (string=? prov "anthropic")
-           (str-contains? lo "claude"))
-       '("off" "minimal" "low" "medium" "high" "xhigh" "max"))
-      (else *thinking-levels*))))
+      ((pair? v) (cons v #f))
+      ((and (string? v) (thinking-like-open?))
+       (let ((sl (str-index-of v "/")))
+         (and sl
+              (let ((m (parameterize ((thinking-like-open? #f))
+                         (model-lookup-entry (substring v 0 sl)
+                                             (substring v (+ sl 1) (string-length v))))))
+                (cons (me-levels m) (me-default-level m))))))
+      (else #f))))
 
 (define (model-default-ctx-window id)
   (let ((m (string-downcase id)))
@@ -609,26 +639,16 @@
       ((str-contains? m "gpt-6")   400000)
       (else 200000))))
 
-(define (clamp-thinking-level levels wanted)
-  (cond
-    ((null? levels) "off")
-    ((and (string? wanted) (member wanted levels)) wanted)
-    ((not (string? wanted)) (car levels))
-    (else
-     ;; Map wanted onto nearest available level in *thinking-levels* order
-     (let* ((rank (lambda (lv)
-                    (let loop ((xs *thinking-levels*) (i 0))
-                      (cond ((null? xs) 0)
-                            ((string=? (car xs) lv) i)
-                            (else (loop (cdr xs) (+ i 1)))))))
-            (target (rank wanted)))
-       (let loop ((xs (cdr levels)) (best (car levels)) (best-d (abs (- (rank (car levels)) target))))
-         (if (null? xs)
-             best
-             (let ((d (abs (- (rank (car xs)) target))))
-               (if (< d best-d)
-                   (loop (cdr xs) (car xs) d)
-                   (loop (cdr xs) best best-d)))))))))
+;; The level a model runs at: the one asked for if the model has it, else the one last
+;; chosen for it, else the one configuration names if the model has it, else its own.
+;; A level is never carried from one model to another.
+(define (entry-resolve-thinking m asked remembered configured)
+  (let ((has (lambda (l) (and (string? l) (member l (me-levels m)) l))))
+    (or (has asked) (has remembered) (has configured) (me-default-level m))))
+
+(define (model-resolve-thinking cfg prov id asked)
+  (entry-resolve-thinking (model-lookup-entry prov id) asked
+                          (model-used-level prov id) (cfg-default-thinking cfg)))
 
 ;; Curated fallback models for built-in/logged-in providers (instant offline display)
 (define (builtin-models-for-provider prov)
@@ -665,15 +685,51 @@
 ;; A model is known to settings and state as "provider/id".
 (define (model-key prov id) (string-append prov "/" id))
 
-;; When each model was last used, for the picker: (collar-models-used-v1 (key . epoch) ...).
+;; When each model was last used and the thinking level last chosen for it:
+;; (collar-models-used-v2 (key epoch) (key epoch level) ...). The first version held
+;; (key . epoch).
 (define (models-used-path)
   (make-pathname (collar-state-dir) "models-used.sexp"))
 
 (define (models-used-read)
   (let ((form (read-sexp-file (models-used-path))))
-    (if (and (pair? form) (eq? (car form) 'collar-models-used-v1) (list? (cdr form)))
-        (filter (lambda (p) (and (pair? p) (string? (car p)) (integer? (cdr p)))) (cdr form))
+    (if (and (pair? form)
+             (memq (car form) '(collar-models-used-v1 collar-models-used-v2))
+             (list? (cdr form)))
+        (filter-map
+         (lambda (p)
+           (cond
+             ((not (and (pair? p) (string? (car p)))) #f)
+             ((integer? (cdr p)) (list (car p) (cdr p)))
+             ((and (list? p) (<= 2 (length p) 3) (integer? (cadr p))
+                   (or (null? (cddr p)) (valid-thinking-level? (caddr p))))
+              p)
+             (else #f)))
+         (cdr form))
         '())))
+
+(define (models-used-write! rows)
+  (handle-exceptions _ #f
+    (mkdir-p-mode! (collar-state-dir) #o700)
+    (write-file-atomic! (models-used-path)
+                        (call-with-output-string
+                          (lambda (p)
+                            (write (cons 'collar-models-used-v2
+                                         (if (> (length rows) 200) (take rows 200) rows))
+                                   p)
+                            (newline p)))
+                        #o600)))
+
+(define (model-used-level prov id)
+  (let ((row (assoc (model-key prov id) (models-used-read))))
+    (and row (pair? (cddr row)) (caddr row))))
+
+;; Put the row of a model first, with this time and this level (#f: no level).
+(define (model-used-put! prov id level)
+  (let ((key (model-key prov id)))
+    (models-used-write!
+     (cons (cons key (cons (now-epoch) (if level (list level) '())))
+           (filter (lambda (p) (not (string=? (car p) key))) (models-used-read))))))
 
 ;; Note that a model is in use now. Written at most once a minute for the same model.
 (define *model-used-noted* #f)
@@ -685,21 +741,14 @@
                  (string=? (car *model-used-noted*) key)
                  (< (- now (cdr *model-used-noted*)) 60))
       (set! *model-used-noted* (cons key now))
-      (handle-exceptions _ #f
-        (let* ((rest (filter (lambda (p) (not (string=? (car p) key))) (models-used-read)))
-               (all (cons (cons key now) (if (> (length rest) 199) (take rest 199) rest)))
-               (dir (collar-state-dir)))
-          (mkdir-p-mode! dir #o700)
-          (write-file-atomic! (models-used-path)
-                              (call-with-output-string
-                                (lambda (p) (write (cons 'collar-models-used-v1 all) p) (newline p)))
-                              #o600))))))
+      (model-used-put! prov id (model-used-level prov id)))))
 
 ;; Persistent disk cache of discovered model lists:
-;; (collar-models-cache-v1 (prov . ((id name ctx [levels] [thinking-mode]) ...)) ...)
+;; (collar-models-cache-v2 (prov . ((id name ctx levels thinking-mode default) ...)) ...)
+;; levels and default are what the catalog said, #f where it said nothing.
 (define (models-cache-load)
   (let ((form (read-sexp-file (models-cache-path))))
-    (if (and (pair? form) (eq? (car form) 'collar-models-cache-v1) (list? (cdr form)))
+    (if (and (pair? form) (eq? (car form) 'collar-models-cache-v2) (list? (cdr form)))
         (cdr form)
         '())))
 
@@ -710,7 +759,6 @@
               (cx (if (and (>= (length row) 3) (number? (caddr row))) (caddr row) #f))
               (lv (if (and (>= (length row) 4)
                            (list? (list-ref row 3))
-                           (pair? (list-ref row 3))
                            (null? (filter (lambda (x) (not (valid-thinking-level? x)))
                                           (list-ref row 3))))
                       (list-ref row 3)
@@ -718,8 +766,10 @@
               (tm (if (and (>= (length row) 5)
                            (memq (list-ref row 4) '(default effort budget none)))
                       (list-ref row 4)
-                      'default)))
-         (make-model-entry prov id nm lv cx tm))))
+                      'default))
+              (df (and (>= (length row) 6) (valid-thinking-level? (list-ref row 5))
+                       (list-ref row 5))))
+         (make-model-entry prov id nm lv cx tm df))))
 
 (define (model-lookup-entry prov id)
   (let* ((cache (models-cache-load))
@@ -746,7 +796,7 @@
   (let* ((cur (models-cache-load))
          (serialized (map (lambda (m)
                             (list (me-id m) (me-name m) (me-ctx m)
-                                  (me-levels m) (me-thinking-mode m)))
+                                  (vector-ref m 7) (me-thinking-mode m) (vector-ref m 8)))
                           entries))
          (next (cons (cons prov serialized)
                      (filter (lambda (p) (not (equal? (car p) prov))) cur)))
@@ -754,7 +804,7 @@
          (dir (pathname-directory path))
          (out (call-with-output-string
                 (lambda (p)
-                  (display "(collar-models-cache-v1" p)
+                  (display "(collar-models-cache-v2" p)
                   (for-each (lambda (e) (display "\n  " p) (write e p)) next)
                   (display ")\n" p)))))
     (when dir (mkdir-p-mode! dir #o700))
@@ -1010,22 +1060,12 @@
                         (id (if extended? (string-append version "[1m]") version))
                         (eff-raw (json-alist-ref row "supportedEffortLevels" #f))
                         (effort (if (vector? eff-raw)
-                                    (filter (lambda (x)
-                                              (and (string? x)
-                                                   (member x '("minimal" "low" "medium" "high" "xhigh" "max"))))
-                                            (vector->list eff-raw))
+                                    (filter valid-thinking-level? (vector->list eff-raw))
                                     '()))
                         (supports-off? (not (eq? (json-alist-ref row "supportsThinkingOff" #t) #f)))
                         (fixed-budget? (and (null? effort) supports-off? (claude-fixed-budget-model? version)))
-                        (levels (let ((lvs (append
-                                            (if supports-off? '("off") '())
-                                            (cond
-                                              ((pair? effort)
-                                               (filter (lambda (lv) (member lv effort))
-                                                       '("minimal" "low" "medium" "high" "xhigh" "max")))
-                                              (fixed-budget? '("minimal" "low" "medium" "high"))
-                                              (else '())))))
-                                  (if (null? lvs) '("low") lvs)))
+                        (levels (order-thinking-levels
+                                 (append (if supports-off? '("off") '()) effort)))
                         (mode (cond
                                 ((pair? effort) 'effort)
                                 (fixed-budget? 'budget)
@@ -1050,6 +1090,52 @@
                    (upsert! id entry (string=? val "default")))))))))
      rows)
     entries))
+
+;; The thinking stops a catalog row declares and the level the model starts at, as
+;; (levels . default), or #f where the row says nothing. Their "none" is collar's "off".
+(define (catalog-row-thinking kind row)
+  (let* ((off (lambda (l) (if (equal? l "none") "off" l)))
+         (th
+          (case kind
+            ((codex)
+             (let ((ls (json-alist-ref row "supported_reasoning_levels" #f)))
+               (and (vector? ls)
+                    (cons (filter-map (lambda (l) (and (json-object? l) (json-alist-ref l "effort" #f)))
+                                      (vector->list ls))
+                          (json-alist-ref row "default_reasoning_level" #f)))))
+            ((openrouter)
+             ;; A row with no "reasoning" is a model that does not reason. In one,
+             ;; "supported_efforts" null is every value of the gateway, and "mandatory"
+             ;; is a model that cannot be told "none".
+             (let ((r (json-alist-ref row "reasoning" #f)))
+               (if (not (json-object? r))
+                   (cons '() #f)
+                   (let* ((es (json-alist-ref r "supported_efforts" #f))
+                          (all (cond ((eq? es 'null) '("none" "minimal" "low" "medium" "high" "xhigh" "max"))
+                                     ((vector? es) (vector->list es))
+                                     (else '()))))
+                     (cons (if (eq? (json-alist-ref r "mandatory" #f) #t)
+                               (filter (lambda (l) (not (equal? l "none"))) all)
+                               all)
+                           (json-alist-ref r "default_effort" #f))))))
+            ((anthropic)
+             (let* ((caps (json-alist-ref row "capabilities" #f))
+                    (sub (lambda (o k) (and (json-object? o) (json-alist-ref o k #f))))
+                    (yes? (lambda (o k) (eq? (sub (sub o k) "supported") #t)))
+                    (eff (sub caps "effort")))
+               ;; an effort goes with adaptive thinking, so a model without it has none
+               (and (json-object? caps)
+                    (let ((types (sub (sub caps "thinking") "types")))
+                      (cons (append (if (yes? types "disabled") '("none") '())
+                                    (if (yes? types "between_tools") '("between_tools") '())
+                                    (if (and (yes? types "adaptive") (json-object? eff))
+                                        (filter (lambda (k) (yes? eff k)) (map car eff))
+                                        '()))
+                            #f)))))
+            (else #f))))
+    (and th
+         (cons (order-thinking-levels (map off (filter valid-thinking-level? (car th))))
+               (and (valid-thinking-level? (cdr th)) (off (cdr th)))))))
 
 (define (catalog-parse-output prov kind raw)
   (case kind
@@ -1096,7 +1182,9 @@
                                       (or (not (vector? sp))
                                           (any (lambda (x) (equal? x "tools")) (vector->list sp))))
                                     #t)
-                                (make-model-entry prov id nm #f (and (number? ctx) ctx))))))
+                                (let ((th (catalog-row-thinking kind row)))
+                                  (make-model-entry prov id nm (and th (car th)) (and (number? ctx) ctx)
+                                                    'default (and th (cdr th))))))))
                   (vector->list arr)))))))))
 
 ;; Pump one catalog job. Returns #f while still running, or list of discovered model-entries when done.

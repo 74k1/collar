@@ -444,10 +444,33 @@
       (orr (prov-build-request 'openai-chat "anthropic/claude-sonnet-4.5" "sys" #() "bash" provider: "openrouter" thinking: "medium"))
       (dsr (prov-build-request 'openai-chat "DeepSeek-V4.1-Flash-TF" "sys" #() "bash" provider: "example-provider" thinking: "high"))
       (dso (prov-build-request 'openai-chat "DeepSeek-V4.1-Flash-TF" "sys" #() "bash" provider: "example-provider" thinking: "off")))
-  (check-equal "anthropic thinking budget for high"
-               (json-alist-ref (json-alist-ref ar "thinking" '()) "budget_tokens" 0) 16384)
-  (check-true "anthropic max_tokens exceeds budget"
-              (> (json-alist-ref ar "max_tokens" 0) 16384))
+  (check-equal "an anthropic level is sent as the effort, and the thoughts are asked for"
+               (list (json-alist-ref (json-alist-ref ar "output_config" '()) "effort" #f)
+                     (json-alist-ref ar "thinking" #f))
+               '("high" (("type" . "adaptive") ("display" . "summarized"))))
+  (let ((req (lambda (th) (prov-build-request 'anthropic "claude-sonnet-4-6" "sys" #() "bash" thinking: th))))
+    (check-equal "anthropic default sends neither field"
+                 (list (assoc "thinking" (req "default")) (assoc "output_config" (req "default")))
+                 '(#f #f))
+    (check-equal "anthropic off and between_tools are thinking types"
+                 (list (json-alist-ref (req "off") "thinking" #f)
+                       (json-alist-ref (req "between_tools") "thinking" #f))
+                 '((("type" . "disabled")) (("type" . "between_tools"))))
+    (check-equal "an anthropic level that is a number is a budget, and max_tokens clears it"
+                 (list (json-alist-ref (req "16384") "thinking" #f)
+                       (> (json-alist-ref (req "16384") "max_tokens" 0) 16384))
+                 '((("type" . "enabled") ("budget_tokens" . 16384)) #t)))
+  (let ((chat (lambda (th) (prov-build-request 'openai-chat "gpt-x" "sys" #() "bash" provider: "openai" thinking: th)))
+        (resp (lambda (th) (prov-build-request 'openai-responses "gpt-x" "sys" #() "bash" thinking: th))))
+    (check-equal "an openai level is sent as it is, off as none, and default not at all"
+                 (list (json-alist-ref (chat "minimal") "reasoning_effort" #f)
+                       (json-alist-ref (chat "max") "reasoning_effort" #f)
+                       (json-alist-ref (chat "off") "reasoning_effort" #f)
+                       (assoc "reasoning_effort" (chat "default"))
+                       (json-alist-ref (json-alist-ref (resp "max") "reasoning" '()) "effort" #f)
+                       (json-alist-ref (json-alist-ref (resp "off") "reasoning" '()) "effort" #f)
+                       (json-alist-ref (json-alist-ref (resp "default") "reasoning" '()) "effort" #f))
+                 '("minimal" "max" "none" #f "max" "none" #f)))
   (check-equal "codex store is #f" (json-alist-ref cr "store" #t) #f)
   (check-equal "codex omits max_output_tokens" (assoc "max_output_tokens" cr) #f)
   (check-equal "codex reasoning effort"
@@ -508,11 +531,10 @@
     (check-equal "auth-resolve-codex! account id" aid "acct_1"))
   (auth-delete! "openrouter")
   (check-equal "auth-delete! removes provider" (auth-get "openrouter") #f)
-  (save-user-defaults! "codex" "gpt-5.3-codex" "high")
+  (save-user-defaults! "codex" "gpt-5.3-codex")
   (let ((defs (user-saved-defaults)))
     (check-equal "saved default provider" (vector-ref defs 0) "codex")
-    (check-equal "saved default model" (vector-ref defs 1) "gpt-5.3-codex")
-    (check-equal "saved default thinking" (vector-ref defs 2) "high"))
+    (check-equal "saved default model" (vector-ref defs 1) "gpt-5.3-codex"))
 
   ;; Lazy AGENTS.md discovery (root -> subdir order + COLLAR_NO_AGENTS_MD)
   (let* ((repo (make-pathname tmp "agents-repo"))
@@ -752,9 +774,58 @@
       (let ((bound (tcp-listen-loopback 0)))
         (check-true "tcp-listen-loopback binds ephemeral port" (and bound (> (cdr bound) 0)))
         (when bound (fd-close! (car bound))))
-      (check-equal "clamp-thinking-level maps xhigh onto DeepSeek high"
-                   (clamp-thinking-level (model-default-thinking-levels "example-provider" "DeepSeek-V4.1-Flash-TF") "xhigh")
-                   "high")
+      (let ((m (make-model-entry "codex" "gpt-t" #f '("low" "medium" "high") #f 'default "medium"))
+            (bare (make-model-entry "local" "some-model")))
+        (check-equal "a model the catalog gives a default has its stops and starts there"
+                     (list (me-levels m) (me-default-level m)) '(("low" "medium" "high") "medium"))
+        (check-equal "a model with no default has a stop that sends nothing, and starts there"
+                     (list (car (me-levels bare)) (me-default-level bare)) '("default" "default"))
+        (check-equal "the level asked for wins, then the one remembered, then the configured one"
+                     (list (entry-resolve-thinking m "high" "low" "low")
+                           (entry-resolve-thinking m #f "low" "high")
+                           (entry-resolve-thinking m #f #f "high"))
+                     '("high" "low" "high"))
+        (check-equal "a level the model does not have is never carried over to it"
+                     (list (entry-resolve-thinking m "xhigh" "max" "off")
+                           (entry-resolve-thinking m "xhigh" "max" "low"))
+                     '("medium" "low")))
+      (check-equal "the codex catalog gives each model its levels and its default"
+                   (let ((m (car (catalog-parse-output "codex" 'codex
+                                   "{\"models\":[{\"slug\":\"gpt-a\",\"default_reasoning_level\":\"medium\",\"supported_reasoning_levels\":[{\"effort\":\"low\"},{\"effort\":\"medium\"},{\"effort\":\"ultra\"}]}]}"))))
+                     (list (me-levels m) (me-default-level m)))
+                   '(("low" "medium" "ultra") "medium"))
+      (check-equal "openrouter: none is off, mandatory has no off, no reasoning object has no levels"
+                   (map me-levels
+                        (catalog-parse-output "openrouter" 'openrouter
+                          (string-append
+                           "{\"data\":[{\"id\":\"a/one\",\"reasoning\":{\"supported_efforts\":[\"high\",\"low\",\"none\"],\"default_effort\":\"low\",\"mandatory\":false}},"
+                           "{\"id\":\"a/two\",\"reasoning\":{\"supported_efforts\":null,\"default_effort\":\"medium\",\"mandatory\":true}},"
+                           "{\"id\":\"a/three\"}]}")))
+                   '(("off" "low" "high")
+                     ("minimal" "low" "medium" "high" "xhigh" "max")
+                     ("default")))
+      (check-equal "anthropic: stops are the efforts and thinking types the model declares"
+                   (map me-levels
+                        (catalog-parse-output "anthropic" 'anthropic
+                          (string-append
+                           "{\"data\":[{\"id\":\"claude-a\",\"capabilities\":{\"effort\":{\"supported\":true,\"low\":{\"supported\":true},\"high\":{\"supported\":true},\"max\":{\"supported\":false}},"
+                           "\"thinking\":{\"supported\":true,\"types\":{\"adaptive\":{\"supported\":true},\"disabled\":{\"supported\":false},\"between_tools\":{\"supported\":true}}}}},"
+                           "{\"id\":\"claude-b\",\"capabilities\":{\"effort\":{\"supported\":true,\"low\":{\"supported\":true}},"
+                           "\"thinking\":{\"supported\":true,\"types\":{\"adaptive\":{\"supported\":false},\"enabled\":{\"supported\":true},\"disabled\":{\"supported\":true}}}}}]}")))
+                   '(("default" "between_tools" "low" "high") ("default" "off")))
+      (models-used-write! '())
+      (model-used-put! "codex" "gpt-t" "high")
+      (check-equal "a model remembers the level chosen for it" (model-used-level "codex" "gpt-t") "high")
+      (model-used! "codex" "gpt-t")
+      (check-equal "and keeps it when it is used again" (model-used-level "codex" "gpt-t") "high")
+      (model-used-put! "codex" "gpt-t" #f)
+      (check-equal "and forgets it on a reset" (model-used-level "codex" "gpt-t") #f)
+      (set! *thinking-levels-by-model* '(("local/odd" . ("off" "4096" "turbo")) ("local/twin" . "local/odd")))
+      (check-equal "settings give a model its stops, or those of another model"
+                   (list (me-levels (make-model-entry "local" "odd"))
+                         (me-levels (make-model-entry "local" "twin")))
+                   '(("off" "4096" "turbo") ("off" "4096" "turbo")))
+      (set! *thinking-levels-by-model* '())
 
       ;; 8f. Claude Code connector: transcript sanitization, prompt-cache relay,
       ;; stream reducer, catalog discovery, auth cache, and full E2E
@@ -917,32 +988,32 @@
         (check-equal "claude catalog uses concrete displayName over Default (recommended)"
                      (me-name (find-m "claude-opus-5-5")) "Opus")
         (check-equal "claude catalog omits off when supportsThinkingOff is false and keeps xhigh"
-                     (me-levels (find-m "claude-opus-5-5")) '("low" "medium" "high" "xhigh" "max"))
+                     (me-levels (find-m "claude-opus-5-5")) '("default" "low" "medium" "high" "xhigh" "max"))
         (check-equal "claude catalog keeps [1m] context 1M on fable and opus 4.6[1m]"
                      (list (me-ctx (find-m "claude-fable-5-2[1m]"))
                            (me-ctx (find-m "claude-opus-4-6"))
                            (me-ctx (find-m "claude-opus-4-6[1m]")))
                      '(1000000 200000 1000000))
-        (check-equal "claude catalog detects fixed-budget mode"
+        (check-equal "a claude model with no effort levels has off and its own default, no invented budgets"
                      (list (me-thinking-mode (find-m "claude-sonnet-4-5"))
                            (me-levels (find-m "claude-sonnet-4-5")))
-                     '(budget ("off" "minimal" "low" "medium" "high")))
+                     '(budget ("default" "off")))
         (models-cache-save! "claude-code" parsed)
         (check-equal "cached claude model preserves levels and mode"
                      (list (me-levels (model-lookup-entry "claude-code" "claude-fable-5-2[1m]"))
                            (me-thinking-mode (model-lookup-entry "claude-code" "claude-sonnet-4-5")))
-                     '(("low" "high" "xhigh" "max") budget))
-        (receive (use-eff? eff mtt) (claude-resolve-thinking-params "claude-opus-5-5" "off")
-          (check-equal "claude-opus-5-5 off clamps to low without MAX_THINKING_TOKENS=0"
-                       (list use-eff? eff mtt) '(#t "low" #f)))
+                     '(("default" "low" "high" "xhigh" "max") budget))
+        (receive (use-eff? eff mtt) (claude-resolve-thinking-params "claude-opus-5-5" "default")
+          (check-equal "claude default passes neither --effort nor MAX_THINKING_TOKENS"
+                       (list use-eff? eff mtt) '(#f #f #f)))
         (receive (use-eff? eff mtt) (claude-resolve-thinking-params "claude-opus-5-5" "xhigh")
           (check-equal "claude-opus-5-5 preserves xhigh effort"
                        (list use-eff? eff mtt) '(#t "xhigh" #f)))
         (receive (use-eff? eff mtt) (claude-resolve-thinking-params "claude-opus-4-6" "off")
           (check-equal "claude-opus-4-6 off passes low effort + MAX_THINKING_TOKENS=0"
                        (list use-eff? eff mtt) '(#t "low" "0")))
-        (receive (use-eff? eff mtt) (claude-resolve-thinking-params "claude-sonnet-4-5" "medium")
-          (check-equal "fixed-budget model uses MAX_THINKING_TOKENS without --effort"
+        (receive (use-eff? eff mtt) (claude-resolve-thinking-params "claude-sonnet-4-5" "8192")
+          (check-equal "a level that is a number is MAX_THINKING_TOKENS, without --effort"
                        (list use-eff? eff mtt) '(#f #f "8192"))))
 
       ;; 5) Stream event reduction & error classification (events.ts parity)
@@ -2042,7 +2113,7 @@
          (b (make-model-entry "openai" "astra" #f '("off" "high")))
          (c (make-model-entry "local" "zeta" #f '("off")))
          (ids (lambda (ms) (map me-id ms)))
-         (used (list (cons "local/zeta" 500) (cons "openai/astra" 100))))
+         (used (list (list "local/zeta" 500) (list "openai/astra" 100 "high"))))
     (favourites-set! '())
     (check-equal "the list by name" (ids (mp-order (list c a b) 'name used)) '("astra" "fable" "zeta"))
     (check-equal "by when each was last used, the never used last"
@@ -2061,7 +2132,7 @@
     (check-equal "how long ago, in one unit" (map fmt-ago '(120 7200 432000 1814400)) '("2 m" "2 h" "5 d" "3 w"))
     (model-used! "local" "zeta")
     (check-true "that a model is used is noted with the time"
-                (let ((p (assoc "local/zeta" (models-used-read)))) (and p (> (cdr p) 1000000))))
+                (let ((p (assoc "local/zeta" (models-used-read)))) (and p (> (cadr p) 1000000))))
     (let* ((cfg (load-config '()))
            (ts (tui-state-new cfg 100 30 #f))
            (mp (make-model-panel (list a b c) '() 0 "" "anthropic" "fable" #f #f #f "off" #f '() #f 'dim 'custom used))
@@ -2069,6 +2140,9 @@
                                                    (map strip-terminal-sequences (mp-render mp 100 40 0)))))))
       (mp-refilter! mp)
       (ts-model-panel-set! ts mp)
+      (check-equal "the picker shows the level a model remembers, and never the level of another"
+                   (list (mp-level-for mp b) (mp-level-for mp a) (mp-level-for mp c))
+                   '("high" "off" "default"))
       (check-equal "the picker opens in your own order" (ids (mp-shown mp)) '("astra" "zeta" "fable"))
       (tui-handle-model-panel-key! ts 'tab)
       (check-equal "tab sorts by when each was last used" (ids (mp-shown mp)) '("zeta" "astra" "fable"))

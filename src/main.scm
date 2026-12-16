@@ -42,7 +42,7 @@
     "      --resume [id]        the same; fullscreen and without an id it asks which\n"
     "  -m, --model <id>\n"
     "      --provider <name>    anthropic | openrouter | codex | claude-code | openai | <custom>\n"
-    "      --thinking <level>   off | minimal | low | medium | high | xhigh | max\n"
+    "      --thinking <level>   a level the model has; /thinking lists them\n"
     "      --base-url <url>\n"
     "      --budget <usd>       stop before dispatching a turn once session spend reaches <usd>\n"
     "      --leash <mode>       off | vault-shield | workspace (Linux Landlock sandbox)\n"

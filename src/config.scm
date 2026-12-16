@@ -16,8 +16,14 @@
 
 (define *thinking-levels* '("off" "minimal" "low" "medium" "high" "xhigh" "max"))
 
+;; A level is a word of some provider's API, so only its shape is checked here. Whether
+;; a model has it is the question of the model's stops.
 (define (valid-thinking-level? s)
-  (and (string? s) (if (member s *thinking-levels*) #t #f)))
+  (and (string? s)
+       (<= 1 (string-length s) 32)
+       (not (any (lambda (c)
+                   (not (or (char-alphabetic? c) (char-numeric? c) (char=? c #\-) (char=? c #\_))))
+                 (string->list s)))))
 
 (define *leash-modes* '("off" "vault-shield" "workspace"))
 (define *egress-gate-modes* '("ask" "redact" "off"))
@@ -53,7 +59,8 @@
                     providers secret-env session-dir print-prompt
                     secrets-loaded? json? resume
                     budget ephemeral? no-tools? leash egress-gate
-                    bell notify progress? kitty-keys? secret-vals base16 model-named?)
+                    bell notify progress? kitty-keys? secret-vals base16 model-named?
+                    default-thinking)
   collar-config?
   (name                 cfg-name                 cfg-name-set!)
   (shell                cfg-shell                cfg-shell-set!)
@@ -86,7 +93,10 @@
   (secret-vals          cfg-secret-vals          cfg-secret-vals-set!)
   (base16               cfg-base16               cfg-base16-set!)
   ;; The command line named a provider or model: a session it opens keeps that one
-  (model-named?         cfg-model-named?         cfg-model-named?-set!))
+  (model-named?         cfg-model-named?         cfg-model-named?-set!)
+  ;; `thinking` is the level in effect, or #f until the model's stops are read.
+  ;; This is the level configuration names for a model that has no level of its own yet.
+  (default-thinking     cfg-default-thinking     cfg-default-thinking-set!))
 
 (define (xdg-dir env-var fallback-rel)
   (let ((v (get-environment-variable env-var)))
@@ -130,7 +140,7 @@
       (let ((v (sexp-ref body 'base-url #f)))
         (when (string? v) (cfg-base-url-set! cfg v)))
       (let ((v (sexp-ref body 'default-thinking #f)))
-        (when (valid-thinking-level? v) (cfg-thinking-set! cfg v)))
+        (when (valid-thinking-level? v) (cfg-default-thinking-set! cfg v)))
       (let ((b16 (sexp-ref body 'base16 #f)))
         (when (and (list? b16) (pair? b16))
           (cfg-base16-set! cfg b16)
@@ -139,7 +149,17 @@
       (let ((st (sexp-ref body 'settings #f)))
         (when (list? st)
           (let ((th (sexp-ref st "thinking" #f)))
-            (when (valid-thinking-level? th) (cfg-thinking-set! cfg th)))
+            (when (valid-thinking-level? th) (cfg-default-thinking-set! cfg th)))
+          (let ((tl (sexp-ref st "thinkingLevels" #f)))
+            (when (list? tl)
+              (set! *thinking-levels-by-model*
+                (filter (lambda (p)
+                          (and (pair? p) (string? (car p))
+                               (or (valid-model-key? (cdr p))
+                                   (and (pair? (cdr p)) (list? (cdr p))
+                                        (not (any (lambda (l) (not (valid-thinking-level? l)))
+                                                  (cdr p)))))))
+                        tl))))
           (let ((sv (sexp-ref st "style" #f)))
             (when (string? sv)
               (cond
@@ -230,6 +250,14 @@
 (define *theme-bg?* #f)         ; #f transparent terminal bg (btop-style), #t paint theme base00 bg
 (define *debug-view?* #f)       ; #t show persisted tok/s, TTFT, ms tool timings, timestamps & frame ms
 (define *favourites* '())       ; the models you starred, as "provider/id", in the order you gave them
+;; The thinking stops you declared for a model, by "provider/id": a list of levels, or
+;; the "provider/id" of the model whose stops it takes.
+(define *thinking-levels-by-model* '())
+
+(define (valid-model-key? s)
+  (and (string? s)
+       (let ((sl (str-index-of s "/")))
+         (and sl (> sl 0) (< (+ sl 1) (string-length s))))))
 
 (define (write-user-config-body! body)
   (let* ((path (collar-user-config-path))
@@ -260,7 +288,7 @@
                       (filter (lambda (p) (not (eq? (car p) 'settings))) body))))
     (write-user-config-body! body2)))
 
-(define (save-user-defaults! provider model thinking)
+(define (save-user-defaults! provider model)
   (let* ((body (read-user-config-body))
          (body1 (if (string? provider)
                     (cons (cons 'default-provider provider)
@@ -269,30 +297,15 @@
          (body2 (if (string? model)
                     (cons (cons 'default-model model)
                           (filter (lambda (p) (not (eq? (car p) 'default-model))) body1))
-                    body1))
-         (body3 (if (valid-thinking-level? thinking)
-                    (let* ((st (let ((s (sexp-ref body2 'settings '())))
-                                 (if (list? s) s '())))
-                           (st2 (cons (cons "thinking" thinking)
-                                      (filter (lambda (p) (not (equal? (car p) "thinking"))) st)))
-                           (b-no-dt (filter (lambda (p) (and (not (eq? (car p) 'settings))
-                                                             (not (eq? (car p) 'default-thinking))))
-                                            body2)))
-                      (cons (cons 'default-thinking thinking)
-                            (cons (cons 'settings st2) b-no-dt)))
-                    body2)))
-    (write-user-config-body! body3)))
+                    body1)))
+    (write-user-config-body! body2)))
 
 (define (user-saved-defaults)
   (let ((body (read-user-config-body)))
     (let ((p (sexp-ref body 'default-provider #f))
-          (m (sexp-ref body 'default-model #f))
-          (t (or (sexp-ref body 'default-thinking #f)
-                 (let ((st (sexp-ref body 'settings '())))
-                   (and (list? st) (sexp-ref st "thinking" #f))))))
+          (m (sexp-ref body 'default-model #f)))
       (vector (and (string? p) p)
-              (and (string? m) m)
-              (and (valid-thinking-level? t) t)))))
+              (and (string? m) m)))))
 
 ;; The one tool is the shell collar was started from: the parent process when that is a
 ;; shell, else $SHELL, else bash. It is known by its base name, which is also the name
@@ -316,12 +329,12 @@
   (let ((cfg (make-collar-config
               (or (get-environment-variable "COLLAR_BIN_NAME") "collar")
               (current-shell)
-              #f #f #f "off"
+              #f #f #f #f
               "random" "random"
               #t #t #f 120
               '() '() #f #f #f #f #f
               #f #f #f "off" "ask"
-              "unfocused" "unfocused" #t #t '() #f #f)))
+              "unfocused" "unfocused" #t #t '() #f #f #f)))
     ;; 1. Nix declared defaults
     (let ((decl (get-environment-variable "COLLAR_DECLARED_CONFIG")))
       (when (and decl (> (string-length decl) 0))

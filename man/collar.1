@@ -144,8 +144,9 @@ session, and exposes only
 .Nm Ns 's
 shell tool.
 .It Fl -thinking Ar level
-One of
-.Cm off , minimal , low , medium , high , xhigh , max .
+A thinking level the model has; see
+.Sx Thinking .
+With a prompt, a level the model does not have is an error.
 .It Fl -base-url Ar url
 Override the API base URL.
 .It Fl -budget Ar usd
@@ -509,8 +510,9 @@ and
 .Cm Name
 views.
 Ctrl+F stars a favourite, Alt+Up and Alt+Down reorder favourites, Left and Right
-adjust the animated thinking slider, Ctrl+S saves the default, and Alt+R
-refetches catalogs.
+move the thinking slider of the selected model, Delete makes that model forget
+its thinking level, Ctrl+S saves the provider and model as the default, and
+Alt+R refetches catalogs.
 .It Alt+M
 Cycle through favourite models (or recent models if no favourites are starred)
 without opening
@@ -534,8 +536,10 @@ and Enter is
 .Bl -tag -width "/thinking [level]" -compact
 .It /models Op Ar filter
 Choose a model.
-.It /thinking Op Ar level
-Choose a thinking level.
+.It /thinking Op Ar level | Cm reset
+Choose a thinking level for the model in use.
+.Cm reset
+makes the model forget its level.
 .It /login Op Ar provider
 Sign in.
 .It /logout Op Ar provider
@@ -600,6 +604,45 @@ Keys and commands.
 .It /quit
 Leave.
 .El
+.Ss Thinking
+A thinking level is the word the provider's API defines for it, and
+.Nm
+sends that word unchanged.
+The levels a model has are those its provider's model list declares for it.
+For a model whose list declares none, they are the values of the protocol.
+The setting
+.Li thinkingLevels
+replaces the levels of a model.
+.Pp
+Two levels are not sent as they are.
+.Cm off
+is sent the way the API turns thinking off.
+.Cm default
+sends no level, and the provider decides; a model has it when its list does
+not say which level it starts at.
+With an Anthropic model, a level that is a number is a thinking budget in tokens.
+.Pp
+Each model remembers the level last chosen for it, in
+.Pa models-used.sexp .
+A model with no remembered level runs at the configured
+.Li thinking
+level if it has that level, and at its own default if not.
+A level is never carried from one model to another.
+.Pp
+.Li thinkingLevels
+in
+.Li settings
+maps
+.Dq provider/id
+to a list of levels, or to the
+.Dq provider/id
+of the model whose levels it takes:
+.Bd -literal -offset indent
+(settings
+  ("thinkingLevels"
+    ("local/qwen" "off" "low" "high")
+    ("local/other" . "openrouter/qwen/qwen3")))
+.Ed
 .Ss Images
 An image goes with a message in two ways: Ctrl+V takes the one on the clipboard
 (with
@@ -815,7 +858,7 @@ files from the repository root to the current directory.
 .It Pa ~/.local/state/collar/auth.sexp
 Credentials, mode 0600.
 .It Pa ~/.local/state/collar/models-used.sexp
-When each model was last used.
+When each model was last used, and the thinking level last chosen for it.
 .It Pa ~/.local/state/collar/models-cache.sexp
 The model lists.
 A list is fetched at most once every five minutes and only while the model

@@ -290,6 +290,13 @@
             ((file-exists? dir) (claim (string-append base "-" (number->string n)) (+ n 1)))
             (else (error "Cannot create the session directory" dir))))))
 
+;; Settle the thinking level `cfg` holds for this model and return it: the level asked
+;; for if the model has it, else the model's own. See model-resolve-thinking.
+(define (cfg-resolve-thinking! cfg provider model)
+  (let ((th (model-resolve-thinking cfg provider model (cfg-thinking cfg))))
+    (cfg-thinking-set! cfg th)
+    th))
+
 ;; A prompt or /name can start several sessions in the same second after /clear.
 (define (session-create! cfg interactive?)
   (receive (proto base-url model api-key provider extra-hdrs) (cfg-resolve-endpoint cfg)
@@ -301,7 +308,7 @@
            (tpath (make-pathname sdir "transcript.json")))
       (when (cfg-session-dir cfg) (mkdir-p-mode! sdir #o700))
       (make-session-state sdir tpath proto model provider base-url api-key
-                          extra-hdrs (or (cfg-thinking cfg) "off")
+                          extra-hdrs (cfg-resolve-thinking! cfg provider model)
                           (cfg-shell cfg) (now-ms) 0 (vector) #f (vector)
                           0 0 0 0 0.0
                           0 interactive? "" #f (now-epoch) (cfg-budget cfg)
@@ -335,7 +342,7 @@
       (ss-api-key-set! ss api-key)
       (ss-provider-set! ss provider)
       (ss-extra-headers-set! ss extra-hdrs)
-      (ss-thinking-set! ss (or (cfg-thinking cfg) "off"))
+      (ss-thinking-set! ss (cfg-resolve-thinking! cfg provider model))
       (cond
         ((and (not (eq? (proto-schema-family old-proto) (proto-schema-family proto)))
               (> (vector-length (ss-items-vec ss)) 0))
@@ -460,7 +467,8 @@
                                 (and (equal? sp (cfg-provider cfg)) (equal? sm (cfg-model cfg))))
                       (cfg-provider-set! cfg sp)
                       (cfg-model-set! cfg sm)
-                      (cfg-base-url-set! cfg #f))))))
+                      (cfg-base-url-set! cfg #f)
+                      (cfg-thinking-set! cfg #f))))))
          (tpath (make-pathname dir "transcript.json"))
          (raw (read-file-string tpath))
          (parsed (and raw (json-parse-safe raw)))
@@ -475,7 +483,7 @@
                   (ff-raw (meta-str meta "forkedFrom"))
                   (ff (and (> (string-length ff-raw) 0) ff-raw))
                   (ss (make-session-state dir tpath old-proto model provider base-url api-key
-                                          extra-hdrs (or (cfg-thinking cfg) "off")
+                                          extra-hdrs (cfg-resolve-thinking! cfg provider model)
                                           (cfg-shell cfg) (now-ms) (meta-int meta "turns" 0) items #f (vector)
                                           0 0 0 0 0.0
                                           0 interactive? (meta-str meta "name") (eq? (json-alist-ref meta "named" #f) #t)
@@ -1311,11 +1319,17 @@
 
 (define (agent-run-headless! cfg prompt)
   (let* ((ephemeral? (and (cfg-ephemeral? cfg) (not (cfg-session-dir cfg)) (not (cfg-resume cfg))))
+         (asked (cfg-thinking cfg))
          (ss (if (cfg-resume cfg)
                  (let ((dir (session-find (if (string? (cfg-resume cfg)) (cfg-resume cfg) #t))))
                    (or (and dir (session-load! cfg dir #f))
                        (begin (fprintf (current-error-port) "collar: no session to continue\n") (exit 1))))
                  (session-create! cfg #f))))
+    (when (and asked (not (equal? asked (ss-thinking ss))))
+      (fprintf (current-error-port) "collar: ~a has no thinking level ~a; it has: ~a\n"
+               (ss-model ss) asked
+               (str-join (model-thinking-levels (ss-provider ss) (ss-model ss)) " "))
+      (exit 2))
     (dynamic-wind
       (lambda () #f)
       (lambda ()
