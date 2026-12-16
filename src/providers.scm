@@ -5,7 +5,7 @@
 ;;;;   - 'anthropic        (/v1/messages)
 ;;;;   - 'openai-chat      (/chat/completions — OpenAI, OpenRouter, local vLLM)
 ;;;;   - 'openai-responses (/responses)
-;;;;   - 'codex            (ChatGPT backend-api/codex/responses)
+;;;;   - 'codex            (/v1/responses with a Sign in with ChatGPT token)
 ;;;;   - 'claude-code      (Claude subscription via `claude` CLI + loopback relay)
 ;;;;
 ;;;; Secrets hygiene: API keys and request bodies are written to 0600 temp files
@@ -52,6 +52,9 @@
                (string-append b "/chat/completions")
                (string-append b "/v1/chat/completions")))))))
 
+;; The namespace the shell tool sits in for codex; the calls name it back.
+(define *codex-tool-namespace* "shell")
+
 ;;; Strictly 1 tool definition (the singular shell tool)
 (define (prov-tool-schema proto shell-name)
   (let ((desc (string-append "Execute a command via " shell-name " in the working directory."))
@@ -73,11 +76,20 @@
        `(("name" . ,shell-name)
          ("description" . ,desc)
          ("inputSchema" . ,schema)))
-      ((openai-responses codex)
+      ((openai-responses)
        `(("type" . "function")
          ("name" . ,shell-name)
          ("description" . ,desc)
          ("parameters" . ,schema)))
+      ;; ChatGPT plan use takes function tools only inside a namespace
+      ((codex)
+       `(("type" . "namespace")
+         ("name" . ,*codex-tool-namespace*)
+         ("description" . "The shell of this session.")
+         ("tools" . ,(vector `(("type" . "function")
+                               ("name" . ,shell-name)
+                               ("description" . ,desc)
+                               ("parameters" . ,schema))))))
       (else
        `(("type" . "function")
          ("function" . (("name" . ,shell-name)

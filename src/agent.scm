@@ -1129,7 +1129,10 @@
                       ("call_id" . ,(vector-ref tc 0))
                       ("name" . ,(vector-ref tc 1))
                       ("arguments" . ,(let ((r (vector-ref tc 3)))
-                                        (if (> (string-length r) 0) r "{}")))))
+                                        (if (> (string-length r) 0) r "{}")))
+                      ,@(if (eq? (ss-proto ss) 'codex)
+                            `(("namespace" . ,*codex-tool-namespace*))
+                            '())))
                   tool-calls)))
            (else
             ;; openai-chat

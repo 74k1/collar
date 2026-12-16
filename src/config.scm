@@ -522,7 +522,7 @@
                (ork (or (cfg-secret-or-env cfg "OPENROUTER_API_KEY")
                         (and or-auth (sexp-ref or-auth 'key #f))))
                (ok (cfg-secret-or-env cfg "OPENAI_API_KEY"))
-               (has-codex? (and (auth-get "codex") #t))
+               (has-codex? (member "codex" (auth-logged-in-providers)))
                (has-cc? (and (auth-get "claude-code") #t))
                (chosen (or pname
                            (cond
@@ -542,15 +542,12 @@
                      "claude-code"
                      '()))
             ((string=? chosen "codex")
-             (receive (acc aid) (auth-resolve-codex!)
-               (values 'codex
-                       (or (cfg-base-url cfg) *codex-base-url*)
-                       (or (cfg-model cfg) "gpt-5.3-codex")
-                       (or acc "")
-                       "codex"
-                       (append '(("originator" . "codex_cli_rs")
-                                 ("OpenAI-Beta" . "responses=experimental"))
-                               (if aid `(("ChatGPT-Account-Id" . ,aid)) '())))))
+             (values 'codex
+                     (or (cfg-base-url cfg) *codex-base-url*)
+                     (or (cfg-model cfg) "gpt-6.3-astra")
+                     (or (auth-resolve-codex!) "")
+                     "codex"
+                     '()))
             ((string=? chosen "anthropic")
              (values 'anthropic
                      (or (cfg-base-url cfg) "https://api.anthropic.com")
@@ -598,7 +595,7 @@
                         (if (and (pair? ms) (string? (car ms))) (car ms) "default"))
                       (cond
                         ((string=? p "claude-code") "claude-sonnet-4-6")
-                        ((string=? p "codex") "gpt-5.3-codex")
+                        ((string=? p "codex") "gpt-6.3-astra")
                         ((string=? p "anthropic") "claude-sonnet-4-5")
                         ((string=? p "openrouter") "anthropic/claude-sonnet-4.5")
                         ((string=? p "openai") "gpt-5")

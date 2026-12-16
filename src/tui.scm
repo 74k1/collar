@@ -4199,7 +4199,7 @@
                 (if (member p logged) (string-append "logged in · " desc) desc)))
          (choices (list (vector "openrouter"  "openrouter"  (tag "openrouter"  "OAuth PKCE or API key") #f)
                         (vector "claude-code" "claude-code" (tag "claude-code" "Claude subscription via claude CLI") #f)
-                        (vector "codex"       "codex"       (tag "codex"       "ChatGPT Plus/Pro OAuth PKCE") #f))))
+                        (vector "codex"       "codex"       (tag "codex"       "Sign in with ChatGPT") #f))))
     (ts-picker-set!
      ts
      (picker-open "login provider" choices #f
@@ -4220,8 +4220,10 @@
                         (lambda (val)
                           (ts-picker-set! ts #f)
                           (when val
-                            (auth-delete! val)
-                            (tui-flash! ts (string-append "logged out · " val)))
+                            (let ((warn (auth-logout! val)))
+                              (if warn
+                                  (tui-append-item! ts (vector 'notice warn #t))
+                                  (tui-flash! ts (string-append "logged out · " val)))))
                           (ts-dirty?-set! ts #t))))))))
 
 (define (tui-open-spinner-picker! ts)
@@ -4328,9 +4330,10 @@
       ((string=? cmd "/logout")
        (if (= (string-length arg) 0)
            (tui-open-logout-picker! ts)
-           (begin
-             (auth-delete! arg)
-             (tui-flash! ts (string-append "logged out · " arg)))))
+           (let ((warn (auth-logout! arg)))
+             (if warn
+                 (tui-append-item! ts (vector 'notice warn #t))
+                 (tui-flash! ts (string-append "logged out · " arg))))))
       ((string=? cmd "/transcript")
        (let ((ss (ts-session ts)))
          (if (not ss)

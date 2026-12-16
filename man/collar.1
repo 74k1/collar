@@ -143,6 +143,15 @@ Claude Code session ID per
 session, and exposes only
 .Nm Ns 's
 shell tool.
+The
+.Cm codex
+provider uses a ChatGPT plan through Sign in with ChatGPT for open-source tools
+.Pq Li /login codex .
+The first sign-in registers
+.Nm
+as an app of the ChatGPT account, and ChatGPT Settings shows its usage and sets
+its limits.
+Requests go to the public Responses API.
 .It Fl -thinking Ar level
 A thinking level the model has; see
 .Sx Thinking .
@@ -877,6 +886,15 @@ Personal instructions, followed by project instructions from
 files from the repository root to the current directory.
 .It Pa ~/.local/state/collar/auth.sexp
 Credentials, mode 0600.
+For
+.Cm codex
+it also keeps the registration, the client and host identifiers, which
+.Cm /logout
+does not remove.
+.It Pa ~/.local/state/collar/auth.lock
+Locked while a
+.Cm codex
+token is renewed, so that two processes never use one refresh token.
 .It Pa ~/.local/state/collar/models-used.sexp
 When each model was last used, and the thinking level last chosen for it.
 .It Pa ~/.local/state/collar/models-cache.sexp

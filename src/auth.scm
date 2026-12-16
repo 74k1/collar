@@ -30,7 +30,11 @@
 (define (auth-load)
   (let ((form (read-sexp-file (auth-store-path))))
     (if (and (pair? form) (eq? (car form) 'collar-auth-v1) (list? (cdr form)))
-        (cdr form)
+        ;; a codex sign-in from before collar registered as a client of its own is no use
+        (filter (lambda (p)
+                  (not (and (pair? p) (equal? (car p) "codex") (list? (cdr p))
+                            (sexp-ref (cdr p) 'type #f) (not (sexp-ref (cdr p) 'client-id #f)))))
+                (cdr form))
         '())))
 
 (define (auth-write! entries)
@@ -63,7 +67,9 @@
     (auth-write! next)))
 
 (define (auth-logged-in-providers)
-  (filter-map (lambda (p) (and (pair? p) (string? (car p)) (car p))) (auth-load)))
+  ;; a record without a type keeps a registration, not a sign-in
+  (filter-map (lambda (p) (and (pair? p) (string? (car p)) (list? (cdr p)) (sexp-ref (cdr p) 'type #f) (car p)))
+              (auth-load)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Shared helpers: PATH search, browser launch, safe curl POST
@@ -257,85 +263,177 @@
               (error detail))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; OpenAI Codex OAuth constants, JWT claim extraction, and token refresh
+;;; Codex: Sign in with ChatGPT for open-source clients, and token refresh
 ;;; ---------------------------------------------------------------------------
+;;; https://developers.openai.com/siwc/token-sharing-open-source
+;;; The first sign-in registers collar as a client of the operator's ChatGPT account;
+;;; later sign-ins and every refresh use the client id that registration issued.
+;;; Requests go to the public API with the access token.
 
-(define *codex-client-id*    "app_EMoamEEZ73f0CkXaXp7hrann")
-(define *codex-redirect-uri* "http://localhost:1455/auth/callback")
-(define *codex-auth-url*     "https://auth.openai.com/oauth/authorize")
-(define *codex-token-url*    "https://auth.openai.com/oauth/token")
-(define *codex-base-url*     "https://chatgpt.com/backend-api/codex")
-;; The model list leaves out every model that needs a later client release than the
-;; request claims. collar is no release of that client, so it claims one later than
-;; any: a model it cannot drive then fails where the operator sees it, not by absence.
-(define *codex-client-version* "99.0.0")
+(define *codex-auth-url*   "https://auth.openai.com/api/accounts/authorize")
+(define *codex-token-url*  "https://auth.openai.com/api/accounts/oauth/token")
+(define *codex-issuer*     "https://auth.openai.com")
+(define *codex-base-url*   "https://api.openai.com/v1")
+(define *codex-scope*      "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct")
+(define *codex-plan-scope* "chatgpt.tokens.use.direct")
 
-(define (jwt-extract-codex-account-id token)
-  (if (not (string? token))
-      #f
-      (let ((parts (string-split token ".")))
-        (if (< (length parts) 2)
-            #f
-            (let ((obj (json-parse-safe (base64url-decode (cadr parts)))))
-              (and obj (json-object? obj)
-                   (let ((auth (json-alist-ref obj "https://api.openai.com/auth" #f)))
-                     (and (json-object? auth)
-                          (let ((aid (json-alist-ref auth "chatgpt_account_id" #f)))
-                            (and (string? aid) (> (string-length aid) 0) aid))))))))))
+;; Refresh errors after which the refresh token is of no use.
+(define *codex-dead-refresh-codes*
+  '("invalid_grant" "invalid_refresh_token" "token_expired" "refresh_token_expired"
+    "refresh_token_invalidated" "refresh_token_reused"))
 
+;; The claims of a JSON Web Token, its signature unchecked; #f if malformed.
+(define (jwt-claims token)
+  (and (string? token)
+       (let ((parts (string-split token ".")))
+         (and (>= (length parts) 2)
+              (let ((obj (json-parse-safe (base64url-decode (cadr parts)))))
+                (and (json-object? obj) obj))))))
+
+;; The claims of the ID token a sign-in returned, if it names OpenAI's issuer, this
+;; client, this attempt's nonce and a time not yet past; else #f. The signature is not
+;; checked: the token came from the token endpoint over TLS (OpenID Connect Core 1.0,
+;; 3.1.3.7, item 6).
+(define (codex-id-token-claims token client-id nonce)
+  (let ((c (jwt-claims token)))
+    (and c
+         (equal? (json-alist-ref c "iss" #f) *codex-issuer*)
+         (let ((aud (json-alist-ref c "aud" #f)))
+           (or (equal? aud client-id)
+               (and (vector? aud) (member client-id (vector->list aud)) #t)))
+         (let ((exp (json-alist-ref c "exp" #f)))
+           (and (number? exp) (> exp (now-epoch))))
+         (equal? (json-alist-ref c "nonce" #f) nonce)
+         (string? (json-alist-ref c "sub" #f))
+         c)))
+
+;; A random host identifier: a version 4 UUID as a URN (RFC 9562).
+(define (codex-new-host-id)
+  (let* ((h (bytes->hex (sys-random-bytes 16)))
+         (variant (string-ref "89ab" (modulo (string->number (substring h 16 17) 16) 4))))
+    (string-append "urn:uuid:" (substring h 0 8) "-" (substring h 8 12)
+                   "-4" (substring h 13 16) "-" (string variant) (substring h 17 20)
+                   "-" (substring h 20 32))))
+
+;; The record auth.sexp keeps for codex. The registration and the identity outlive a
+;; sign-out; the tokens, and the type that marks a signed-in record, do not.
+(define (codex-record reg #!optional tokens)
+  (append (if tokens '((type . "oauth")) '())
+          (filter (lambda (p) (memq (car p) '(client-id host-id subject email))) reg)
+          (or tokens '())))
+
+;; The token fields of a token response. A response without a refresh token or scopes
+;; keeps those of prev.
+(define (codex-tokens prev obj)
+  (let ((exp-in (json-alist-ref obj "expires_in" 3600))
+        (old (lambda (k) (and prev (sexp-ref prev k #f)))))
+    `((access  . ,(json-alist-ref obj "access_token" ""))
+      (refresh . ,(or (json-alist-ref obj "refresh_token" #f) (old 'refresh) ""))
+      (expires . ,(+ (now-epoch)
+                     (max 60 (- (if (number? exp-in) (inexact->exact (truncate exp-in)) 3600) 60))))
+      (scopes  . ,(let ((s (json-alist-ref obj "scope" #f)))
+                    (if (string? s) s (or (old 'scopes) "")))))))
+
+(define (codex-plan-granted? rec)
+  (and (member *codex-plan-scope* (string-split (sexp-ref rec 'scopes "") " ")) #t))
+
+(define (codex-token-current? rec)
+  (let ((exp (sexp-ref rec 'expires 0))
+        (acc (sexp-ref rec 'access #f)))
+    (and (number? exp) (< (now-epoch) exp) (string? acc) (> (string-length acc) 0))))
+
+;; The code of an OAuth error body or of an API error object; #f if neither.
+(define (codex-error-code obj)
+  (and (json-object? obj)
+       (let ((e (json-alist-ref obj "error" #f)))
+         (cond ((string? e) e)
+               ((json-object? e) (json-alist-ref e "code" #f))
+               (else #f)))))
+
+;; Trade the refresh token for new tokens. Refresh tokens rotate, so collar processes
+;; take turns: under the lock, a record another process renewed meanwhile is used as
+;; it is. Returns the record to use, or #f when the sign-in is gone.
 (define (codex-refresh-token! cred)
-  (let ((rt (sexp-ref cred 'refresh #f)))
-    (if (not (and (string? rt) (> (string-length rt) 0)))
-        #f
-        (let* ((body (string-append
-                      "grant_type=refresh_token"
-                      "&client_id=" (url-encode *codex-client-id*)
-                      "&refresh_token=" (url-encode rt)))
-               (res (auth-curl-sync "POST" *codex-token-url*
+  (let ((lfd (file-lock! (make-pathname (collar-state-dir) "auth.lock"))))
+    (if (< lfd 0)
+        cred
+        (dynamic-wind
+         void
+         (lambda ()
+           (let ((cur (or (auth-get "codex") cred)))
+             (if (codex-token-current? cur) cur (codex-refresh-locked! cur))))
+         (lambda () (fd-close! lfd))))))
+
+(define (codex-refresh-locked! cred)
+  (let ((rt (sexp-ref cred 'refresh #f))
+        (cid (sexp-ref cred 'client-id #f)))
+    (if (not (and (string? rt) (> (string-length rt) 0) (string? cid)))
+        cred
+        (let* ((res (auth-curl-sync "POST" *codex-token-url*
                                     '(("Content-Type" . "application/x-www-form-urlencoded")
                                       ("Accept" . "application/json"))
-                                    body 20))
+                                    (string-append "grant_type=refresh_token"
+                                                   "&client_id=" (url-encode cid)
+                                                   "&refresh_token=" (url-encode rt)
+                                                   "&resource=" (url-encode *codex-base-url*))
+                                    20))
                (code (car res))
-               (obj (and (>= code 200) (< code 300) (json-parse-safe (cdr res)))))
-          (if (and obj (json-object? obj) (string? (json-alist-ref obj "access_token" #f)))
-              (let* ((acc (json-alist-ref obj "access_token" ""))
-                     (nrt (or (json-alist-ref obj "refresh_token" #f) rt))
-                     (exp-in (let ((e (json-alist-ref obj "expires_in" 3600)))
-                               (if (number? e) (inexact->exact (truncate e)) 3600)))
-                     (exp-at (+ (now-epoch) (max 60 (- exp-in 60))))
-                     (aid (or (jwt-extract-codex-account-id acc)
-                              (jwt-extract-codex-account-id (json-alist-ref obj "id_token" #f))
-                              (sexp-ref cred 'account-id #f)))
-                     (entry `((type . "oauth")
-                              (access . ,acc)
-                              (refresh . ,nrt)
-                              (expires . ,exp-at)
-                              ,@(if aid `((account-id . ,aid)) '()))))
-                (auth-save! "codex" entry)
-                entry)
-              #f)))))
+               (obj (json-parse-safe (cdr res))))
+          (cond
+            ((and (>= code 200) (< code 300) (json-object? obj)
+                  (string? (json-alist-ref obj "access_token" #f)))
+             (let ((next (codex-record cred (codex-tokens cred obj))))
+               (auth-save! "codex" next)
+               next))
+            ((member (codex-error-code obj) *codex-dead-refresh-codes*)
+             (auth-save! "codex" (codex-record cred))
+             #f)
+            (else cred))))))
 
-;; Returns (values access-token account-id-or-#f) or (values #f #f).
+;; The access token for codex, renewed first if it has expired; #f when not signed in.
 (define (auth-resolve-codex!)
-  (let ((cred (auth-get "codex")))
-    (if (not cred)
-        (values #f #f)
-        (let* ((exp (sexp-ref cred 'expires 0))
-               (cur (if (and (number? exp) (> exp 0) (>= (now-epoch) exp))
-                        (or (codex-refresh-token! cred) cred)
-                        cred))
-               (acc (sexp-ref cur 'access #f))
-               (aid (sexp-ref cur 'account-id #f)))
-          (if (and (string? acc) (> (string-length acc) 0))
-              (values acc aid)
-              (values #f #f))))))
+  (let* ((cred (auth-get "codex"))
+         (cur (and cred (sexp-ref cred 'type #f)
+                   (if (codex-token-current? cred) cred (codex-refresh-token! cred))))
+         (acc (and cur (sexp-ref cur 'access #f))))
+    (and (string? acc) (> (string-length acc) 0) acc)))
+
+;; Sign out of codex: ask OpenAI to end the renewable session, then drop the tokens and
+;; keep the registration. Returns #f if OpenAI did not confirm the end.
+(define (codex-logout!)
+  (let* ((cred (or (auth-get "codex") '()))
+         (rt (sexp-ref cred 'refresh #f))
+         (cid (sexp-ref cred 'client-id #f))
+         (ended?
+          (or (not (and (string? rt) (> (string-length rt) 0) (string? cid)))
+              (let* ((disc (auth-curl-sync "GET" (string-append *codex-issuer* "/.well-known/openid-configuration")
+                                           '(("Accept" . "application/json")) #f 10))
+                     (obj (and (= (car disc) 200) (json-parse-safe (cdr disc))))
+                     (url (and (json-object? obj) (json-alist-ref obj "revocation_endpoint" #f))))
+                (and (string? url) (str-prefix? (string-append *codex-issuer* "/") url)
+                     (= 200 (car (auth-curl-sync "POST" url
+                                                 '(("Content-Type" . "application/x-www-form-urlencoded"))
+                                                 (string-append "token=" (url-encode rt)
+                                                                "&token_type_hint=refresh_token"
+                                                                "&client_id=" (url-encode cid))
+                                                 20))))))))
+    (auth-save! "codex" (codex-record cred))
+    ended?))
+
+;; Remove the stored sign-in of provider. Returns #f, or a warning for the operator.
+(define (auth-logout! provider)
+  (if (string=? provider "codex")
+      (and (not (codex-logout!))
+           "Logged out of codex, but OpenAI did not confirm the end of the session. Disconnect collar in ChatGPT Settings.")
+      (begin (auth-delete! provider) #f)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Non-blocking OAuth PKCE login session (openrouter, codex)
 ;;; ---------------------------------------------------------------------------
 
 (define-record-type login-session
-  (make-login-session provider listen-fd verifier state auth-url redirect-uri deadline-ms)
+  (make-login-session provider listen-fd verifier state auth-url redirect-uri deadline-ms
+                      nonce client-id)
   login-session?
   (provider     ls-provider)
   (listen-fd    ls-listen-fd    ls-listen-fd-set!)
@@ -343,7 +441,9 @@
   (state        ls-state)
   (auth-url     ls-auth-url)
   (redirect-uri ls-redirect-uri)
-  (deadline-ms  ls-deadline-ms))
+  (deadline-ms  ls-deadline-ms)
+  (nonce        ls-nonce)          ; codex: the OpenID nonce of this attempt
+  (client-id    ls-client-id))     ; codex: the client id the request named
 
 (define (login-abort! ls)
   (when (and ls (>= (ls-listen-fd ls) 0))
@@ -366,28 +466,45 @@
                                   "&code_challenge=" (url-encode challenge)
                                   "&code_challenge_method=S256")))
          (auth-open-browser! url)
-         (make-login-session "openrouter" lfd verifier state url redir deadline)))
+         (make-login-session "openrouter" lfd verifier state url redir deadline #f #f)))
       ((string=? provider "codex")
-       (let* ((bound (tcp-listen-loopback 1455))
+       (let* ((reg (or (auth-get "codex") '()))
+              (issued (sexp-ref reg 'client-id #f))
+              ;; the host keeps one identifier from before its first sign-in on
+              (host (or (sexp-ref reg 'host-id #f)
+                        (let ((h (codex-new-host-id)))
+                          (auth-save! "codex" (cons (cons 'host-id h) reg))
+                          h)))
+              (client (or issued "dynamic_agent_client"))
+              (email (and issued (sexp-ref reg 'email #f)))
+              (bound (tcp-listen-loopback 0))
               (lfd (if bound (car bound) -1))
-              (redir *codex-redirect-uri*)
+              (port (if bound (cdr bound) 1455))
+              (redir (string-append "http://127.0.0.1:" (number->string port) "/auth/callback"))
+              (nonce (bytes->hex (sys-random-bytes 16)))
               (url (string-append *codex-auth-url*
-                                  "?response_type=code"
-                                  "&client_id=" (url-encode *codex-client-id*)
+                                  "?client_id=" (url-encode client)
+                                  (if issued "" "&agent_name_hint=collar")
+                                  "&ext_agent_host_id=" (url-encode host)
+                                  (if (string? email) (string-append "&login_hint=" (url-encode email)) "")
+                                  ;; the operator declined use of the plan before: ask again
+                                  (if (and issued (sexp-ref reg 'scopes #f) (not (codex-plan-granted? reg)))
+                                      "&prompt=consent"
+                                      "")
+                                  "&response_type=code"
                                   "&redirect_uri=" (url-encode redir)
-                                  "&scope=" (url-encode "openid profile email offline_access")
-                                  "&code_challenge=" (url-encode challenge)
-                                  "&code_challenge_method=S256"
+                                  "&scope=" (url-encode *codex-scope*)
+                                  "&resource=" (url-encode *codex-base-url*)
                                   "&state=" (url-encode state)
-                                  "&id_token_add_organizations=true"
-                                  "&codex_cli_simplified_flow=true"
-                                  "&originator=codex_cli_rs")))
+                                  "&nonce=" (url-encode nonce)
+                                  "&code_challenge_method=S256"
+                                  "&code_challenge=" (url-encode challenge))))
          (auth-open-browser! url)
-         (make-login-session "codex" lfd verifier state url redir deadline)))
+         (make-login-session "codex" lfd verifier state url redir deadline nonce client)))
       (else
        (error "login-start-oauth!: unsupported provider" provider)))))
 
-(define (login-exchange-code! ls code got-state)
+(define (login-exchange-code! ls code got-state #!optional got-cid)
   (login-abort! ls)
   (let ((prov (ls-provider ls)))
     (cond
@@ -410,43 +527,70 @@
              (cons 'error (string-append "OpenRouter key exchange failed (HTTP "
                                          (number->string st) "): " (cdr res))))))
       ((string=? prov "codex")
-       (if (and (string? got-state) (> (string-length got-state) 0)
-                (not (string=? got-state (ls-state ls))))
-           (cons 'error "Codex OAuth state mismatch — login rejected.")
-           (let* ((body (string-append
-                         "grant_type=authorization_code"
-                         "&client_id=" (url-encode *codex-client-id*)
-                         "&code=" (url-encode code)
-                         "&code_verifier=" (url-encode (ls-verifier ls))
-                         "&redirect_uri=" (url-encode (ls-redirect-uri ls))))
-                  (res (auth-curl-sync "POST" *codex-token-url*
-                                       '(("Content-Type" . "application/x-www-form-urlencoded")
-                                         ("Accept" . "application/json"))
-                                       body 20))
-                  (st (car res))
-                  (obj (and (>= st 200) (< st 300) (json-parse-safe (cdr res))))
-                  (acc (and obj (json-object? obj) (json-alist-ref obj "access_token" #f))))
-             (if (and (string? acc) (> (string-length acc) 0))
-                 (let* ((rt (or (json-alist-ref obj "refresh_token" #f) ""))
-                        (exp-in (let ((e (json-alist-ref obj "expires_in" 3600)))
-                                  (if (number? e) (inexact->exact (truncate e)) 3600)))
-                        (exp-at (+ (now-epoch) (max 60 (- exp-in 60))))
-                        (aid (or (jwt-extract-codex-account-id acc)
-                                 (jwt-extract-codex-account-id (json-alist-ref obj "id_token" #f)))))
-                   (auth-save! "codex"
-                               `((type . "oauth")
-                                 (access . ,acc)
-                                 (refresh . ,rt)
-                                 (expires . ,exp-at)
-                                 ,@(if aid `((account-id . ,aid)) '())))
-                   (cons 'ok (string-append "Logged in to codex"
-                                            (if aid (string-append " (account " (substring aid 0 (min 8 (string-length aid))) "…)") "")
-                                            ".")))
-                 (cons 'error (string-append "Codex token exchange failed (HTTP "
-                                             (number->string st) "): " (cdr res)))))))
+       (codex-exchange-code! ls code got-state got-cid))
       (else (cons 'error "Unsupported OAuth provider.")))))
 
-;; Parse query parameters from an HTTP request line or pasted callback URL.
+;; Finish a codex sign-in: take the client id the callback issued, trade the code for
+;; tokens, and keep them if the ID token names this client, attempt and account.
+(define (codex-exchange-code! ls code got-state got-cid)
+  (let* ((sent (ls-client-id ls))
+         (new? (string=? sent "dynamic_agent_client"))
+         (got (and (string? got-cid) (> (string-length got-cid) 0) got-cid))
+         (cid (cond
+                (new? (and got (not (string=? got sent)) got))
+                ((or (not got) (string=? got sent)) sent)
+                (else #f)))
+         (reg (or (auth-get "codex") '())))
+    (cond
+      ((not (equal? got-state (ls-state ls)))
+       (cons 'error "Codex sign-in: the state does not match this attempt. The result is rejected."))
+      ((not cid)
+       (cons 'error (if new?
+                        "Codex sign-in: the callback names no issued client, so the registration is incomplete. Paste the whole callback URL."
+                        "Codex sign-in: the callback names a client other than this registration. The result is rejected.")))
+      (else
+       ;; a registration is kept even if the exchange fails: the next attempt reuses it
+       (when new?
+         (auth-save! "codex" (codex-record (cons (cons 'client-id cid) reg))))
+       (let* ((res (auth-curl-sync "POST" *codex-token-url*
+                                   '(("Content-Type" . "application/x-www-form-urlencoded")
+                                     ("Accept" . "application/json"))
+                                   (string-append "grant_type=authorization_code"
+                                                  "&client_id=" (url-encode cid)
+                                                  "&code=" (url-encode code)
+                                                  "&code_verifier=" (url-encode (ls-verifier ls))
+                                                  "&redirect_uri=" (url-encode (ls-redirect-uri ls))
+                                                  "&resource=" (url-encode *codex-base-url*))
+                                   20))
+              (st (car res))
+              (obj (and (>= st 200) (< st 300) (json-parse-safe (cdr res))))
+              (claims (and (json-object? obj)
+                           (string? (json-alist-ref obj "access_token" #f))
+                           (codex-id-token-claims (json-alist-ref obj "id_token" #f) cid (ls-nonce ls))))
+              (sub (and claims (json-alist-ref claims "sub" #f)))
+              (email (and claims (json-alist-ref claims "email" #f)))
+              (known (sexp-ref reg 'subject #f)))
+         (cond
+           ((not (json-object? obj))
+            (cons 'error (string-append "Codex token exchange failed (HTTP " (number->string st) "): " (cdr res))))
+           ((not claims)
+            (cons 'error "Codex sign-in: the ID token does not name this issuer, client and attempt, or has expired. The result is rejected."))
+           ((and (not new?) known (not (equal? known sub)))
+            (cons 'error "Codex sign-in: this is another account than the one registered. The result is rejected."))
+           (else
+            (let ((rec (codex-record `((client-id . ,cid)
+                                       (host-id . ,(sexp-ref reg 'host-id ""))
+                                       (subject . ,sub)
+                                       ,@(if (string? email) `((email . ,email)) '()))
+                                     (codex-tokens #f obj))))
+              (auth-save! "codex" rec)
+              (if (codex-plan-granted? rec)
+                  (cons 'ok (string-append "Logged in to codex"
+                                           (if (string? email) (string-append " as " email) "") "."))
+                  (cons 'error "Signed in to codex, but use of the ChatGPT plan was not allowed. Run /login codex again and allow it."))))))))))
+
+;; Parse query parameters from an HTTP request line or pasted callback URL: the code,
+;; state, error and issued client id, each #f if absent.
 (define (extract-code-state-from-text text)
   (let* ((t (str-trim text))
          (qpos (str-index-of t "?"))
@@ -459,9 +603,10 @@
         (let* ((params (parse-query-string qs))
                (code (let ((p (assoc "code" params))) (and p (cdr p))))
                (st   (let ((p (assoc "state" params))) (and p (cdr p))))
-               (err  (let ((p (assoc "error" params))) (and p (cdr p)))))
-          (values code st err))
-        (values #f #f #f))))
+               (err  (let ((p (assoc "error" params))) (and p (cdr p))))
+               (cid  (let ((p (assoc "client_id" params))) (and p (cdr p)))))
+          (values code st err cid))
+        (values #f #f #f #f))))
 
 ;; Poll loopback listener for OAuth redirect.
 ;; Returns #f if still waiting, or (cons 'ok msg) / (cons 'error msg).
@@ -488,7 +633,7 @@
                          (req-line (if (pair? lines) (car lines) ""))
                          (parts (string-split req-line " "))
                          (target (if (>= (length parts) 2) (cadr parts) "")))
-                    (receive (code st err) (extract-code-state-from-text target)
+                    (receive (code st err cid) (extract-code-state-from-text target)
                       (cond
                         (err
                          (fd-write-all! cfd
@@ -501,7 +646,7 @@
                          (fd-write-all! cfd
                                         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<!doctype html><html><body style=\"font-family:monospace;background:#07060B;color:#EBE9F1;padding:2rem\"><h2>Logged in to collar</h2><p>You may close this tab and return to your terminal.</p></body></html>")
                          (fd-close! cfd)
-                         (login-exchange-code! ls code st))
+                         (login-exchange-code! ls code st cid))
                         (else
                          ;; Ignore favicon.ico or stray probe without closing listener
                          (fd-write-all! cfd "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
@@ -522,13 +667,13 @@
        (auth-save! "openrouter" `((type . "api-key") (key . ,t)))
        (cons 'ok "Saved OpenRouter API key to ~/.local/state/collar/auth.sexp."))
       (else
-       (receive (code st err) (extract-code-state-from-text t)
+       (receive (code st err cid) (extract-code-state-from-text t)
          (cond
            (err
             (login-abort! ls)
             (cons 'error (string-append "OAuth error: " err)))
            ((and (string? code) (> (string-length code) 0))
-            (login-exchange-code! ls code st))
+            (login-exchange-code! ls code st cid))
            ((> (string-length t) 6)
             (login-exchange-code! ls t (ls-state ls)))
            (else
@@ -654,11 +799,8 @@
 (define (builtin-models-for-provider prov)
   (cond
     ((string=? prov "codex")
-     (list (make-model-entry "codex" "gpt-5.4"           "GPT-5.4 (Codex)")
-           (make-model-entry "codex" "gpt-5.3-codex"     "GPT-5.3 Codex")
-           (make-model-entry "codex" "gpt-5.2-codex"     "GPT-5.2 Codex")
-           (make-model-entry "codex" "gpt-5.1-codex"     "GPT-5.1 Codex")
-           (make-model-entry "codex" "gpt-5.1-codex-mini" "GPT-5.1 Codex Mini")))
+     ;; the catalog of the signed-in account is the list; this is its stand-in until then
+     (list (make-model-entry "codex" "gpt-6.3-astra" "gpt-6.3-astra")))
     ((string=? prov "claude-code")
      (list (make-model-entry "claude-code" "claude-opus-4-6"       "Claude Opus 4.6")
            (make-model-entry "claude-code" "claude-opus-4-6[1m]"   "Claude Opus 4.6 (1M)")
@@ -1009,14 +1151,12 @@
                                           ("Accept" . "application/json")))))))
     ;; Codex (auth.sexp)
     (unless (or (hash-table-ref/default seen "codex" #f) (not (wanted? "codex")))
-      (receive (acc aid) (auth-resolve-codex!)
-        (when (and (string? acc) (> (string-length acc) 0))
+      (let ((acc (auth-resolve-codex!)))
+        (when acc
           (add-job! "codex" (catalog-spawn-curl "codex" 'codex
-                                        (string-append *codex-base-url* "/models?client_version=" *codex-client-version*)
-                                        (append `(("Authorization" . ,(string-append "Bearer " acc))
-                                                  ("originator" . "codex_cli_rs")
-                                                  ("Accept" . "application/json"))
-                                                (if aid `(("ChatGPT-Account-Id" . ,aid)) '())))))))
+                                        (string-append *codex-base-url* "/models")
+                                        `(("Authorization" . ,(string-append "Bearer " acc))
+                                          ("Accept" . "application/json")))))))
     ;; Claude Code (auth.sexp or claude CLI on PATH)
     (unless (or (hash-table-ref/default seen "claude-code" #f) (not (wanted? "claude-code")))
       (when (or (auth-get "claude-code") (auth-find-bin "claude"))

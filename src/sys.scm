@@ -1033,6 +1033,17 @@ static int collar_file_locked(const char *path) {
     return held;
 }
 
+/* Open path (0600, created if absent) and wait for an exclusive lock on it. Returns
+ * the descriptor, or -1. Closing the descriptor releases the lock. */
+static int collar_file_lock(const char *path) {
+    int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    while (flock(fd, LOCK_EX) < 0) {
+        if (errno != EINTR) { close(fd); return -1; }
+    }
+    return fd;
+}
+
 /* Start argv with the terminal this process has: the same process group, stdin, stdout
  * and stderr inherited. Returns its pid, or -1. The caller waits for it. */
 static int collar_proc_spawn_fg(const char *argv_blob, int argv_len, int argc) {
@@ -1471,6 +1482,11 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
 ;; #t while a job started by proc-spawn-detached still holds its log.
 (define (file-locked? path)
   (not (= 0 ((foreign-lambda int "collar_file_locked" nonnull-c-string) path))))
+
+;; Wait for an exclusive lock on path. Returns the descriptor that holds it, or -1.
+;; fd-close! releases it.
+(define (file-lock! path)
+  ((foreign-lambda int "collar_file_lock" nonnull-c-string) path))
 
 ;; #t only if this call created the directory (mode 0700): the atomic way to claim a name.
 (define (mkdir-new! path)
