@@ -49,9 +49,12 @@
 ;; A job is running while something holds its log, exited once rc exists, and lost if
 ;; neither is so (its supervisor was killed, or the machine went down).
 ;; wake is #f, or a string ("" or the -m note) when started with `collar bg -w / --wake`.
+;; The supervisor writes rc before it lets go of the log, so the lock is looked at first:
+;; rc read before it would miss a job that ends in between, and call it lost.
 (define (job-read id)
   (let* ((rc-path (job-path id "rc"))
          (wake-path (job-path id "wake"))
+         (locked? (file-locked? (job-path id "log")))
          (rc (string->number (or (job-file-line rc-path) "")))
          (t0 (file-mtime-ms (job-path id "cmd")))
          (t1 (and rc (file-mtime-ms rc-path)))
@@ -60,7 +63,7 @@
             (or (job-file-line (job-path id "cmd")) "")
             (string->number (or (job-file-line (job-path id "pid")) ""))
             (cond (rc 'exited)
-                  ((file-locked? (job-path id "log")) 'running)
+                  (locked? 'running)
                   (else 'lost))
             rc
             (and t0 (quotient t0 1000))
