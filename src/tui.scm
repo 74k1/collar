@@ -692,7 +692,7 @@
                       (tail? (drop lines hidden))
                       (else (take lines max-out))))
          (wrapped (drop-blank-tail
-                   (append-map (lambda (l) (wrap-text-with-ansi (theme-fg 'tool-out (close-sgr l)) inner))
+                   (append-map (lambda (l) (wrap-text-with-ansi (theme-fg 'tool-out (linkify-bare-urls (close-sgr l))) inner))
                                shown)))
          (count-row (and (> hidden 0)
                          (dim (if tail?

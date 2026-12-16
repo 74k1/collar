@@ -1231,7 +1231,7 @@
         (let loop ((j start))
           (if (or (>= j len)
                   (let ((c (string-ref text j)))
-                    (or (char-whitespace? c) (memv c '(#\< #\> #\" #\' #\` #\] #\) )))))
+                    (or (char-whitespace? c) (memv c '(#\< #\> #\" #\' #\` #\] #\) #\escape)))))
               ;; Trim trailing sentence punctuation
               (let trim ((e j))
                 (if (and (> e start)
@@ -1239,6 +1239,20 @@
                     (trim (- e 1))
                     (and (> e (+ start 8)) e)))
               (loop (+ j 1)))))))
+
+;; A line of command output with its bare http(s) URLs as OSC-8 links.
+(define (linkify-bare-urls line)
+  (if (not (str-contains? line "://"))
+      line
+      (let ((len (string-length line)))
+        (let loop ((i 0) (from 0) (acc '()))
+          (cond ((>= i len)
+                 (apply string-append (reverse (cons (substring line from len) acc))))
+                ((and (char=? (string-ref line i) #\h) (md-scan-bare-url line i))
+                 => (lambda (end)
+                      (let ((url (substring line i end)))
+                        (loop end end (cons (osc8-link url url) (cons (substring line from i) acc))))))
+                (else (loop (+ i 1) from acc)))))))
 
 (define (render-inline-md text)
   (let ((len (string-length text)))

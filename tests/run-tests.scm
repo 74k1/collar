@@ -2531,6 +2531,14 @@
                   (and (>= (length wrapped) 2)
                        (str-contains? (car wrapped) "\x1b]8;;\x07")
                        (str-prefix? "\x1b]8;;https://example.com/a/very/long/path\x07" (cadr wrapped)))))
+    (check-equal "a bare URL in command output becomes a link, without the full stop"
+                 (linkify-bare-urls "see https://example.com/x.")
+                 "see \x1b]8;;https://example.com/x\x07https://example.com/x\x1b]8;;\x07.")
+    (check-equal "a coloured URL in command output ends at the colour reset"
+                 (linkify-bare-urls "\x1b[34mhttps://a.example\x1b[0m")
+                 "\x1b[34m\x1b]8;;https://a.example\x07https://a.example\x1b]8;;\x07\x1b[0m")
+    (check-equal "a line of command output without a URL is left as it is"
+                 (linkify-bare-urls "no links: ftp, http, //") "no links: ftp, http, //")
     (check-equal "Kitty CSI 27u decodes to instant esc" (parse-kitty-csi "27u") 'esc)
     (check-equal "Kitty CSI 9;2u decodes to shift-tab" (parse-kitty-csi "9;2u") 'shift-tab)
     (check-equal "Kitty CSI 13;3u decodes to alt-enter" (parse-kitty-csi "13;3u") 'alt-enter)
