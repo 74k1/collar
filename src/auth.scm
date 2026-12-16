@@ -684,14 +684,17 @@
 ;;; ---------------------------------------------------------------------------
 
 ;; Model entry: (vector provider id name thinking-levels context-window thinking-mode default-level
-;;                      catalog-levels catalog-default)
+;;                      catalog-levels catalog-default images)
 ;; thinking-mode: 'default | 'effort | 'budget | 'none
+;; images: #t or #f as the catalog says, 'unknown when it does not say. Every claude-code
+;; model reads images.
 ;;
 ;; A thinking level is the word the provider's API defines, sent as it is. Two words are
 ;; collar's own: "off" (the way that API turns thinking off) and "default" (the field is
 ;; left out and the provider decides). A level that is a number is a budget in tokens.
 ;; `levels` and `default` are what a catalog said; settings may replace them.
-(define (make-model-entry prov id #!optional (name #f) (levels #f) (ctx #f) (thinking-mode 'default) (default #f))
+(define (make-model-entry prov id #!optional (name #f) (levels #f) (ctx #f) (thinking-mode 'default) (default #f)
+                          (images 'unknown))
   (let* ((ov (thinking-override prov id))
          (lv (cond (ov (car ov))
                    ((and (string? default) levels (member default levels)) levels)
@@ -703,7 +706,8 @@
                  (car lv))))
     (vector prov id (or name id) lv
             (or ctx (model-default-ctx-window id))
-            thinking-mode df levels default)))
+            thinking-mode df levels default
+            (if (equal? prov "claude-code") #t images))))
 
 (define (me-provider m)      (vector-ref m 0))
 (define (me-id m)            (vector-ref m 1))
@@ -712,6 +716,7 @@
 (define (me-ctx m)           (vector-ref m 4))
 (define (me-thinking-mode m) (vector-ref m 5))
 (define (me-default-level m) (vector-ref m 6))
+(define (me-images m)        (vector-ref m 9))
 
 (define (claude-5-model? id)
   (let ((lo (string-downcase id)))
@@ -910,8 +915,11 @@
                       (list-ref row 4)
                       'default))
               (df (and (>= (length row) 6) (valid-thinking-level? (list-ref row 5))
-                       (list-ref row 5))))
-         (make-model-entry prov id nm lv cx tm df))))
+                       (list-ref row 5)))
+              (im (if (and (>= (length row) 7) (memq (list-ref row 6) '(#t #f unknown)))
+                      (list-ref row 6)
+                      'unknown)))
+         (make-model-entry prov id nm lv cx tm df im))))
 
 (define (model-lookup-entry prov id)
   (let* ((cache (models-cache-load))
@@ -925,9 +933,6 @@
 (define (model-thinking-levels prov id)
   (me-levels (model-lookup-entry prov id)))
 
-(define (model-ctx-window prov id)
-  (me-ctx (model-lookup-entry prov id)))
-
 (define (claude-default-cached-model)
   (let ((c-entry (assoc "claude-code" (models-cache-load))))
     (and c-entry (list? (cdr c-entry)) (pair? (cdr c-entry))
@@ -938,7 +943,7 @@
   (let* ((cur (models-cache-load))
          (serialized (map (lambda (m)
                             (list (me-id m) (me-name m) (me-ctx m)
-                                  (vector-ref m 7) (me-thinking-mode m) (vector-ref m 8)))
+                                  (vector-ref m 7) (me-thinking-mode m) (vector-ref m 8) (me-images m)))
                           entries))
          (next (cons (cons prov serialized)
                      (filter (lambda (p) (not (equal? (car p) prov))) cur)))
@@ -1235,6 +1240,20 @@
 
 ;; The thinking stops a catalog row declares and the level the model starts at, as
 ;; (levels . default), or #f where the row says nothing. Their "none" is collar's "off".
+;; Whether a catalog row says the model reads images: #t, #f, or 'unknown. Anthropic
+;; says it in "capabilities", OpenRouter in "architecture", codex in the row; OpenAI's
+;; /v1/models and the servers that copy it do not say.
+(define (catalog-row-images row)
+  (let* ((cap (json-alist-ref row "capabilities" #f))
+         (img (and (json-object? cap) (json-alist-ref cap "image_input" #f)))
+         (arch (json-alist-ref row "architecture" #f))
+         (mods (or (and (json-object? arch) (json-alist-ref arch "input_modalities" #f))
+                   (json-alist-ref row "input_modalities" #f))))
+    (cond
+      ((json-object? img) (eq? (json-alist-ref img "supported" #f) #t))
+      ((vector? mods) (if (member "image" (vector->list mods)) #t #f))
+      (else 'unknown))))
+
 (define (catalog-row-thinking kind row)
   (let* ((off (lambda (l) (if (equal? l "none") "off" l)))
          (th
@@ -1326,7 +1345,7 @@
                                     #t)
                                 (let ((th (catalog-row-thinking kind row)))
                                   (make-model-entry prov id nm (and th (car th)) (and (number? ctx) ctx)
-                                                    'default (and th (cdr th))))))))
+                                                    'default (and th (cdr th)) (catalog-row-images row)))))))
                   (vector->list arr)))))))))
 
 ;; Pump one background job. Returns #f while it runs, then everything it printed

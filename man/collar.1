@@ -733,6 +733,10 @@ The image is sent if its marker is still in the text.
 It enters the transcript as a native image block, so the model can remove it
 again.
 An image may be 5 MB at most.
+If the model list says the current model reads no images, a row under the images
+says so, also after a model switch.
+Anthropic, OpenRouter and codex say which models read images; OpenAI's model
+list and the servers that copy it do not, and get no row.
 .Ss Pastes
 Ten lines or a thousand characters pasted at once stand in the prompt as one
 note,
@@ -976,6 +980,21 @@ mode 0600, keeping
 .Pa transcript.json
 flat and provider-native.
 One JSON object per line: a turn, or a move of the head.
+.It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /events.jsonl
+What the harness did, mode 0600, one JSON object per line with
+.Li ts
+(seconds since the epoch) and
+.Li event :
+.Li request
+(provider, model, thinking, tokens, cost),
+.Li command
+(call id, command with stored secrets replaced by their names, exit status, milliseconds, bytes of output),
+.Li snapshot
+(Git tree IDs before and after a command), or
+.Li move
+(a move in
+.Li /tree ) .
+Collar only appends to it, never reads it, and never sends it to the model.
 Each step appends one line; collar writes the whole file only to convert or
 repair it.
 A session from before 0.6.0 has

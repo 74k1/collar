@@ -3816,15 +3816,24 @@
          (editor-insert! (ts-editor ts) marker)
          (ts-dirty?-set! ts #t))))))
 
+;; One row per image in the prompt, and one more when the model's catalog says it
+;; reads no images. The row follows a model switch, so it shows before enter.
 (define (render-image-rows ts width)
-  (let ((text (ed-text (ts-editor ts))))
-    (filter-map (lambda (im)
-                  (and (str-contains? text (vector-ref im 0))
-                       (truncate-to-width
-                        (string-append (gutter-pad) (theme-fg 'accent "▣") " " (theme-fg 'muted (vector-ref im 0))
-                                       " " (theme-fg 'dim (vector-ref im 2)))
-                        width "…")))
-                (reverse (cdr (ts-images ts))))))
+  (let* ((text (ed-text (ts-editor ts)))
+         (rows (filter-map (lambda (im)
+                             (and (str-contains? text (vector-ref im 0))
+                                  (truncate-to-width
+                                   (string-append (gutter-pad) (theme-fg 'accent "▣") " " (theme-fg 'muted (vector-ref im 0))
+                                                  " " (theme-fg 'dim (vector-ref im 2)))
+                                   width "…")))
+                           (reverse (cdr (ts-images ts)))))
+         (ss (ts-session ts)))
+    (if (and (pair? rows) ss (eq? (me-images (ss-model-entry ss)) #f))
+        (append rows
+                (list (truncate-to-width
+                       (string-append (gutter-pad) (theme-fg 'warning (string-append (ss-model ss) " reads no images")))
+                       width "…")))
+        rows)))
 
 ;; Ctrl+V pastes the text on the clipboard as the terminal would paste it. When the
 ;; clipboard holds an image and no text, the image becomes a file and is attached.
@@ -4161,6 +4170,11 @@
            ;; 'after snapshot for a completed tool call
            (when (and t-item (> (vector-length t-item) 13))
              (vector-set! t-item 12 result)
+             (when (and (ts-session ts) (string? (vector-ref t-item 11)))
+               (session-log-event! (ss-dir (ts-session ts)) "snapshot"
+                                   `(("call_id" . ,(or (vector-ref t-item 1) 'null))
+                                     ("before" . ,(vector-ref t-item 11))
+                                     ("after" . ,result))))
              (when (equal? (vector-ref t-item 11) result)
                (vector-set! t-item 13 '())))
            (when (not (equal? latest result))
@@ -5137,7 +5151,7 @@
          (meter
           (if (not ss)
               '()
-              (let* ((win (or (ss-ctx-window ss) 0))
+              (let* ((win (or (me-ctx (ss-model-entry ss)) 0))
                      (ctx-tok (ss-context-tokens ss))
                      ;; A request that went through shows the window is at least that big
                      (pct (if (and (> win 0) (<= ctx-tok win)) (* (/ ctx-tok win) 100.0) 0.0))

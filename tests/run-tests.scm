@@ -28,10 +28,13 @@
 ;; The leash style is the default; buckle, heel, and choker have their own tests.
 (set-style! 'leash)
 
-;; Nothing below reads or writes your own settings, state or data.
+;; Nothing below reads or writes your own settings, state or data, nor reads what a
+;; collar these tests run under exports into its shell.
 (define *test-tmp*
   (let* ((root (or (get-environment-variable "TMPDIR") "/tmp"))
          (tmp (make-pathname root (string-append "collar-test-" (number->string (sys-getpid))))))
+    (for-each (lambda (p) (when (str-prefix? "COLLAR_" (car p)) (unset-environment-variable! (car p))))
+              (get-environment-variables))
     (mkdir-p-mode! tmp #o700)
     (set-environment-variable! "XDG_CONFIG_HOME" (make-pathname tmp "xdg-config"))
     (set-environment-variable! "XDG_STATE_HOME" (make-pathname tmp "xdg-state"))
@@ -864,6 +867,24 @@
                            "{\"id\":\"claude-b\",\"capabilities\":{\"effort\":{\"supported\":true,\"low\":{\"supported\":true}},"
                            "\"thinking\":{\"supported\":true,\"types\":{\"adaptive\":{\"supported\":false},\"enabled\":{\"supported\":true},\"disabled\":{\"supported\":true}}}}}]}")))
                    '(("default" "between_tools" "low" "high") ("default" "off")))
+      (check-equal "images: each catalog's way of saying it, and unknown when it does not"
+                   (map me-images
+                        (append
+                         (catalog-parse-output "anthropic" 'anthropic
+                           "{\"data\":[{\"id\":\"c-a\",\"capabilities\":{\"image_input\":{\"supported\":true}}},{\"id\":\"c-b\",\"capabilities\":{\"image_input\":{\"supported\":false}}}]}")
+                         (catalog-parse-output "openrouter" 'openrouter
+                           "{\"data\":[{\"id\":\"o/a\",\"architecture\":{\"input_modalities\":[\"text\",\"image\"]}},{\"id\":\"o/b\",\"architecture\":{\"input_modalities\":[\"text\"]}}]}")
+                         (catalog-parse-output "local" 'openai "{\"data\":[{\"id\":\"m\"}]}")))
+                   '(#t #f #t #f unknown))
+      (check-true "images: every claude-code model reads them"
+                  (eq? (me-images (make-model-entry "claude-code" "claude-x")) #t))
+      (models-cache-save! "openrouter"
+                          (catalog-parse-output "openrouter" 'openrouter
+                            "{\"data\":[{\"id\":\"o/b\",\"architecture\":{\"input_modalities\":[\"text\"]}}]}"))
+      (check-equal "images: the model cache keeps what the catalog said"
+                   (list (me-images (model-lookup-entry "openrouter" "o/b"))
+                         (me-images (model-lookup-entry "openrouter" "o/none")))
+                   '(#f unknown))
       (models-used-write! '())
       (model-used-put! "codex" "gpt-t" "high")
       (check-equal "a model remembers the level chosen for it" (model-used-level "codex" "gpt-t") "high")
@@ -2427,6 +2448,17 @@
       (check-equal "a command finds it in its environment, and the model gets the name"
                    (shell-job-format-result sj session 1)
                    "token=[secret TOKEN]\n\n[exit 0]"))
+    (let* ((sj (shell-job-start! "call_1" "sh" "echo hunter2-hunter2; exit 3" 10 '())))
+      (let wait () (unless (shell-job-pump! sj) (sleep-ms 20) (wait)))
+      (shell-job-format-result sj session 2)
+      (let* ((lines (filter (lambda (l) (> (string-length l) 0))
+                            (str-split-lines (read-file-string (make-pathname session "events.jsonl")))))
+             (ev (json-parse (last lines))))
+        (check-equal "a finished command adds one line to events.jsonl" (length lines) 2)
+        (check-equal "with its call id" (json-alist-ref ev "call_id" #f) "call_1")
+        (check-equal "and exit status" (json-alist-ref ev "exit" #f) 3)
+        (check-equal "the logged command loses a secret's value"
+                     (json-alist-ref ev "command" #f) "echo [secret TOKEN]; exit 3")))
     (set-environment-variable! "COLLAR_SESSION" session)
     (set-environment-variable! "COLLAR_UI" "0")
     (check-equal "a secret that is stored needs no asking" (secret-main '("TOKEN")) 0)

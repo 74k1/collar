@@ -119,6 +119,16 @@
 
 ;; Save the retained output in $COLLAR_SESSION/logs/ if it exceeds the inline limit.
 ;; What the model gets never holds a secret of the session: see secret.scm.
+;; One line in $COLLAR_SESSION/events.jsonl: what the harness did, in order.
+;; Append-only and never read back by collar or sent to the model, so an
+;; edit to it changes nothing. A failed write loses the line, not the turn.
+(define (session-log-event! session-dir event fields)
+  (handle-exceptions _ #f
+    (file-append! (make-pathname session-dir "events.jsonl")
+                  (string-append
+                   (json->string (cons (cons "ts" (now-epoch)) (cons (cons "event" event) fields)))
+                   "\n"))))
+
 (define (shell-job-format-result sj session-dir cmd-seq #!optional (extra-secrets '()))
   (let* ((all-secrets (append extra-secrets (secrets-read session-dir)))
          (raw (secrets-redact (shell-job-output-string sj) all-secrets))
@@ -139,6 +149,13 @@
           (if (sj-timed-out? sj)
               (string-append "\n[timed out after " (number->string (sj-timeout-s sj)) "s; exit " (number->string code) "]")
               (string-append "\n[exit " (number->string code) "]"))))
+    (session-log-event! session-dir "command"
+                        `(("call_id" . ,(or (sj-call-id sj) 'null))
+                          ("command" . ,(secrets-redact (sj-command sj) all-secrets))
+                          ("exit" . ,code)
+                          ("timed_out" . ,(if (sj-timed-out? sj) #t #f))
+                          ("ms" . ,(- (now-ms) (sj-start-ms sj)))
+                          ("bytes" . ,(sj-total-bytes sj))))
     (string-append body status-line)))
 
 ;;; ---------------------------------------------------------------------------
@@ -166,7 +183,7 @@
                       context-tokens total-in total-cached total-out total-cost
                       cmd-seq interactive? name named? created budget
                       forked-from tree-head tree-next-id tree-nodes tree-pending tree-edited? prev-tree-head
-                      ctx-window moved?)
+                      model-entry moved?)
   session-state?
   (dir             ss-dir)
   (transcript-path ss-transcript-path)
@@ -201,7 +218,7 @@
   (tree-pending    ss-tree-pending    ss-tree-pending-set!)
   (tree-edited?    ss-tree-edited?    ss-tree-edited?-set!)
   (prev-tree-head  ss-prev-tree-head  ss-prev-tree-head-set!)
-  (ctx-window      ss-ctx-window      ss-ctx-window-set!)    ;; tokens, as the model catalog gives them
+  (model-entry     ss-model-entry     ss-model-entry-set!)   ;; the catalog's entry for the model: window, images
   (moved?          ss-moved?          ss-moved?-set!))       ;; /tree moved the conversation; the next prompt says so
 
 (define (session-over-budget? ss)
@@ -315,7 +332,7 @@
                           (cfg-shell cfg) (now-ms) 0 (vector) #f (vector)
                           0 0 0 0 0.0
                           0 interactive? "" #f (now-epoch) (cfg-budget cfg)
-                          #f 0 1 '() #f #f 0 (model-ctx-window provider model) #f))))
+                          #f 0 1 '() #f #f 0 (model-lookup-entry provider model) #f))))
 
 ;; Strip provider/model-bound thinking signatures when changing model or provider mid-session.
 (define (strip-anthropic-thinking-blocks items-vec)
@@ -346,7 +363,7 @@
       (ss-provider-set! ss provider)
       (ss-extra-headers-set! ss extra-hdrs)
       (ss-thinking-set! ss (cfg-resolve-thinking! cfg provider model))
-      (ss-ctx-window-set! ss (model-ctx-window provider model))
+      (ss-model-entry-set! ss (model-lookup-entry provider model))
       (cond
         ((and (not (eq? (proto-schema-family old-proto) (proto-schema-family proto)))
               (> (vector-length (ss-items-vec ss)) 0))
@@ -492,7 +509,7 @@
                                           0 0 0 0 0.0
                                           0 interactive? (meta-str meta "name") (eq? (json-alist-ref meta "named" #f) #t)
                                           (meta-int meta "created" (now-epoch)) (cfg-budget cfg)
-                                          ff 0 1 '() #f #f 0 (model-ctx-window provider model) #f)))
+                                          ff 0 1 '() #f #f 0 (model-lookup-entry provider model) #f)))
              (ss-context-tokens-set! ss (meta-int meta "context" 0))
              (ss-total-in-set! ss (meta-int meta "in" 0))
              (ss-total-cached-set! ss (meta-int meta "cached" 0))
@@ -875,6 +892,7 @@
            (ss-tree-edited?-set! ss #f)
            (ss-tree-head-set! ss target-id)
            (ss-moved?-set! ss #t)
+           (session-log-event! (ss-dir ss) "move" `(("node" . ,target-id)))
            (ss-context-tokens-set! ss 0)
            (session-write-transcript! ss)
            (if (not (eq? adapted items))
@@ -1298,6 +1316,13 @@
       (ss-total-cached-set! ss (+ (ss-total-cached ss) ca-t))
       (ss-total-out-set! ss (+ (ss-total-out ss) out-t))
       (ss-total-cost-set! ss (+ (ss-total-cost ss) cost))
+      (session-log-event! (ss-dir ss) "request"
+                          `(("provider" . ,(ss-provider ss))
+                            ("model" . ,(ss-model ss))
+                            ("thinking" . ,(or (ss-thinking ss) 'null))
+                            ("in" . ,in-t) ("cached" . ,ca-t) ("out" . ,out-t)
+                            ("cost" . ,cost)
+                            ("ok" . ,(if ok? #t #f))))
       ;; A failed completion can cost tokens without adding a transcript item.
       (unless ok? (session-write-meta! ss)))))
 
