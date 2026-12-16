@@ -10,6 +10,8 @@
   writeText,
   collarCore,
   name ? "collar",
+  # More names for the same command, links to it in bin/, such as [ "cl" "lsh" ].
+  aliases ? [ ],
   shell ? "bash",
   settings ? {
     spinner = "random";
@@ -30,6 +32,9 @@
 
 assert lib.assertMsg (builtins.match "[a-zA-Z][a-zA-Z0-9_-]*" name != null)
   "collar: name must be a command name (letters, digits, _ or -), got \"${name}\"";
+assert lib.assertMsg
+  (builtins.all (a: builtins.isString a && builtins.match "[a-zA-Z][a-zA-Z0-9_-]*" a != null && a != name) aliases)
+  "collar: aliases must be command names other than name (letters, digits, _ or -)";
 assert lib.assertMsg (builtins.isString shell && shell != "")
   "collar: shell must be a non-empty string";
 
@@ -135,6 +140,7 @@ stdenv.mkDerivation {
     runHook preInstall
     mkdir -p "$out/bin"
     install -m 0755 "${name}" "$out/bin/${name}"
+    ${lib.concatMapStringsSep "\n" (a: ''ln -s "${name}" "$out/bin/${a}"'') aliases}
     runHook postInstall
   '';
 

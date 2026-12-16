@@ -22,7 +22,11 @@
         rec {
           collar-core = pkgs.callPackage ./nix/collar.nix { };
           # /settings can select difftastic to draw a file's patch.
-          collar = self.lib.mkCollar { inherit pkgs; extraShellPackages = [ pkgs.difftastic ]; };
+          collar = self.lib.mkCollar {
+            inherit pkgs;
+            aliases = [ "cl" "lsh" ];
+            extraShellPackages = [ pkgs.difftastic ];
+          };
           default = collar;
         });
 
@@ -66,6 +70,7 @@
           collar-package-configured = self.lib.mkCollar {
             inherit pkgs;
             name = "fh";
+            aliases = [ "f" ];
             shell = "nu";
             extraShellPackages = [ pkgs.nushell ];
             settings = {

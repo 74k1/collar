@@ -19,6 +19,7 @@
 
             # Every argument is optional; these are the defaults.
             name = "collar"; # binary name + ANSI Shadow logo
+            aliases = [ ]; # more names for it in bin/, such as [ "cl" "lsh" ]
             shell = "bash"; # single shell tool: "bash", "nu", "zsh", "sh"
 
             settings = {

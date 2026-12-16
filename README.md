@@ -172,7 +172,7 @@ If a shell command runs `collar -p`, the child gets its own transcript and meter
 ## Build
 
 ```sh
-nix build path:.                     # the package: result/bin/collar and its man page
+nix build path:.                     # the package: result/bin/collar (also cl and lsh) and its man page
 nix flake check -L path:.            # unit and mock-API tests, PTY smoke test, time to first frame
 nix develop path:. -c make test      # the same tests in a shell with the compiler
 ```
