@@ -1556,7 +1556,7 @@
                   egress-gate egress-allowed tool-delta-job active-diff-file
                   last-tps last-frame-ms
                   ;; /resume panel, cross-directory resume prompt, and /tree panel
-                  resume-panel dir-prompt tree-panel)
+                  resume-panel dir-prompt tree-panel held-model)
   tui-state?
   (cfg                ts-cfg)
   (cols               ts-cols               ts-cols-set!)
@@ -1643,7 +1643,8 @@
   (last-frame-ms      ts-last-frame-ms      ts-last-frame-ms-set!)  ;; flonum render duration in ms
   (resume-panel       ts-resume-panel       ts-resume-panel-set!)   ;; #f | resume-panel-state
   (dir-prompt         ts-dir-prompt         ts-dir-prompt-set!)     ;; #f | #(dir cwd exists? index)
-  (tree-panel         ts-tree-panel         ts-tree-panel-set!))    ;; #f | tree-panel-state
+  (tree-panel         ts-tree-panel         ts-tree-panel-set!)     ;; #f | tree-panel-state
+  (held-model         ts-held-model         ts-held-model-set!))    ;; #f | (prov id thinking save?) chosen during a turn
 
 (define (tui-state-new cfg cols rows branch)
   (make-tui-state cfg cols rows branch
@@ -1664,7 +1665,7 @@
                   #f '() (cons 0 '()) #f #f #f
                   #t 'clear #f #f '() #f '() #f #f
                   #f 0.0
-                  #f #f #f))
+                  #f #f #f #f))
 
 ;; Notes: a few words at the bottom right of the transcript, on no ground of their own,
 ;; that go away by themselves. The newest is the lowest. flash-msg holds them as
@@ -3762,6 +3763,7 @@
           (ts-patch-job-set! ts (cons (shell-job-start! "patch" "sh" cmd 10 '()) next)))))))
 
 (define (tui-start-llm-turn! ts)
+  (tui-apply-held-model! ts)
   (tui-run-begin! ts)
   (let ((ss (tui-ensure-session! ts)))
     (session-ingest-child-costs! ss)
@@ -3948,7 +3950,23 @@
 
 ;; `thinking` is a level chosen for this model now, which the model then remembers, or
 ;; #f for the level the model has already.
+;; During a turn the transcript holds a call whose result is not in yet, and the next
+;; reply comes in the format of the model that runs. So a model chosen then is held,
+;; and runs from the next request on, or from the end of the turn.
 (define (tui-apply-model! ts prov id thinking save?)
+  (if (eq? (ts-phase ts) 'idle)
+      (tui-switch-model! ts prov id thinking save?)
+      (begin
+        (ts-held-model-set! ts (list prov id thinking save?))
+        (tui-flash! ts (string-append "model · " id " · from the next request") 2000))))
+
+(define (tui-apply-held-model! ts)
+  (let ((h (ts-held-model ts)))
+    (when h
+      (ts-held-model-set! ts #f)
+      (apply tui-switch-model! ts h))))
+
+(define (tui-switch-model! ts prov id thinking save?)
   (let ((cfg (ts-cfg ts)))
     (unless (and (not thinking) (equal? prov (cfg-provider cfg)) (equal? id (cfg-model cfg)))
       (cfg-thinking-set! cfg thinking))
@@ -5961,6 +5979,8 @@
               (resize-due-ms #f))
           (let loop ()
             (unless (or (ts-quit? ts) (positive? (tty-exit-signal)))
+              (when (and (ts-held-model ts) (eq? (ts-phase ts) 'idle))
+                (tui-apply-held-model! ts))
               (let ((nfds 0))
                 (define (add-poll-fd! fd)
                   (when (and (>= fd 0) (< nfds max-fds))
