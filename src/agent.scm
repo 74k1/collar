@@ -201,7 +201,7 @@
                       context-tokens total-in total-cached total-out total-cost
                       cmd-seq interactive? name named? created budget
                       forked-from tree-head tree-next-id tree-nodes tree-pending tree-edited? prev-tree-head
-                      model-entry moved?)
+                      model-entry moved? base-url-given)
   session-state?
   (dir             ss-dir)
   (transcript-path ss-transcript-path)
@@ -237,7 +237,9 @@
   (tree-edited?    ss-tree-edited?    ss-tree-edited?-set!)
   (prev-tree-head  ss-prev-tree-head  ss-prev-tree-head-set!)
   (model-entry     ss-model-entry     ss-model-entry-set!)   ;; the catalog's entry for the model: window, images
-  (moved?          ss-moved?          ss-moved?-set!))       ;; /tree moved the conversation; the next prompt says so
+  (moved?          ss-moved?          ss-moved?-set!)        ;; /tree moved the conversation; the next prompt says so
+  ;; The base URL the operator gave, or #f for the provider's own: meta.json keeps it for -c
+  (base-url-given  ss-base-url-given  ss-base-url-given-set!))
 
 (define (session-over-budget? ss)
   (let ((b (ss-budget ss)))
@@ -350,7 +352,8 @@
                           (cfg-shell cfg) (now-ms) 0 (vector) #f (vector)
                           0 0 0 0 0.0
                           0 interactive? "" #f (now-epoch) (cfg-budget cfg)
-                          #f 0 1 '() #f #f 0 (model-lookup-entry provider model) #f))))
+                          #f 0 1 '() #f #f 0 (model-lookup-entry provider model) #f
+                          (cfg-base-url cfg)))))
 
 ;; Strip provider/model-bound thinking signatures when changing model or provider mid-session.
 (define (strip-anthropic-thinking-blocks items-vec)
@@ -380,6 +383,7 @@
       (ss-api-key-set! ss api-key)
       (ss-provider-set! ss provider)
       (ss-extra-headers-set! ss extra-hdrs)
+      (ss-base-url-given-set! ss (cfg-base-url cfg))
       (ss-thinking-set! ss (cfg-resolve-thinking! cfg provider model))
       (ss-model-entry-set! ss (model-lookup-entry provider model))
       (cond
@@ -454,6 +458,7 @@
           ("created" . ,(ss-created ss)) ("updated" . ,(now-epoch)) ("turns" . ,(ss-turn-count ss))
           ("context" . ,(ss-context-tokens ss)) ("in" . ,(ss-total-in ss)) ("cached" . ,(ss-total-cached ss))
           ("out" . ,(ss-total-out ss)) ("usd" . ,(ss-total-cost ss)))
+        (if (string? (ss-base-url-given ss)) `(("baseUrl" . ,(ss-base-url-given ss))) '())
         (let ((ff (ss-forked-from ss)))
           (if (and (string? ff) (> (string-length ff) 0))
               `(("forkedFrom" . ,ff))
@@ -493,20 +498,22 @@
       (else
        (car (or (find (lambda (e) (string=? (meta-str (cdr e) "cwd") cwd)) all) (car all)))))))
 
-;; Open a stored session with the provider and model it last ran, unless the command
-;; line named one. If the wire format changed since (another provider), the transcript
-;; is converted the way a model switch does it.
+;; Open a stored session with the provider, model and base URL it last ran, unless the
+;; command line named one. If the wire format changed since (another provider), the
+;; transcript is converted the way a model switch does it.
 (define (session-load! cfg dir interactive?)
   (let* ((meta (session-read-meta dir))
          (_ (when meta
-              (let ((sp (meta-str meta "provider")) (sm (meta-str meta "model")))
+              (let ((sp (meta-str meta "provider")) (sm (meta-str meta "model"))
+                    (su (let ((u (meta-str meta "baseUrl"))) (and (> (string-length u) 0) u))))
                 (if (cfg-model-named? cfg)
                     (cfg-model-named?-set! cfg #f)
                     (unless (or (string=? sp "") (string=? sm "")
-                                (and (equal? sp (cfg-provider cfg)) (equal? sm (cfg-model cfg))))
+                                (and (equal? sp (cfg-provider cfg)) (equal? sm (cfg-model cfg))
+                                     (or (not su) (equal? su (cfg-base-url cfg)))))
                       (cfg-provider-set! cfg sp)
                       (cfg-model-set! cfg sm)
-                      (cfg-base-url-set! cfg #f)
+                      (cfg-base-url-set! cfg su)
                       (cfg-thinking-set! cfg #f))))))
          (tpath (make-pathname dir "transcript.json"))
          (raw (read-file-string tpath))
@@ -527,7 +534,8 @@
                                           0 0 0 0 0.0
                                           0 interactive? (meta-str meta "name") (eq? (json-alist-ref meta "named" #f) #t)
                                           (meta-int meta "created" (now-epoch)) (cfg-budget cfg)
-                                          ff 0 1 '() #f #f 0 (model-lookup-entry provider model) #f)))
+                                          ff 0 1 '() #f #f 0 (model-lookup-entry provider model) #f
+                                          (cfg-base-url cfg))))
              (ss-context-tokens-set! ss (meta-int meta "context" 0))
              (ss-total-in-set! ss (meta-int meta "in" 0))
              (ss-total-cached-set! ss (meta-int meta "cached" 0))
@@ -962,7 +970,8 @@
                    ("in" . ,(meta-int meta "in" 0))
                    ("cached" . ,(meta-int meta "cached" 0))
                    ("out" . ,(meta-int meta "out" 0))
-                   ("usd" . ,(let ((v (json-alist-ref meta "usd" 0.0))) (if (number? v) v 0.0))))))
+                   ("usd" . ,(let ((v (json-alist-ref meta "usd" 0.0))) (if (number? v) v 0.0)))
+                   ("baseUrl" . ,(meta-str meta "baseUrl")))))
            (write-file-atomic! (make-pathname new-dir "transcript.json") raw-t #o600)
            (when raw-tree
              (write-file-atomic! (make-pathname new-dir tree-name) raw-tree #o600))
@@ -1005,7 +1014,8 @@
                    ("in" . 0)
                    ("cached" . 0)
                    ("out" . 0)
-                   ("usd" . 0.0))))
+                   ("usd" . 0.0)
+                   ("baseUrl" . ,(or (ss-base-url-given ss) "")))))
            (write-file-atomic! (make-pathname new-dir "transcript.json")
                                (string-append (json->pretty-string `(("items" . ,adapted))) "\n") #o600)
            (write-file-atomic! (make-pathname new-dir "tree.jsonl")

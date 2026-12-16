@@ -2348,6 +2348,26 @@
       (check-equal "and only for the session that command line opens" (cfg-model-named? cfg) #f)
       (cfg-provider-set! cfg prov)
       (cfg-model-set! cfg model))
+    (let ((prov (cfg-provider cfg)) (model (cfg-model cfg)) (url (cfg-base-url cfg)) (th (cfg-thinking cfg)))
+      (cfg-base-url-set! cfg "http://127.0.0.1:9/v1")
+      (let ((ss (session-create! cfg #f)))
+        (session-append-user! ss "hi")
+        (cfg-base-url-set! cfg #f)
+        (check-equal "a resumed session runs against the base URL it was given"
+                     (ss-base-url (session-load! cfg (ss-dir ss) #t)) "http://127.0.0.1:9/v1"))
+      (let ((ss (session-create! cfg #f)))
+        (session-append-user! ss "hi")
+        (check-equal "and only one that was given is kept"
+                     (json-alist-ref (session-read-meta (ss-dir ss)) "baseUrl" #f) "http://127.0.0.1:9/v1")
+        (cfg-base-url-set! cfg #f)
+        (session-refresh-endpoint! ss cfg)
+        (session-write-meta! ss)
+        (check-equal "a session switched to the provider's own URL keeps none"
+                     (json-alist-ref (session-read-meta (ss-dir ss)) "baseUrl" #f) #f))
+      (cfg-provider-set! cfg prov)
+      (cfg-model-set! cfg model)
+      (cfg-base-url-set! cfg url)
+      (cfg-thinking-set! cfg th))
     (let ((ss (session-create! cfg #f)))
       (session-append-user! ss "hi")
       (check-equal "with no edit pending there is nothing to go back to" (vector-length (ss-prev-items-vec ss)) 0)
@@ -2603,6 +2623,24 @@
         (check-equal "and exit status" (json-alist-ref ev "exit" #f) 3)
         (check-equal "the logged command loses a secret's value"
                      (json-alist-ref ev "command" #f) "echo [secret TOKEN]; exit 3")))
+    (let ((sj (shell-job-start! "t" "sh" "(sleep 1 &); exit 3" 10 '())))
+      (let wait () (unless (shell-job-pump! sj) (sleep-ms 20) (wait)))
+      (check-equal "a command keeps its exit status while something it started holds its output"
+                   (sj-exit-code sj) 3))
+    (check-equal "a call's timeout is a number or a string of one, held to 1..86400, else the default"
+                 (map (lambda (v) (tool-call-timeout `(("command" . "x") ("timeout_s" . ,v)) 77))
+                      (list 30 30.2 "45" 0 -5 'null "soon" 1e9))
+                 '(30 31 45 77 77 77 77 86400))
+    (check-equal "a call without a timeout gets the default" (tool-call-timeout '(("command" . "x")) 77) 77)
+    (check-equal "a command that is not a string runs nothing"
+                 (map tool-call-command (list '(("command" . "ls")) '(("command" . #("ls"))) '()))
+                 '("ls" "" ""))
+    (let ((sj (shell-job-start! "t" "sh" "sleep 30" 10 '())))
+      (sleep-ms 50)
+      (shell-job-abort! sj)
+      (check-true "a command that is stopped is reaped, not left a zombie"
+                  (or (not (directory-exists? "/proc/self"))
+                      (not (directory-exists? (string-append "/proc/" (number->string (sj-pid sj))))))))
     (set-environment-variable! "COLLAR_SESSION" session)
     (set-environment-variable! "COLLAR_UI" "0")
     (check-equal "a secret that is stored needs no asking" (secret-main '("TOKEN")) 0)
@@ -2623,24 +2661,6 @@
               ((pair? reqs)
                (let ((req (make-pathname (asks-dir session) (car reqs))))
                  (check-equal "the request names the secret and says why" (read-file-string req) "NEWKEY\nfor the registry\n")
-    (let ((sj (shell-job-start! "t" "sh" "(sleep 1 &); exit 3" 10 '())))
-      (let wait () (unless (shell-job-pump! sj) (sleep-ms 20) (wait)))
-      (check-equal "a command keeps its exit status while something it started holds its output"
-                   (sj-exit-code sj) 3))
-    (check-equal "a call's timeout is a number or a string of one, held to 1..86400, else the default"
-                 (map (lambda (v) (tool-call-timeout `(("command" . "x") ("timeout_s" . ,v)) 77))
-                      (list 30 30.2 "45" 0 -5 'null "soon" 1e9))
-                 '(30 31 45 77 77 77 77 86400))
-    (check-equal "a call without a timeout gets the default" (tool-call-timeout '(("command" . "x")) 77) 77)
-    (check-equal "a command that is not a string runs nothing"
-                 (map tool-call-command (list '(("command" . "ls")) '(("command" . #("ls"))) '()))
-                 '("ls" "" ""))
-    (let ((sj (shell-job-start! "t" "sh" "sleep 30" 10 '())))
-      (sleep-ms 50)
-      (shell-job-abort! sj)
-      (check-true "a command that is stopped is reaped, not left a zombie"
-                  (or (not (directory-exists? "/proc/self"))
-                      (not (directory-exists? (string-append "/proc/" (number->string (sj-pid sj))))))))
                  (secret-store! session "NEWKEY" "s3cr3t-value")
                  (tui-secret-answer! req "ok")))
               ((< n 240) (sleep-ms 25) (wait (+ n 1)))

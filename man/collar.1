@@ -106,7 +106,8 @@ anywhere.
 .Ar id
 is a session id, the tail of one, a session name, or the absolute path to a
 session directory.
-The session runs with the provider and model it last ran, unless
+The session runs with the provider and model it last ran, and with the base URL
+if one was given, unless
 .Fl -provider ,
 .Fl -model
 or
@@ -121,9 +122,9 @@ it asks which session.
 .It Fl m , -model Ar id
 The model.
 .It Fl -provider Ar name
-One of
 A model or base URL from the configuration file or the environment is used
 only with the provider it was given for.
+One of
 .Cm anthropic ,
 .Cm openrouter ,
 .Cm openai ,
@@ -1053,7 +1054,8 @@ A session from before 0.6.0 has
 .Pa tree.json
 instead; collar converts it when the session loads.
 .It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /meta.json
-The session's name, whether you set it, the directory, model and totals.
+The session's name, whether you set it, the directory, model, a base URL that
+was given, and totals.
 .It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /secrets/ Ns Ar NAME
 A secret of the session, mode 0600.
 .It Pa ~/.local/state/collar/jobs/ Ns Ar n Ns Pa /
