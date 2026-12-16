@@ -1615,7 +1615,8 @@
               ;; Heading
               ((md-heading-parse line)
                => (lambda (h)
-                    (let* ((styled (theme-fg 'accent (theme-bold (render-inline-md (cdr h)))))
+                    (let* ((styled (string-append (theme-fg 'dim (string-append (make-string (car h) #\#) " "))
+                                                  (theme-fg 'accent (theme-bold (render-inline-md (cdr h))))))
                            (wrapped (cc-wrap-prose styled inner)))
                       (loop (+ i 1) (append (reverse wrapped) acc)))))
               ;; Horizontal rule
