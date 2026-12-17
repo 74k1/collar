@@ -2094,13 +2094,26 @@
       (check-true "Appearance tab includes btop-style background toggle"
                   (and (any (lambda (r) (and (str-contains? r "background") (str-contains? r "transparent"))) rendered) #t)))
     ;; Row 1: palette cycling & persistence
-    (for-each (lambda (k) (tui-handle-key! ts k)) '(down enter))
+    (for-each (lambda (k) (tui-handle-key! ts k)) '(down right))
     (check-equal "first alternative palette uses ANSI terminal colors" *palette-name* "terminal")
     (set-palette! "default")
     (load-config '())
     (check-equal "the palette persists" *palette-name* "terminal")
     (tui-handle-key! ts 'left)
     (check-equal "left returns to default palette" *palette-name* "default")
+    ;; Enter lists the palettes with their colours; moving shows each, Esc puts back the one before
+    (tui-handle-key! ts 'enter)
+    (check-equal "enter on the palette lists them" (pk-title (ts-picker ts)) "palette")
+    (check-equal "each with eleven colours" (visible-width (vector-ref (list-ref (pk-shown (ts-picker ts)) 2) 2)) 11)
+    (tui-handle-key! ts 'down)
+    (check-equal "moving shows the palette under the cursor" *palette-name* "terminal")
+    (tui-handle-key! ts 'esc)
+    (check-equal "esc puts back the palette before, and settings where it was"
+                 (list *palette-name* (ts-picker ts) (ts-settings ts)) (list "default" #f (cons 0 1)))
+    (for-each (lambda (k) (tui-handle-key! ts k)) '(enter down down enter))
+    (check-equal "enter keeps the palette under the cursor, and goes back to settings"
+                 (list *palette-name* (ts-settings ts)) (list (list-ref (available-palette-names) 2) (cons 0 1)))
+    (tui-choose-palette! ts "default")
     ;; Row 2: btop-style transparent vs theme background toggle
     (for-each (lambda (k) (tui-handle-key! ts k)) '(down enter))
     (check-equal "background toggles to theme" *theme-bg?* #t)
@@ -2130,6 +2143,12 @@
     ;; Row 4 = spinner, Row 5 = thinking label
     (for-each (lambda (k) (tui-handle-key! ts k)) '(down down down down down enter))
     (check-equal "settings opens the label picker" (pk-title (ts-picker ts)) "thinking label")
+    (tui-handle-key! ts 'esc)
+    (check-equal "esc in the list goes back to settings where it was" (list (ts-picker ts) (ts-settings ts)) (list #f (cons 0 5)))
+    (for-each (lambda (k) (tui-handle-key! ts k)) '(up right))
+    (check-equal "right steps the spinner like any setting" (cfg-spinner cfg) (car (spinner-all-names)))
+    (tui-handle-key! ts 'left)
+    (check-equal "and left steps it back" (cfg-spinner cfg) "random")
     (tui-handle-key! ts 'esc))
 
   ;;; 16b. Transcript: compact commands, inline thoughts, joined collapse, post-turn Σ & >50L offer

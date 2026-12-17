@@ -1059,8 +1059,9 @@
 
 ;; Picker record: choices = list of (vector value label description-or-#f spinner-idx-or-#f)
 ;; tabs-spec: #f | (cons tab-labels active-idx)
+;; on-move: #f | (lambda (value)) told the choice under the cursor after each key
 (define-record-type picker-state
-  (make-picker-state title all-choices shown current index query on-done other-tab tabs-spec)
+  (make-picker-state title all-choices shown current index query on-done other-tab tabs-spec on-move)
   picker-state?
   (title       pk-title)
   (all-choices pk-all)
@@ -1070,14 +1071,15 @@
   (query       pk-query      pk-query-set!)
   (on-done     pk-on-done)
   (other-tab   pk-other-tab  pk-other-tab-set!)
-  (tabs-spec   pk-tabs-spec  pk-tabs-spec-set!))
+  (tabs-spec   pk-tabs-spec  pk-tabs-spec-set!)
+  (on-move     pk-on-move))
 
-(define (picker-open title choices current on-done #!optional (tabs-spec #f))
+(define (picker-open title choices current on-done #!optional (tabs-spec #f) (on-move #f))
   (let ((idx (let loop ((cs choices) (i 0))
                (cond ((null? cs) 0)
                      ((equal? (vector-ref (car cs) 0) current) i)
                      (else (loop (cdr cs) (+ i 1)))))))
-    (make-picker-state title choices choices current idx "" on-done #f tabs-spec)))
+    (make-picker-state title choices choices current idx "" on-done #f tabs-spec on-move)))
 
 (define (picker-update-filter! pk new-q)
   (pk-query-set! pk new-q)
@@ -3431,11 +3433,10 @@
         (vector "palette"
                 (lambda (cfg) *palette-name*)
                 (lambda (ts dir)
-                  (let ((names (available-palette-names)))
-                    (set-palette! (cycle-in-list names *palette-name* dir)))
-                  (ts-prev-screen-set! ts #f)
-                  (handle-exceptions _ #f (save-user-setting! "palette" *palette-name*)))
-                "Base16 color palette, custom Stylix base16, or ANSI-16 terminal colors")
+                  (if (= dir 0)
+                      (tui-open-palette-picker! ts)
+                      (tui-choose-palette! ts (cycle-in-list (available-palette-names) *palette-name* dir))))
+                "Base16 color palette, custom Stylix base16, or ANSI-16 terminal colors (enter lists them)")
         (vector "background"
                 (lambda (cfg) (if *theme-bg?* "theme" "transparent"))
                 (lambda (ts dir)
@@ -3452,12 +3453,20 @@
                 "Prompt & dock divider: frameless (default), hairline (─), dotted (┄), or recessed")
         (vector "spinner"
                 (lambda (cfg) (let ((s (or (cfg-spinner cfg) "random"))) (if (string=? s "random") "shuffle" s)))
-                (lambda (ts dir) (tui-open-spinner-picker! ts))
-                "Working animation frames (opens spinner picker)")
+                (lambda (ts dir)
+                  (if (= dir 0)
+                      (tui-open-spinner-picker! ts)
+                      (tui-choose-spinner! ts (cycle-in-list (cons "random" (spinner-all-names))
+                                                             (or (cfg-spinner (ts-cfg ts)) "random") dir))))
+                "Working animation frames (enter lists them)")
         (vector "thinking label"
                 (lambda (cfg) (let ((s (or (cfg-spinner-label cfg) "random"))) (if (string=? s "random") "shuffle" s)))
-                (lambda (ts dir) (tui-open-label-picker! ts))
-                "Working status phrase shown next to the spinner (opens label picker)")
+                (lambda (ts dir)
+                  (if (= dir 0)
+                      (tui-open-label-picker! ts)
+                      (tui-choose-label! ts (cycle-in-list (cons "random" (thinking-all-labels (cfg-nsfw (ts-cfg ts))))
+                                                           (or (cfg-spinner-label (ts-cfg ts)) "random") dir))))
+                "Working status phrase shown next to the spinner (enter lists them)")
         (toggle "spicy labels" "nsfw" "Include bold phrases when shuffling thinking labels" cfg-nsfw cfg-nsfw-set!)
         (vector "measure"
                 (lambda (cfg) (if *measure* (string-append (number->string *measure*) " cols") "terminal width"))
@@ -5044,48 +5053,70 @@
                                   (tui-flash! ts (string-append "logged out · " val)))))
                           (ts-dirty?-set! ts #t))))))))
 
-(define (tui-open-spinner-picker! ts)
-  (tui-close-panels! ts)
-  (let* ((names (spinner-all-names))
-         (choices
-          (cons (vector "random" "shuffle"
-                        (string-append "random from all " (number->string (length names)) " spinners every turn")
-                        #f)
-                (map (lambda (n)
-                       (let ((idx (spinner-find-index n)))
-                         (vector n n (spinner-preview idx 5) idx)))
-                     names)))
-         (cur (or (cfg-spinner (ts-cfg ts)) "random")))
+;; A setting's choices in the picker, over /settings: Enter keeps the one under the cursor,
+;; Esc keeps what was, and either goes back to /settings where it was. on-move shows the
+;; choice under the cursor as you move.
+(define (tui-open-setting-picker! ts title choices current choose! #!optional (on-move #f))
+  (let ((back (ts-settings ts)))
+    (tui-close-panels! ts)
     (ts-picker-set!
      ts
-     (picker-open "spinner" choices cur
+     (picker-open title choices current
                   (lambda (val)
                     (ts-picker-set! ts #f)
-                    (when val
-                      (cfg-spinner-set! (ts-cfg ts) val)
-                      (handle-exceptions _ #f (save-user-setting! "spinner" val))
-                      (tui-rotate-spinner! ts)
-                      (tui-flash! ts (string-append "spinner · " (if (string=? val "random") "shuffle" val))))
-                    (ts-dirty?-set! ts #t))))))
+                    (ts-settings-set! ts back)
+                    (cond (val (choose! val))
+                          (on-move (on-move current)))
+                    (ts-dirty?-set! ts #t))
+                  #f on-move))))
+
+(define (tui-choose-spinner! ts val)
+  (cfg-spinner-set! (ts-cfg ts) val)
+  (handle-exceptions _ #f (save-user-setting! "spinner" val))
+  (tui-rotate-spinner! ts))
+
+(define (tui-choose-label! ts val)
+  (cfg-spinner-label-set! (ts-cfg ts) val)
+  (handle-exceptions _ #f (save-user-setting! "spinnerLabel" val))
+  (tui-rotate-spinner! ts))
+
+(define (tui-show-palette! ts name)
+  (set-palette! name)
+  (ts-prev-screen-set! ts #f))
+
+(define (tui-choose-palette! ts name)
+  (tui-show-palette! ts name)
+  (handle-exceptions _ #f (save-user-setting! "palette" *palette-name*)))
+
+(define (tui-open-spinner-picker! ts)
+  (let ((names (spinner-all-names)))
+    (tui-open-setting-picker!
+     ts "spinner"
+     (cons (vector "random" "shuffle"
+                   (string-append "random from all " (number->string (length names)) " spinners every turn")
+                   #f)
+           (map (lambda (n)
+                  (let ((idx (spinner-find-index n)))
+                    (vector n n (spinner-preview idx 5) idx)))
+                names))
+     (or (cfg-spinner (ts-cfg ts)) "random")
+     (lambda (val) (tui-choose-spinner! ts val)))))
 
 (define (tui-open-label-picker! ts)
-  (tui-close-panels! ts)
-  (let* ((labels (thinking-all-labels (cfg-nsfw (ts-cfg ts))))
-         (choices
-          (cons (vector "random" "shuffle" "random thinking label every turn" #f)
-                (map (lambda (l) (vector l l #f #f)) labels)))
-         (cur (or (cfg-spinner-label (ts-cfg ts)) "random")))
-    (ts-picker-set!
-     ts
-     (picker-open "thinking label" choices cur
-                  (lambda (val)
-                    (ts-picker-set! ts #f)
-                    (when val
-                      (cfg-spinner-label-set! (ts-cfg ts) val)
-                      (handle-exceptions _ #f (save-user-setting! "spinnerLabel" val))
-                      (tui-rotate-spinner! ts)
-                      (tui-flash! ts (string-append "label · " (if (string=? val "random") "shuffle" val))))
-                    (ts-dirty?-set! ts #t))))))
+  (tui-open-setting-picker!
+   ts "thinking label"
+   (cons (vector "random" "shuffle" "random thinking label every turn" #f)
+         (map (lambda (l) (vector l l #f #f)) (thinking-all-labels (cfg-nsfw (ts-cfg ts)))))
+   (or (cfg-spinner-label (ts-cfg ts)) "random")
+   (lambda (val) (tui-choose-label! ts val))))
+
+(define (tui-open-palette-picker! ts)
+  (tui-open-setting-picker!
+   ts "palette"
+   (map (lambda (n) (vector n n (palette-swatches n) #f)) (available-palette-names))
+   *palette-name*
+   (lambda (name) (tui-choose-palette! ts name))
+   (lambda (name) (tui-show-palette! ts name))))
 
 (define (tui-handle-slash! ts line)
   (let* ((trimmed (str-trim line))
@@ -6028,6 +6059,8 @@
            (picker-update-filter! pk (substring q 0 (utf8-prev-index q (string-length q)))))))
       ((string? key)
        (picker-update-filter! pk (string-append (pk-query pk) key))))
+    (when (and (pk-on-move pk) (eq? (ts-picker ts) pk) (pair? (pk-shown pk)))
+      ((pk-on-move pk) (vector-ref (list-ref (pk-shown pk) (pk-index pk)) 0)))
     (ts-dirty?-set! ts #t)))
 
 (define (tui-handle-model-panel-key! ts key)

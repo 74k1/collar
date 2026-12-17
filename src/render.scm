@@ -79,6 +79,40 @@
                         #xfb4934 #xfe8019 #xfabd2f #xb8bb26 #x8ec07c #x83a598 #xd3869b #xd5c4a1)
     ("Catppuccin Mocha" #x1e1e2e #x313244 #x45475a #x7f849c #xa6adc8 #xcdd6f4 #xf5e0dc #xeff1f5
                         #xf38ba8 #xfab387 #xf9e2af #xa6e3a1 #x94e2d5 #x89b4fa #xcba6f7 #xf5c2e7)
+    ("Tokyo Night Dark" #x1a1b26 #x16161e #x2f3549 #x444b6a #x787c99 #xa9b1d6 #xcbccd1 #xd5d6db
+                        #xc0caf5 #xa9b1d6 #x0db9d7 #x9ece6a #xb4f9f8 #x2ac3de #xbb9af7 #xf7768e)
+    ("Tokyo Night Storm" #x24283b #x16161e #x343a52 #x444b6a #x787c99 #xa9b1d6 #xcbccd1 #xd5d6db
+                        #xc0caf5 #xa9b1d6 #x0db9d7 #x9ece6a #xb4f9f8 #x2ac3de #xbb9af7 #xf7768e)
+    ("Catppuccin Macchiato" #x24273a #x1e2030 #x363a4f #x494d64 #x5b6078 #xcad3f5 #xf4dbd6 #xb7bdf8
+                        #xed8796 #xf5a97f #xeed49f #xa6da95 #x8bd5ca #x8aadf4 #xc6a0f6 #xf0c6c6)
+    ("Catppuccin Frappe" #x303446 #x292c3c #x414559 #x51576d #x626880 #xc6d0f5 #xf2d5cf #xbabbf1
+                        #xe78284 #xef9f76 #xe5c890 #xa6d189 #x81c8be #x8caaee #xca9ee6 #xeebebe)
+    ("Rosé Pine"        #x191724 #x1f1d2e #x26233a #x6e6a86 #x908caa #xe0def4 #xe0def4 #x524f67
+                        #xeb6f92 #xf6c177 #xebbcba #x31748f #x9ccfd8 #xc4a7e7 #xf6c177 #x524f67)
+    ("Rosé Pine Moon"   #x232136 #x2a273f #x393552 #x6e6a86 #x908caa #xe0def4 #xe0def4 #x56526e
+                        #xeb6f92 #xf6c177 #xea9a97 #x3e8fb0 #x9ccfd8 #xc4a7e7 #xf6c177 #x56526e)
+    ("Kanagawa"         #x1f1f28 #x16161d #x223249 #x54546d #x727169 #xdcd7ba #xc8c093 #x717c7c
+                        #xc34043 #xffa066 #xc0a36e #x76946a #x6a9589 #x7e9cd8 #x957fb8 #xd27e99)
+    ("Dracula"          #x282a36 #x21222c #x44475a #x6272a4 #x9ea8c7 #xf8f8f2 #xf8f8f2 #xffffff
+                        #xff5555 #xffb86c #xf1fa8c #x50fa7b #x8be9fd #xbd93f9 #xff79c6 #x993333)
+    ("One Dark"         #x282c34 #x353b45 #x3e4451 #x545862 #x565c64 #xabb2bf #xb6bdca #xc8ccd4
+                        #xe06c75 #xd19a66 #xe5c07b #x98c379 #x56b6c2 #x61afef #xc678dd #xbe5046)
+    ("Everforest Dark Hard" #x272e33 #x2e383c #x414b50 #x859289 #x9da9a0 #xd3c6aa #xedeada #xfffbef
+                        #xe67e80 #xe69875 #xdbbc7f #xa7c080 #x83c092 #x7fbbb3 #xd699b6 #x9da9a0)
+    ("Gruvbox Material Hard" #x202020 #x2a2827 #x504945 #x5a524c #xbdae93 #xddc7a1 #xebdbb2 #xfbf1c7
+                        #xea6962 #xe78a4e #xd8a657 #xa9b665 #x89b482 #x7daea3 #xd3869b #xbd6f3e)
+    ("Tomorrow Night"   #x1d1f21 #x282a2e #x373b41 #x969896 #xb4b7b4 #xc5c8c6 #xe0e0e0 #xffffff
+                        #xcc6666 #xde935f #xf0c674 #xb5bd68 #x8abeb7 #x81a2be #xb294bb #xa3685a)
+    ("Ayu Dark"         #x0b0e14 #x131721 #x202229 #x3e4b59 #xbfbdb6 #xe6e1cf #xece8db #xf2f0e7
+                        #xf07178 #xff8f40 #xffb454 #xaad94c #x95e6cb #x59c2ff #xd2a6ff #xe6b450)
+    ("Horizon Dark"     #x1c1e26 #x232530 #x2e303e #x6f6f70 #x9da0a2 #xcbced0 #xdcdfe4 #xe3e6ee
+                        #xe93c58 #xe58d7d #xefb993 #xefaf8e #x24a8b4 #xdf5273 #xb072d1 #xe4a382)
+    ("Oxocarbon Dark"   #x161616 #x262626 #x393939 #x525252 #xdde1e6 #xf2f4f8 #xffffff #x08bdba
+                        #xee5396 #xff7eb6 #xff6f00 #x42be65 #x3ddbd9 #x33b1ff #xbe95ff #x82cfff)
+    ("Solarized Dark"   #x002b36 #x073642 #x586e75 #x657b83 #x839496 #x93a1a1 #xeee8d5 #xfdf6e3
+                        #xdc322f #xcb4b16 #xb58900 #x859900 #x2aa198 #x268bd2 #x6c71c4 #xd33682)
+    ("Catppuccin Latte" #xeff1f5 #xe6e9ef #xccd0da #xbcc0cc #xacb0be #x4c4f69 #xdc8a78 #x7287fd
+                        #xd20f39 #xfe640b #xdf8e1d #x40a02b #x179299 #x1e66f5 #x8839ef #xdd7878)
     ("Solarized Light"  #xfdf6e3 #xeee8d5 #xd5ceb9 #x839496 #x657b83 #x586e75 #x073642 #x002b36
                         #xdc322f #xcb4b16 #xb58900 #x859900 #x2aa198 #x268bd2 #x6c71c4 #xd33682)))
 
@@ -132,6 +166,27 @@
                (base16-ints->palette (style-default-hexes *style*))
                (base16-ints->palette (cdr entry))))
          (set! *startup-header-cache* #f))))))
+
+;; A palette's colours as a row of blocks: background, dim, text, then the eight accents.
+;; The terminal palette shows the terminal's own colours.
+(define (palette-swatches name)
+  (let ((pal (cond ((string=? name "custom") *custom-base16-palette*)
+                   ((string=? name "terminal") #f)
+                   ((assoc name *palettes*)
+                    => (lambda (e) (base16-ints->palette (if (null? (cdr e)) (style-default-hexes *style*) (cdr e)))))
+                   (else #f)))
+        (block (lambda (code) (string-append "\x1b[" code "m█"))))
+    (string-append
+     (apply string-append
+            (cond (pal (map (lambda (role)
+                              (let ((c (cdr (assq role pal))))
+                                (block (string-append "38;2;" (number->string (vector-ref c 0)) ";"
+                                                      (number->string (vector-ref c 1)) ";"
+                                                      (number->string (vector-ref c 2))))))
+                            '(bg dim text error warning change success teal accent purple comment)))
+                  ((string=? name "terminal") (map (lambda (c) (block (number->string c))) '(30 90 39 31 33 33 32 36 34 35 35)))
+                  (else '())))
+     "\x1b[39m")))
 
 (define (set-style! name)
   (let ((norm (cond
