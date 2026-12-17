@@ -6689,6 +6689,11 @@
   (unless (tty-isatty?)
     (fprintf (current-error-port) "collar: interactive mode requires a TTY (use -p '<prompt>' for headless mode)\n")
     (exit 1))
+  ;; A dumb terminal prints escape sequences as text.
+  (let ((term (or (get-environment-variable "TERM") "")))
+    (when (member term '("" "dumb"))
+      (fprintf (current-error-port) "collar: interactive mode cannot draw on TERM=~A (use -p '<prompt>' for headless mode)\n" term)
+      (exit 1)))
   (tty-enter-raw!)
   (tty-set-alt-active! #t)
   (let* ((winch-fd (sigwinch-init!))

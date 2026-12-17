@@ -79,6 +79,12 @@ the prompt.
 Without a prompt, and with a terminal on standard input and output,
 .Nm
 is a fullscreen interface.
+If
+.Ev TERM
+is
+.Li dumb
+or unset, it exits 1 instead, because such a terminal prints the escape
+sequences of the interface as text.
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
