@@ -250,6 +250,13 @@ static int run_smoke(char **argv) {
         fprintf(stderr, "smoke FAIL: settings did not open the spinner picker\n");
         goto fail;
     }
+    /* Esc returns from the spinner picker to /settings; a second Esc closes /settings */
+    len = 0; buf[0] = '\0';
+    write_all(master, "\x1b");
+    if (!read_until(master, buf, 262144, &len, "Agent & Safety", 2000)) {
+        fprintf(stderr, "smoke FAIL: Esc in spinner picker did not return to /settings\n");
+        goto fail;
+    }
     write_all(master, "\x1b");
     usleep(80000);
 
