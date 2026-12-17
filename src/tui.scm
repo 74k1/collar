@@ -3557,7 +3557,7 @@
         (vector "model"
                 (lambda (cfg) (let ((mp (cfg-display-model-provider cfg))) (string-append (car mp) " · " (cdr mp))))
                 (lambda (ts dir) (tui-open-models-panel! ts ""))
-                "Active provider and model (opens /models; Alt+M cycles favourites)")
+                "Active provider and model (opens /models; Alt+N cycles favourites)")
         (vector "thinking effort"
                 (lambda (cfg) (or (cfg-thinking cfg) "off"))
                 (lambda (ts dir) (tui-open-thinking-panel! ts))
@@ -4873,7 +4873,7 @@
     (and sl (> sl 0) (< (+ sl 1) (string-length k))
          (cons (substring k 0 sl) (substring k (+ sl 1))))))
 
-;; Alt+M: cycle through favourite models (or recent models if no favourites are starred).
+;; Alt+N: cycle through favourite models (or recent models if no favourites are starred).
 (define (tui-cycle-model! ts)
   (let* ((cfg (ts-cfg ts))
          (ss (ts-session ts))
@@ -5151,7 +5151,7 @@
                  "`ctrl+o` cycle commands: collapsed · compact · expanded · `ctrl+t` toggle thoughts\n"
                  "`ctrl+p` cycle `Σ` diffs: collapsed · files · expanded\n"
                  "click a command for output & file delta, or `Σ` for post-turn diffs\n"
-                 "`ctrl+l` models · `alt+m` cycle favourite models · `tab` complete a command\n"
+                 "`ctrl+l` models · `alt+n` cycle favourite models · `tab` complete a command\n"
                  "`ctrl+g` write prompt in `$EDITOR` · `down` in empty prompt: jobs\n"
                  "`alt+o` last command output in `$PAGER` · `alt+p` / `alt+e` open active diff in pager/editor\n"
                  "`ctrl+v` paste the clipboard, text or image · or paste an image file path\n\n"
@@ -6323,7 +6323,7 @@
            (tui-open-diff-in-pager! ts (ts-active-diff-file ts)))
           ((eq? key 'alt-e)
            (tui-open-file-in-editor! ts (ts-active-diff-file ts)))
-          ((eq? key 'alt-m)
+          ((eq? key 'alt-n)
            (tui-cycle-model! ts))
           ((eq? key 'ctrl-v)
            (tui-paste-clipboard! ts))
@@ -6505,7 +6505,7 @@
                ((98 66)  'word-left)
                ((102 70) 'word-right)
                ((100 68) 'alt-d)
-               ((109 77) 'alt-m)
+               ((110 78) 'alt-n)
                ((111 79) 'alt-o)
                ((112 80) 'alt-p)
                ((101 69) 'alt-e)
@@ -6637,7 +6637,7 @@
                         ((or (char=? c1 #\b) (char=? c1 #\B)) (tui-handle-key! ts 'word-left))
                         ((or (char=? c1 #\f) (char=? c1 #\F)) (tui-handle-key! ts 'word-right))
                         ((or (char=? c1 #\d) (char=? c1 #\D)) (tui-handle-key! ts 'alt-d))
-                        ((or (char=? c1 #\m) (char=? c1 #\M)) (tui-handle-key! ts 'alt-m))
+                        ((or (char=? c1 #\n) (char=? c1 #\N)) (tui-handle-key! ts 'alt-n))
                         ((or (char=? c1 #\o) (char=? c1 #\O)) (tui-handle-key! ts 'alt-o))
                         ((or (char=? c1 #\p) (char=? c1 #\P)) (tui-handle-key! ts 'alt-p))
                         ((or (char=? c1 #\e) (char=? c1 #\E)) (tui-handle-key! ts 'alt-e))

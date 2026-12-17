@@ -2603,13 +2603,13 @@
         (tui-drain-input! ts)
         (check-equal "Alt and a digit do not select a favourite or type text"
                      (list (cfg-model cfg) (ed-text (ts-editor ts)) (ts-flash-msg ts)) (list before "" #f))
-        ;; Alt+M cycles favourites cleanly (including OpenRouter ids containing '/')
+        ;; Alt+N cycles favourites cleanly (including OpenRouter ids containing '/')
         (favourites-set! '("openrouter/anthropic/claude-sonnet-4.5" "openai/gpt-5"))
-        (tui-handle-key! ts 'alt-m)
-        (check-equal "Alt+M cycles to first favourite preserving nested model slash"
+        (tui-handle-key! ts 'alt-n)
+        (check-equal "Alt+N cycles to first favourite preserving nested model slash"
                      (list (cfg-provider cfg) (cfg-model cfg)) '("openrouter" "anthropic/claude-sonnet-4.5"))
-        (tui-handle-key! ts 'alt-m)
-        (check-equal "Alt+M cycles to second favourite"
+        (tui-handle-key! ts 'alt-n)
+        (check-equal "Alt+N cycles to second favourite"
                      (list (cfg-provider cfg) (cfg-model cfg)) '("openai" "gpt-5"))
         ;; Alt+T is removed and does NOT cycle thinking
         (let ((th-before (cfg-thinking cfg)))
@@ -3005,7 +3005,7 @@
     (check-equal "Kitty CSI 9;2u decodes to shift-tab" (parse-kitty-csi "9;2u") 'shift-tab)
     (check-equal "Kitty CSI 13;3u decodes to alt-enter" (parse-kitty-csi "13;3u") 'alt-enter)
     (check-equal "Kitty CSI 99;5u decodes to ctrl-c" (parse-kitty-csi "99;5u") 'ctrl-c)
-    (check-equal "Kitty CSI 109;3u decodes to alt-m" (parse-kitty-csi "109;3u") 'alt-m)
+    (check-equal "Kitty CSI 110;3u decodes to alt-n" (parse-kitty-csi "110;3u") 'alt-n)
     (check-equal "Kitty CSI 110;5u decodes to ctrl-n" (parse-kitty-csi "110;5u") 'ctrl-n)
     (check-equal "Kitty CSI 116;5u decodes to ctrl-t" (parse-kitty-csi "116;5u") 'ctrl-t)
     (check-equal "Kitty CSI 111;5u decodes to ctrl-o" (parse-kitty-csi "111;5u") 'ctrl-o)
