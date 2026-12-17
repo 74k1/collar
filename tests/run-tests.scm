@@ -3442,8 +3442,8 @@
       (check-true "stage 0 hides file rows again"
                   (not (any (lambda (r) (str-contains? r "small.scm")) (plain)))))
 
-    ;; 18e. Optional Linux Landlock vault-shield verification (when kernel supports Landlock)
-    (when (sys-landlock-supported?)
+    ;; 18e. Landlock: vault-shield blocks ~/.ssh where the kernel has Landlock; elsewhere a leashed command does not run
+    (if (sys-landlock-supported?)
       (let* ((fake-home (make-pathname tmp "ll-home"))
              (ssh-dir (make-pathname fake-home ".ssh"))
              (key-file (make-pathname ssh-dir "id_ed25519"))
@@ -3462,7 +3462,11 @@
             (check-true "Landlock vault-shield blocks reading ~/.ssh/id_ed25519"
                         (and (str-contains? out "BLOCKED_OK")
                              (not (str-contains? out "TOP-SECRET-KEY"))))))
-        (if old-home (set-environment-variable! "HOME" old-home) (unset-environment-variable! "HOME"))))))
+        (if old-home (set-environment-variable! "HOME" old-home) (unset-environment-variable! "HOME")))
+      (let ((sj (shell-job-start! "ll" "sh" "printf RAN" 5 '() (vector 1 tmp session (jobs-dir)))))
+        (let w ((n 0)) (unless (or (shell-job-pump! sj) (> n 200)) (sleep-ms 15) (w (+ n 1))))
+        (check-true "without Landlock, a leashed command does not run"
+                    (not (str-contains? (shell-job-output-string sj) "RAN")))))))
 
 (printf "\nTests completed: ~A passed, ~A failed\n" *tests-passed* *tests-failed*)
 (exit (if (= *tests-failed* 0) 0 1))

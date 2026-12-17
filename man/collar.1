@@ -184,6 +184,8 @@ or
 .Cm workspace
 (read-only outside the working directory, session directory, jobs directory, and
 .Pa /tmp ) .
+If Landlock cannot confine a command, because the kernel has no Landlock or a
+step fails, the command does not run and exits 126.
 .It Fl s , -shell Ar name
 The one tool.
 The default is the shell

@@ -562,8 +562,11 @@ static int collar_proc_spawn_ex(const char *argv_blob, int argv_len, int argc,
         int maxfd = (int)sysconf(_SC_OPEN_MAX);
         if (maxfd < 0 || maxfd > 1024) maxfd = 1024;
         for (int fd = 3; fd < maxfd; fd++) close(fd);
-        if (sandbox_mode > 0) {
-            (void)collar_apply_landlock(sandbox_mode, sb_cwd, sb_session, sb_jobs);
+        /* A leash that cannot hold the command does not run it. */
+        if (sandbox_mode > 0 &&
+            collar_apply_landlock(sandbox_mode, sb_cwd, sb_session, sb_jobs) != 0) {
+            dprintf(STDERR_FILENO, \"collar: leash: Landlock cannot confine this command, so it did not run\\n\");
+            _exit(126);
         }
         execvp(argv[0], argv);
         _exit(127);
