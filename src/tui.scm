@@ -1853,7 +1853,7 @@
                   egress-gate egress-allowed tool-delta-job active-diff-file
                   last-tps last-frame-ms
                   ;; /resume panel, cross-directory resume prompt, and /tree panel
-                  resume-panel dir-prompt tree-panel held-model usage-panel)
+                  resume-panel dir-prompt tree-panel held-model usage-panel user-job)
   tui-state?
   (cfg                ts-cfg)
   (cols               ts-cols               ts-cols-set!)
@@ -1892,7 +1892,7 @@
   (ctrl-c-ms          ts-ctrl-c-ms          ts-ctrl-c-ms-set!)
   (session            ts-session            ts-session-set!)
   (last-dir           ts-last-dir           ts-last-dir-set!)
-  (phase              ts-phase              ts-phase-set!) ;; 'idle | 'streaming | 'tool | 'shell
+  (phase              ts-phase              ts-phase-set!) ;; 'idle | 'streaming | 'tool
   (stream             ts-stream             ts-stream-set!)
   (pending-tcs        ts-pending-tcs        ts-pending-tcs-set!)
   (tool-job           ts-tool-job           ts-tool-job-set!)
@@ -1941,7 +1941,8 @@
   (dir-prompt         ts-dir-prompt         ts-dir-prompt-set!)     ;; #f | #(dir cwd exists? index)
   (tree-panel         ts-tree-panel         ts-tree-panel-set!)     ;; #f | tree-panel-state
   (held-model         ts-held-model         ts-held-model-set!)     ;; #f | (prov id thinking save?) chosen during a turn
-  (usage-panel        ts-usage-panel        ts-usage-panel-set!))   ;; #f | (#(provider job rows) ...) while /usage is open
+  (usage-panel        ts-usage-panel        ts-usage-panel-set!)    ;; #f | (#(provider job rows) ...) while /usage is open
+  (user-job           ts-user-job           ts-user-job-set!))      ;; #f | #(sj tool-item queue): your ! or !! command
 
 (define (tui-state-new cfg cols rows branch)
   (make-tui-state cfg cols rows branch
@@ -1962,7 +1963,7 @@
                   #f '() #f #f #f
                   #t 'clear #f #f '() #f '() #f #f
                   #f 0.0
-                  #f #f #f #f #f))
+                  #f #f #f #f #f #f))
 
 ;; Notes: a few words at the bottom right of the transcript, on no ground of their own,
 ;; that go away by themselves. The newest is the lowest. flash-msg holds them as
@@ -2722,6 +2723,10 @@
 
 (define (tui-has-queued? ts)
   (or (pair? (ts-steer-queue ts)) (pair? (ts-followup-queue ts))))
+
+;; The model works, or a command of yours runs: the spinner turns.
+(define (tui-working? ts)
+  (or (memq (ts-phase ts) '(streaming tool)) (ts-user-job ts)))
 
 ;; Pull queued messages back into the editor for editing (Up in empty editor / Alt+Up / Esc).
 (define (tui-dequeue-to-editor! ts)
@@ -3914,6 +3919,11 @@
     (handle-exceptions _ #f (when (file-exists? req) (delete-file req)))
     (sys-write-fifo-nb! fifo (if ok? (string-append "1" secret "\n") "0\n"))))
 
+;; The commands running now: the model's, then yours.
+(define (tui-running-commands ts)
+  (append (if (ts-tool-job ts) (list (car (ts-tool-job ts))) '())
+          (if (ts-user-job ts) (list (vector-ref (ts-user-job ts) 0)) '())))
+
 ;; A running command of this session may be waiting for a secret (`*.req`) or an
 ;; askpass password (`*.askpass`): look four times a second.
 (define (tui-asks-tick! ts now)
@@ -3921,15 +3931,15 @@
         (sc (ts-secret ts))
         (ap (ts-askpass ts)))
     (cond
-      ((and sc (not (ts-tool-job ts)))
+      ((and sc (null? (tui-running-commands ts)))
        (tui-secret-answer! (vector-ref sc 2) "refused")
        (ts-secret-set! ts #f)
        (ts-dirty?-set! ts #t))
-      ((and ap (not (ts-tool-job ts)))
+      ((and ap (null? (tui-running-commands ts)))
        (tui-askpass-answer! ap #f "")
        (ts-askpass-set! ts #f)
        (ts-dirty?-set! ts #t))
-      ((and ss (not sc) (not ap) (ts-tool-job ts) (>= (- now *asks-scanned-ms*) 200))
+      ((and ss (not sc) (not ap) (pair? (tui-running-commands ts)) (>= (- now *asks-scanned-ms*) 200))
        (set! *asks-scanned-ms* now)
        (let* ((dir (asks-dir (ss-dir ss)))
               (entries (if (directory-exists? dir) (handle-exceptions _ '() (directory dir)) '()))
@@ -3941,7 +3951,9 @@
                    (base (substring path 0 (- (string-length path) 8)))
                    (fifo (string-append base ".fifo"))
                    (prompt (str-trim (display-safe-text (or (handle-exceptions _ #f (read-file-string path)) "Password:"))))
-                   (cmd (one-line-summary (sj-command (car (ts-tool-job ts))) 140)))
+                   ;; with two commands running, either may be the one that asks
+                   (cmd (str-join (map (lambda (sj) (one-line-summary (sj-command sj) 140)) (tui-running-commands ts))
+                                  "  ·  $ ")))
               (ts-askpass-set! ts (vector (if (> (string-length prompt) 0) prompt "Password:")
                                           fifo path "" cmd))
               (tui-emit-progress! ts 'paused)
@@ -4737,7 +4749,6 @@
                                (and (string? (vector-ref changes 1)) (vector-ref changes 1)))))
          (vector-set! t-item 11 before-snap)
          (ts-pending-tcs-set! ts (cdr tcs))
-         (ss-cmd-seq-set! ss (+ (ss-cmd-seq ss) 1))
          (tui-append-item! ts t-item)
          (tui-pin-changes-at-end! ts)
          (let ((sj (shell-job-start! cid sh cmd to
@@ -4774,14 +4785,16 @@
            (results (append (reverse (ts-tool-results ts))
                             (if sj
                                 (list (cons (sj-call-id sj)
-                                            (shell-job-format-result sj (ss-dir ss) (ss-cmd-seq ss) (ts-ephemeral-secrets ts))))
+                                            (shell-job-format-result sj (ss-dir ss) (session-next-cmd-seq! ss) (ts-ephemeral-secrets ts))))
                                 '())
                             (map (lambda (tc) (cons (vector-ref tc 0) "[cancelled before execution]"))
                                  (ts-pending-tcs ts))))
            (edit (session-check-transcript-edit! ss)))
       (session-append-tool-results! ss results (and (string? edit) edit))))
   (ts-tool-job-set! ts #f)
-  (ts-ephemeral-secrets-set! ts '())
+  ;; Leaving, or another session: your command stops too, or its output would land there.
+  (when (and discard? (ts-user-job ts)) (tui-cancel-user-job! ts))
+  (unless (ts-user-job ts) (ts-ephemeral-secrets-set! ts '()))
   (when (ts-login-session ts)
     (login-abort! (ts-login-session ts))
     (ts-login-session-set! ts #f))
@@ -5227,19 +5240,74 @@
       (else
        (tui-append-item! ts (vector 'notice (string-append "Unknown command: `" cmd "` (try `/help`)") #t))))))
 
-;; Run a command of your own in the session's shell. It starts no turn.
-(define (tui-run-user-shell! ts cmd private?)
+;; Run a command of your own in the session's shell, beside whatever the model does. It
+;; starts no turn. queue is where a ! command's output goes if the model still works when
+;; it ends: 'steer, with the next request (Enter), or 'followup, after the run (Alt+Enter).
+(define (tui-run-user-shell! ts cmd private? queue)
   (let* ((to (cfg-default-timeout-s (ts-cfg ts)))
          (ss (handle-exceptions _ #f (tui-ensure-session! ts)))
          (it (make-tool-item "user" (if private? "!!" "!") cmd to 'pending "" #f)))
     (tui-append-item! ts it)
-    (tui-rotate-spinner! ts)
-    (ts-turn-start-ms-set! ts (now-ms))
-    (ts-tool-job-set! ts (cons (shell-job-start! "user" (cfg-shell (ts-cfg ts)) cmd to
-                                                 (if ss (session-child-env ss (ts-cfg ts)) '())
-                                                 (and ss (session-sandbox-spec (ts-cfg ts) ss)))
-                               it))
-    (ts-phase-set! ts 'shell)))
+    (when (eq? (ts-phase ts) 'idle)
+      (tui-rotate-spinner! ts)
+      (ts-turn-start-ms-set! ts (now-ms)))
+    (ts-user-job-set! ts (vector (shell-job-start! "user" (cfg-shell (ts-cfg ts)) cmd to
+                                                   (if ss (session-child-env ss (ts-cfg ts)) '())
+                                                   (and ss (session-sandbox-spec (ts-cfg ts) ss)))
+                                 it queue))))
+
+;; The number of a command's log, taken when the command ends: your command and the
+;; model's can run at once, and must not share one.
+(define (session-next-cmd-seq! ss)
+  (ss-cmd-seq-set! ss (+ (ss-cmd-seq ss) 1))
+  (ss-cmd-seq ss))
+
+;; Your command, ended or stopped: its item shows how, and the slot is free again.
+(define (tui-end-user-job! ts status code)
+  (let* ((sj (vector-ref (ts-user-job ts) 0))
+         (it (vector-ref (ts-user-job ts) 1)))
+    (vector-set! it 5 status)
+    (vector-set! it 6 (tui-shown-output ts sj))
+    (vector-set! it 7 (eq? status 'error))
+    (vector-set! it 9 (- (now-ms) (sj-start-ms sj)))
+    (vector-set! it 10 code)
+    (ts-user-job-set! ts #f)
+    (ts-dirty?-set! ts #t)))
+
+;; Stop your command: what it printed stays on screen, the model gets none of it.
+(define (tui-cancel-user-job! ts)
+  (shell-job-abort! (vector-ref (ts-user-job ts) 0))
+  (tui-end-user-job! ts 'error 'cancelled)
+  (unless (ts-tool-job ts) (ts-ephemeral-secrets-set! ts '())))
+
+;; Your command has ended. !! keeps its output from the model. A ! command's output goes
+;; to the model while it works, by the queue chosen when it started, or else into the
+;; transcript for your next message.
+(define (tui-finish-user-job! ts)
+  (let* ((job (ts-user-job ts))
+         (sj (vector-ref job 0))
+         (code (or (sj-exit-code sj) 0))
+         (err? (or (not (= code 0)) (sj-timed-out? sj)))
+         (private? (string=? (vector-ref (vector-ref job 1) 2) "!!"))
+         (ephem (ts-ephemeral-secrets ts)))
+    (tui-end-user-job! ts (if err? 'error 'success) (if (sj-timed-out? sj) 'timeout code))
+    (unless (ts-tool-job ts) (ts-ephemeral-secrets-set! ts '())) ; a password may be for the model's
+    (tui-jobs-look-now! ts)
+    (unless private?
+      (handle-exceptions exn
+        (tui-append-item! ts (vector 'notice (format "Not added to the transcript: ~A" exn) #t))
+        (let* ((ss (tui-ensure-session! ts))
+               (msg (string-append "I ran this myself:\n```\n$ " (sj-command sj) "\n"
+                                   (shell-job-format-result sj (ss-dir ss) (session-next-cmd-seq! ss) ephem)
+                                   "\n```")))
+          (cond
+            ((eq? (ts-phase ts) 'idle)
+             (tui-take-up-edit! ts ss)       ; the command may have been an edit of the transcript
+             (session-append-user! ss msg #f))
+            ((eq? (vector-ref job 2) 'followup)
+             (ts-followup-queue-set! ts (append (ts-followup-queue ts) (list msg))))
+            (else
+             (ts-steer-queue-set! ts (append (ts-steer-queue ts) (list msg))))))))))
 
 (define (tui-submit-input! ts #!optional (queue-mode 'steer))
   (let* ((ed (ts-editor ts))
@@ -5254,8 +5322,8 @@
          (text (if mode (string-append (if (eq? mode 'private) "!! " "! ") typed) typed)))
     (cond
       ((= (string-length typed) 0) #f)
-      ((and mode (not (eq? (ts-phase ts) 'idle)))
-       (tui-flash! ts "a command is running" 1400))
+      ((and mode (ts-user-job ts))
+       (tui-flash! ts "a command of yours is running" 1400))
       (else
        (editor-history-push! ed text (eq? mode 'private) (tui-pills-expand ts text 'editor))
        (ed-hist-idx-set! ed -1)
@@ -5270,7 +5338,7 @@
        (tui-clear-selection! ts)
        (cond
          (mode
-          (tui-run-user-shell! ts (tui-pills-expand ts typed 'model) (eq? mode 'private)))
+          (tui-run-user-shell! ts (tui-pills-expand ts typed 'model) (eq? mode 'private) queue-mode))
          ((slash-command-text? text)
           (tui-handle-slash! ts text))
          ((ts-login-session ts)
@@ -5448,7 +5516,7 @@
               (alone! it 'notice '() (lambda () (cdr (render-notice-item (vector-ref it 1) (vector-ref it 2) width)))))))
          (ts-items ts)))
     (close-block!)
-    (when (memq (ts-phase ts) '(streaming tool shell))
+    (when (tui-working? ts)
       (let* ((frames (ts-sp-frames ts))
              (fr (if (and (vector? frames) (> (vector-length frames) 0))
                      (vector-ref frames (modulo (ts-sp-frame-idx ts) (vector-length frames)))
@@ -6208,6 +6276,8 @@
            (cond
              ((or (not (eq? (ts-phase ts) 'idle)) (ts-login-session ts))
               (tui-cancel-active! ts))
+             ((ts-user-job ts)
+              (tui-cancel-user-job! ts))
              ((> (string-length (ed-text ed)) 0)
               (ed-text-set! ed "") (ed-cursor-set! ed 0) (ts-dirty?-set! ts #t))
              ((ts-shell-mode ts)
@@ -6227,6 +6297,7 @@
              ((pair? (tui-completions ts))
               (ts-comp-set! ts (cons (ed-text ed) -1)) (ts-dirty?-set! ts #t))
              ((or (not (eq? (ts-phase ts) 'idle)) (ts-login-session ts)) (tui-cancel-active! ts))
+             ((ts-user-job ts) (tui-cancel-user-job! ts))
              ((and (ts-shell-mode ts) (= (string-length (ed-text ed)) 0))
               (ts-shell-mode-set! ts #f) (ts-dirty?-set! ts #t))
              ((ts-sel-anchor ts) (tui-clear-selection! ts) (ts-dirty?-set! ts #t))
@@ -6629,7 +6700,7 @@
     (when (ts-flash-until-ms ts)
       (when (ts-flash-msg ts) (add-deadline! (ts-flash-until-ms ts))))
     (when (not (= (ts-sel-autoscroll-dir ts) 0)) (add-deadline! (+ now 50)))
-    (when (or (memq (ts-phase ts) '(streaming tool shell)) (ts-picker ts))
+    (when (or (tui-working? ts) (ts-picker ts))
       (add-deadline! (ts-sp-next-ms ts)))
     (when (ts-model-panel ts) (add-deadline! (+ now 10000)))
     (when (> (cdr (ts-jobs ts)) 0) (add-deadline! (+ now 1000)))
@@ -6647,6 +6718,8 @@
       (add-deadline! (+ now 200)))
     (when (ts-tool-job ts)
       (add-deadline! (min (+ now 100) (sj-deadline-ms (car (ts-tool-job ts))))))
+    (when (ts-user-job ts)
+      (add-deadline! (min (+ now 100) (sj-deadline-ms (vector-ref (ts-user-job ts) 0)))))
     (if best (max 5 best) -1)))
 
 (define (tui-tick-async! ts)
@@ -6665,7 +6738,7 @@
       (tui-scroll-by! ts (ts-sel-autoscroll-dir ts))
       (tui-update-sel-focus! ts (tui-screen->content-pt ts (ts-sel-drag-x ts) (ts-sel-drag-y ts))))
     ;; Spinner animation tick
-    (when (and (or (memq (ts-phase ts) '(streaming tool shell)) (ts-picker ts))
+    (when (and (or (tui-working? ts) (ts-picker ts))
                (>= now (ts-sp-next-ms ts)))
       (ts-sp-frame-idx-set! ts (+ (ts-sp-frame-idx ts) 1))
       (ts-sp-next-ms-set! ts (+ now (max 40 (ts-sp-interval ts))))
@@ -6784,8 +6857,8 @@
           (let* ((ss (ts-session ts))
                  (code (or (sj-exit-code sj) 0))
                  (err? (or (not (= code 0)) (sj-timed-out? sj)))
-                 (formatted (shell-job-format-result sj (ss-dir ss) (ss-cmd-seq ss) (ts-ephemeral-secrets ts))))
-            (ts-ephemeral-secrets-set! ts '())
+                 (formatted (shell-job-format-result sj (ss-dir ss) (session-next-cmd-seq! ss) (ts-ephemeral-secrets ts))))
+            (unless (ts-user-job ts) (ts-ephemeral-secrets-set! ts '()))
             (vector-set! it 5 (if err? 'error 'success))
             (vector-set! it 7 err?)
             (vector-set! it 9 (- (now-ms) (sj-start-ms sj)))
@@ -6796,37 +6869,14 @@
             (let ((changes (vector-ref (ts-run ts) 6)))
               (when (string? (vector-ref changes 1)) (tui-snap-start! ts 'after changes it)))
             (tui-start-next-tool! ts)))))
-    ;; A command you ran yourself (! or !!)
-    (when (and (eq? (ts-phase ts) 'shell) (ts-tool-job ts))
-      (let* ((sj (car (ts-tool-job ts)))
-             (it (cdr (ts-tool-job ts)))
+    ;; A command you ran yourself (! or !!), beside whatever the model does
+    (when (ts-user-job ts)
+      (let* ((sj (vector-ref (ts-user-job ts) 0))
+             (it (vector-ref (ts-user-job ts) 1))
              (done? (shell-job-pump! sj)))
         (vector-set! it 6 (tui-shown-output ts sj))
         (ts-dirty?-set! ts #t)
-        (when done?
-          (let* ((code (or (sj-exit-code sj) 0))
-                 (err? (or (not (= code 0)) (sj-timed-out? sj))))
-            (vector-set! it 5 (if err? 'error 'success))
-            (vector-set! it 7 err?)
-            (vector-set! it 9 (- (now-ms) (sj-start-ms sj)))
-            (vector-set! it 10 (if (sj-timed-out? sj) 'timeout code))
-            (ts-tool-job-set! ts #f)
-            (tui-jobs-look-now! ts)
-            (ts-phase-set! ts 'idle)
-            (let ((ephem (ts-ephemeral-secrets ts)))
-              (ts-ephemeral-secrets-set! ts '())
-              (unless (string=? (vector-ref it 2) "!!")
-                (handle-exceptions exn
-                  (tui-append-item! ts (vector 'notice (format "Not added to the transcript: ~A" exn) #t))
-                  (let ((ss (tui-ensure-session! ts)))
-                    (tui-take-up-edit! ts ss)       ; the command may have been an edit of the transcript
-                    (ss-cmd-seq-set! ss (+ (ss-cmd-seq ss) 1))
-                    (session-append-user! ss
-                                          (string-append "I ran this myself:\n```\n$ " (sj-command sj) "\n"
-                                                         (shell-job-format-result sj (ss-dir ss) (ss-cmd-seq ss) ephem)
-                                                         "\n```")
-                                          #f)))))
-            (when (tui-has-queued? ts) (tui-dequeue-to-editor! ts))))))
+        (when done? (tui-finish-user-job! ts))))
     (tui-changes-tick! ts)
     (tui-asks-tick! ts now)
     (when (ts-jobs-panel ts) (ts-dirty?-set! ts #t))
@@ -6926,6 +6976,8 @@
                 ;; Active shell child fd
                 (when (ts-tool-job ts)
                   (add-poll-fd! (sj-fd (car (ts-tool-job ts)))))
+                (when (ts-user-job ts)
+                  (add-poll-fd! (sj-fd (vector-ref (ts-user-job ts) 0))))
                 (when (ts-snap ts) (add-poll-fd! (sj-fd (vector-ref (ts-snap ts) 0))))
                 (when (ts-tool-delta-job ts) (add-poll-fd! (sj-fd (car (ts-tool-delta-job ts)))))
                 (when (ts-patch-job ts) (add-poll-fd! (sj-fd (car (ts-patch-job ts)))))

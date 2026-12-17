@@ -1705,6 +1705,53 @@
     (tui-handle-key! ts 'tab)
     (check-equal "tab completes to the command the list points at" (ed-text ed) "/logout ")
     (check-equal "a completed command is no longer listed" (tui-completions ts) '()))
+  ;; A command of your own runs beside the model. While the model works, Enter steers its
+  ;; output into the run and Alt+Enter queues it after the run; when the model is idle the
+  ;; output goes into the transcript. Esc stops the model first, then your command.
+  (let* ((cfg (load-config '()))
+         (ts (tui-state-new cfg 80 24 #f))
+         (ed (ts-editor ts))
+         (run! (lambda (cmd key) (for-each (lambda (k) (tui-handle-key! ts k)) (list "!" cmd key))))
+         (finish! (lambda ()
+                    (let ((sj (vector-ref (ts-user-job ts) 0)))
+                      (let wait ((n 0)) (unless (or (shell-job-pump! sj) (> n 400)) (sleep-ms 5) (wait (+ n 1))))
+                      (tui-finish-user-job! ts)))))
+    (cfg-shell-set! cfg "sh")
+    (ts-phase-set! ts 'streaming)
+    (run! "printf steered" 'enter)
+    (check-true "while the model works, ! runs at once" (and (ts-user-job ts) #t))
+    (run! "printf second" 'enter)
+    (check-equal "one command of yours at a time: the second stays in the prompt" (ed-text ed) "printf second")
+    (ed-text-set! ed "") (ed-cursor-set! ed 0) (ts-shell-mode-set! ts #f)
+    (finish!)
+    (check-true "Enter: its output steers the run"
+                (and (= (length (ts-steer-queue ts)) 1) (str-contains? (car (ts-steer-queue ts)) "steered")))
+    (run! "printf queued" 'alt-enter)
+    (finish!)
+    (check-true "Alt+Enter: its output follows the run"
+                (and (= (length (ts-followup-queue ts)) 1) (str-contains? (car (ts-followup-queue ts)) "queued")))
+    (run! "!printf private" 'enter)
+    (finish!)
+    (check-equal "!! runs at once too, and the model gets none of it"
+                 (list (length (ts-steer-queue ts)) (length (ts-followup-queue ts))) '(1 1))
+    (ts-steer-queue-set! ts '())
+    (ts-followup-queue-set! ts '())
+    (run! "sleep 5" 'enter)
+    (tui-handle-key! ts 'esc)
+    (check-true "esc stops the model and leaves your command running"
+                (and (eq? (ts-phase ts) 'idle) (ts-user-job ts) #t))
+    (check-true "which keeps the spinner turning" (and (tui-working? ts) #t))
+    (let ((it (vector-ref (ts-user-job ts) 1)))
+      (tui-handle-key! ts 'esc)
+      (check-equal "esc again stops your command" (list (ts-user-job ts) (vector-ref it 10)) '(#f cancelled)))
+    (run! "printf idle" 'enter)
+    (finish!)
+    (let* ((v (ss-items-vec (ts-session ts)))
+           (last (vector-ref v (- (vector-length v) 1))))
+      (check-true "with the model idle, its output goes into the transcript and starts no turn"
+                  (and (str-contains? (json->string last) "printf idle")
+                       (null? (ts-steer-queue ts)) (null? (ts-followup-queue ts))
+                       (eq? (ts-phase ts) 'idle)))))
   ;; Paths: Tab completes the word before the cursor, the prompt draws the ones that exist
   (let* ((d (make-pathname *test-tmp* "pc"))
          (ts (tui-state-new (load-config '()) 80 24 #f))

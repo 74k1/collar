@@ -485,7 +485,8 @@ Suspend collar; the shell's
 brings it back.
 A command collar runs is not stopped.
 .It Esc
-Cancel the run, close a panel, clear selection, or press twice on an empty
+Cancel the run, then a command of yours that still runs, close a panel, clear
+selection, or press twice on an empty
 idle prompt to open the session tree
 .Pq Li /tree .
 .It Tab , Shift+Tab
@@ -831,8 +832,13 @@ A blank after the mark is not part of the command, so
 and
 .Li !git status
 are the same.
-The command runs in the session's shell and its output is shown.
-The model receives the command and its output together with your next message.
+The command runs in the session's shell, beside whatever the model is doing,
+and its output is shown.
+One command of yours runs at a time.
+If the model is idle when the command ends, the model receives the command and
+its output together with your next message, and no turn starts.
+If the model still works, Enter gives them to the model with its next request,
+as steering does, and Alt+Enter after the run, as a queued message.
 .Pp
 A second
 .Sq \&!
@@ -840,7 +846,7 @@ keeps both from the model:
 .Pp
 .Dl !! cat .env
 .Pp
-Neither form starts a turn.
+Esc stops the run of the model first, and your command after it.
 Backspace at the start of the line, or Esc in an empty one, leaves the mode.
 .Ss Changes
 In a

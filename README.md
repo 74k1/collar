@@ -97,9 +97,11 @@ Thoughts appear dimmed inline with `⬩` and commands appear as compact one-line
 | `Ctrl+C` | clear the prompt; twice to leave. `Ctrl+D` leaves |
 
 **Your shell.** `!` at the start of the prompt turns it into your shell: `! git status` (the
-blank is optional) runs in the session's shell and shows the output, and the model gets both
-with your next message. `!!` keeps them from the model. Neither starts a turn. Backspace at
-the start of the line leaves the mode.
+blank is optional) runs in the session's shell, beside whatever the model is doing, and shows
+the output. If the model is idle when it ends, the model gets both with your next message and no
+turn starts; while the model works, `Enter` steers them into the run and `Alt+Enter` queues them
+for after it. `!!` keeps them from the model. One command of yours runs at a time; `Esc` stops
+the model first, then your command. Backspace at the start of the line leaves the mode.
 
 **Commands.** Type `/` and the commands are listed above the prompt with what each does;
 `Tab` completes, and `Enter` runs the one the list points at, so `/lo` and `Enter` is
