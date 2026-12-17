@@ -377,6 +377,10 @@
     (check-equal "rule-only drag selects nothing" (car rd) #f)
     (check-equal "rule-only drag highlights nothing" (cdr rd) '())))
 
+(check-equal "a click, both ends on one cell, copies nothing"
+             (extract-clean-selection (vector "hello") (sel-pt 0 2 #f) (sel-pt 0 2 #f))
+             #f)
+
 ;; CJK & blockquote-nested table
 (let* ((quoted "> | Key | Value |\n> | --- | --- |\n> | foo | bar |\n> | baz | qux |")
        (qls (render-markdown quoted 40 1))

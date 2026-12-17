@@ -1094,8 +1094,8 @@
         (sr (sel-pt-row sel-start))
         (er (sel-pt-row sel-end)))
     (if (or (< sr 0) (>= sr n) (< er 0) (>= er n)
-            (and (= sr er) (= (sel-pt-col sel-start) (sel-pt-col sel-end))
-                 (sel-pt-boundary? sel-end)))
+            ;; both ends on one cell: a click, which the screen shows as no selection
+            (and (= sr er) (= (sel-pt-col sel-start) (sel-pt-col sel-end))))
         #f
         (let ((plan (resolve-table-selection source-vec sel-start sel-end)))
           (cond
