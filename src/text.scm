@@ -488,6 +488,27 @@
   (or (string=? seq "\x1b]8;;\x07")
       (string=? seq "\x1b]8;;\x1b\\")))
 
+;; The URI of the OSC-8 hyperlink over column col of str, or #f. An OSC 8 with an
+;; empty URI, such as a clean-copy marker, ends the link.
+(define (osc8-url-at str col)
+  (let ((len (string-length str)))
+    (let loop ((i 0) (c 0) (url #f))
+      (if (>= i len)
+          #f
+          (let ((esc-end (ansi-seq-end str i)))
+            (if esc-end
+                (let ((seq (substring str i esc-end)))
+                  (loop esc-end c
+                        (if (str-prefix? "\x1b]8;" seq)
+                            ;; ESC ] 8 ; params ; URI, then BEL or ESC \
+                            (let ((semi (str-index-of seq ";" 4))
+                                  (end (- (string-length seq) (if (str-suffix? "\x07" seq) 1 2))))
+                              (and semi (< (+ semi 1) end) (substring seq (+ semi 1) end)))
+                            url)))
+                (receive (cp next) (utf8-decode-at str i)
+                  (let ((c2 (+ c (char-wcwidth cp))))
+                    (if (< col c2) url (loop next c2 url))))))))))
+
 ;; Word-wrap a single ANSI line in O(N) time using byte-range slices (zero per-char
 ;; string copies), keeping ANSI SGR and OSC-8 hyperlink state across wrapped rows.
 (define (wrap-single-line-ansi line width)

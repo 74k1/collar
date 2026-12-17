@@ -549,13 +549,16 @@ Open the active changed file's diff in
 or the file itself in
 .Ev VISUAL / EDITOR .
 .It A click
-Expand or fold a work burst, a command, the post-turn
+Open an http(s) link with
+.Xr xdg-open 1
+.Pq Xr open 1 No on macOS ,
+or expand or fold a work burst, a command, the post-turn
 .Sq Σ
 summary, a changed file, a large-diff inline offer
 .Pq Li [p] $PAGER , Li [e] $EDITOR , Li [show inline] ,
 or a thought.
 Dragging selects text and copies it, as before.
-A link opens on Ctrl+Shift+click.
+Other links, and every link over SSH, open on Ctrl+Shift+click.
 Shift gives the click to the terminal, because
 .Nm
 reads the mouse itself.
@@ -874,7 +877,7 @@ emits OSC 7 working-directory updates, OSC 8 hyperlinks for Markdown links to
 http(s) and file URLs and
 for bare http(s) URLs in answers and command output,
 OSC 9;4 tab progress bars (indeterminate while working, paused on prompts, error
-on failure, cleared on idle/exit), OSC 22 pointer cursors on clickable handles,
+on failure, cleared on idle/exit), OSC 22 pointer cursors on clickable handles and links,
 optional BEL and desktop notifications (OSC 777 / 9 / 99, gated by terminal
 focus via
 .Li ?1004h ) ,

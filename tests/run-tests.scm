@@ -2838,6 +2838,13 @@
                  "\x1b[34m\x1b]8;;https://a.example\x07https://a.example\x1b]8;;\x07\x1b[0m")
     (check-equal "a line of command output without a URL is left as it is"
                  (linkify-bare-urls "no links: ftp, http, //") "no links: ftp, http, //")
+    (check-equal "the link under a column: none before its label, its URL across it, none after"
+                 (map (lambda (c) (osc8-url-at (string-append "漢 " (osc8-link "https://a.example" (theme-fg 'teal "docs")) " x") c))
+                      '(2 3 6 7))
+                 '(#f "https://a.example" "https://a.example" #f))
+    (check-equal "an OSC 8 with an empty URI, such as a clean-copy marker, ends the link"
+                 (map (lambda (c) (osc8-url-at (string-append "\x1b]8;;https://a.example\x07ab" CC-MARK "cd") c)) '(1 2))
+                 '("https://a.example" #f))
     ;; Images in answers
     (check-equal "an image line" (md-image-line "![plot](out/plot.png)") '("plot" . "out/plot.png"))
     (check-equal "an image line with the path in <>" (md-image-line "![a](<my plot.png>)") '("a" . "my plot.png"))

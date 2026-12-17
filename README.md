@@ -91,7 +91,7 @@ Thoughts appear dimmed inline with `⬩` and commands appear as compact one-line
 | `Alt+P` / `Alt+E` | open the active changed file's diff in `$PAGER` or the file in `$EDITOR` |
 | `Ctrl+T` | toggle thoughts: `shown` (default) · `hidden` (persisted) |
 | `Ctrl+P` | cycle `Σ` diffs: `collapsed` (default) · `files` · `expanded` (persisted) |
-| a click | expand or fold a burst, command, `Σ` summary, file, `[p] $PAGER` / `[e] $EDITOR` / `[show inline]` offer, or thought |
+| a click | open an http(s) link; expand or fold a burst, command, `Σ` summary, file, `[p] $PAGER` / `[e] $EDITOR` / `[show inline]` offer, or thought |
 | `Ctrl+L` | model picker (`Custom` / `Recent` / `Name` tabs): `Ctrl+F` favourite, `Alt+↑↓` order, `←→` thinking slider (remembered per model, `Del` forgets), `Ctrl+S` default, `Alt+R` refresh |
 | `Alt+M` | cycle favourite (or recent) models without opening `/models` |
 | `Ctrl+C` | clear the prompt; twice to leave. `Ctrl+D` leaves |

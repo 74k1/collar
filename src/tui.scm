@@ -339,6 +339,38 @@
                          (wait (+ tries 1)))))))))))))
 
 ;;; ---------------------------------------------------------------------------
+;;; Links: a click on an http(s) link opens it
+;;; ---------------------------------------------------------------------------
+
+(define *link-opener* 'unknown)
+
+;; xdg-open, or open on macOS. #f over SSH: the desktop is on the other side, so the
+;; terminal opens the link (Ctrl+Shift+click).
+(define (link-opener)
+  (when (eq? *link-opener* 'unknown)
+    (set! *link-opener*
+      (and (not (get-environment-variable "SSH_TTY"))
+           (find-in-path (cond-expand (macosx "open") (else "xdg-open"))))))
+  *link-opener*)
+
+;; The http(s) link drawn at cell (x, y) of the transcript, or #f.
+(define (tui-link-at ts x y)
+  (let* ((cv (ts-content-vec ts))
+         (row (+ (ts-scroll-top ts) y))
+         (url (and (link-opener) (>= y 0) (< row (vector-length cv)) (< x (- (ts-cols ts) 1))
+                   (osc8-url-at (vector-ref cv row) x))))
+    (and url (or (str-prefix? "https://" url) (str-prefix? "http://" url)) url)))
+
+;; Through sh, so that the opener, and a browser it starts, write to /dev/null and
+;; not to the output pipe of proc-spawn, which is closed at once.
+(define (tui-open-link! ts url)
+  (let ((proc (proc-spawn (list "/bin/sh" "-c" "exec \"$@\" >/dev/null" "sh" (link-opener) url) '() #f #f)))
+    (if proc
+        (begin (fd-close! (vector-ref proc 1))
+               (proc-reap! (vector-ref proc 0) 0))
+        (tui-flash! ts "could not open the link" 3500 #t))))
+
+;;; ---------------------------------------------------------------------------
 ;;; Compact formatting & 1-line adaptive footer (../pi-agent/extensions/footer.ts)
 ;;; ---------------------------------------------------------------------------
 
@@ -5763,11 +5795,12 @@
                  (tui-clear-selection! ts)
                  (ts-follow-end?-set! ts #t)
                  (ts-dirty?-set! ts #t))
-               ;; A click, not a drag, on a handle row: fold/unfold or invoke action
+               ;; A click, not a drag, on a link or a handle row: open it, fold/unfold or invoke action
                (if (and (not (ts-sel-dragged? ts))
                         (= (ts-last-click-count ts) 1)
                         (>= y 0) (< y vp-h) (< (+ (ts-scroll-top ts) y) tot)
-                        (tui-click-row! ts (+ (ts-scroll-top ts) y) (sel-pt-col pt)))
+                        (cond ((tui-link-at ts x y) => (lambda (url) (tui-open-link! ts url) #t))
+                              (else (tui-click-row! ts (+ (ts-scroll-top ts) y) (sel-pt-col pt)))))
                    (tui-clear-selection! ts)
                (begin
                  (when (cfg-copy-on-select (ts-cfg ts))
@@ -5835,10 +5868,11 @@
        (when (ts-sb-hover? ts)
          (ts-sb-hover?-set! ts #f)
          (ts-dirty?-set! ts #t))
-       (let ((over-handle? (and motion? (not (tui-any-panel-open? ts))
-                                (>= y 0) (< y vp-h)
-                                (assv (+ (ts-scroll-top ts) y) *row-handles*) #t)))
-         (tui-set-pointer! ts over-handle?))))))
+       (let ((clickable? (and motion? (not (tui-any-panel-open? ts))
+                              (>= y 0) (< y vp-h)
+                              (or (assv (+ (ts-scroll-top ts) y) *row-handles*) (tui-link-at ts x y))
+                              #t)))
+         (tui-set-pointer! ts clickable?))))))
 
 (define (tui-handle-picker-key! ts key)
   (let* ((pk (ts-picker ts))
