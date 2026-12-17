@@ -1704,6 +1704,45 @@
     (tui-handle-key! ts 'tab)
     (check-equal "tab completes to the command the list points at" (ed-text ed) "/logout ")
     (check-equal "a completed command is no longer listed" (tui-completions ts) '()))
+  ;; Paths: Tab completes the word before the cursor, the prompt draws the ones that exist
+  (let* ((d (make-pathname *test-tmp* "pc"))
+         (ts (tui-state-new (load-config '()) 80 24 #f))
+         (ed (ts-editor ts))
+         (type! (lambda (s) (ed-text-set! ed s) (ed-cursor-set! ed (string-length s))))
+         (listed? (lambda (name)
+                    (receive (dock _r _c) (tui-render-dock ts 80 24 0)
+                      (any (lambda (r) (str-prefix? name (str-trim (strip-terminal-sequences r)))) dock)))))
+    (mkdir-p-mode! (make-pathname d "alpha") #o700)
+    (write-file-atomic! (make-pathname d "alps.txt") "" #o600)
+    (write-file-atomic! (make-pathname d ".hidden") "" #o600)
+    (check-equal "the paths a word could become: a directory with its /, dotfiles only when asked for"
+                 (list (path-completions (string-append d "/al")) (path-completions (string-append d "/.h")))
+                 (list (list (string-append d "/alpha/") (string-append d "/alps.txt"))
+                       (list (string-append d "/.hidden"))))
+    (check-equal "what several paths share ends before a split character"
+                 (list (common-prefix '("src/text.scm" "src/tui.scm")) (common-prefix '("é1" "è2")))
+                 '("src/t" ""))
+    (type! (string-append "see " d "/al"))
+    (tui-handle-key! ts 'tab)
+    (check-equal "tab completes what the paths share" (ed-text ed) (string-append "see " d "/alp"))
+    (tui-handle-key! ts 'tab)
+    (check-equal "then steps through them" (ed-text ed) (string-append "see " d "/alpha/"))
+    (check-true "which are listed above the prompt by name" (listed? "alps.txt"))
+    (tui-handle-key! ts 'tab)
+    (tui-handle-key! ts 'shift-tab)
+    (check-equal "shift+tab steps back" (ed-text ed) (string-append "see " d "/alpha/"))
+    (tui-handle-key! ts 'esc)
+    (check-true "esc ends the steps" (not (listed? "alps.txt")))
+    (type! (string-append "see " d "/alpha, not " d "/nope"))
+    (check-equal "the prompt marks a word that names a directory, without its comma"
+                 (prompt-path-spans (ed-text ed))
+                 (list (cons 4 (+ 4 (string-length d) 6))))
+    (receive (dock _r _c) (tui-render-dock ts 80 24 0)
+      (check-true "in purple" (any (lambda (r) (str-contains? r (theme-code 'purple #f))) dock)))
+    (check-equal "a first word with a second / or naming what exists is a path, not a command"
+                 (map slash-command-text? (list "/settings" "/setings x" (string-append d "/alpha is it") "/dev why" "hi"))
+                 '(#t #t #f #f #f)))
+
 
   ;;; 11. Background jobs
   (let ((id (job-start! (list "sh" "-c" "echo out; echo err >&2; exit 3") "echo out" "/sess/a")))

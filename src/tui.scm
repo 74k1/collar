@@ -1722,7 +1722,7 @@
 
 ;; Render rail editor rows + cursor screen offset.
 ;; Returns (values rendered-lines-list cursor-row-in-editor cursor-col-in-editor).
-(define (editor-render ed width busy? show-hw-cursor? #!optional (thinking "off") (login-active? #f) (shell-mode #f) (pill-label #f))
+(define (editor-render ed width busy? show-hw-cursor? #!optional (thinking "off") (login-active? #f) (shell-mode #f) (pill-label #f) (path-at? #f))
   (let* ((rail-col (cond
                      (busy? 'dim)
                      ((and (string? thinking) (not (string=? thinking "off")))
@@ -1777,7 +1777,9 @@
                (receive (cp next) (utf8-decode-at text i)
                  (let* ((label (and pill-label (pill-char? cp) (pill-label (substring text i next))))
                         (label (and label (truncate-to-width label inner "…")))
-                        (ch (if label (theme-fg 'accent label) (substring text i next)))
+                        (ch (cond (label (theme-fg 'accent label))
+                                  ((and path-at? (path-at? i)) (theme-fg 'purple (substring text i next)))
+                                  (else (substring text i next))))
                         (cw (if label (visible-width label) (max 1 (char-wcwidth cp))))
                         (at-cur? (= i cur))
                         (disp (if (and at-cur? (not show-hw-cursor?))
@@ -2950,7 +2952,7 @@
                          (modulo (+ (tui-completion-index ts matches) delta) (length matches))))
   (ts-dirty?-set! ts #t))
 
-(define (render-completion-rows matches idx width max-rows)
+(define (render-completion-rows matches idx width max-rows #!optional (name-slot 'text))
   (let* ((n (length matches))
          (vis (max 1 (min n max-rows)))
          (start (max 0 (min (- idx (quotient vis 2)) (- n vis))))
@@ -2966,11 +2968,125 @@
                   (cons (truncate-to-width
                          (string-append " " (if sel? (theme-fg 'accent "›") " ")
                                         (make-string (- (gutter-width) 2) #\space)
-                                        (theme-fg (if sel? 'accent 'text) (car e))
+                                        (theme-fg (if sel? 'accent name-slot) (car e))
                                         (if (string=? (cadr e) "") "" (theme-fg 'dim (string-append " " (cadr e))))
                                         pad "   " (theme-fg 'dim (caddr e)))
                          width "…")
                         acc)))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Paths: Tab completes the word before the cursor, the prompt draws the ones that exist
+;;; ---------------------------------------------------------------------------
+
+;; ~/ at the start of a path is $HOME, for looking only: the prompt keeps the ~.
+(define (expand-home path)
+  (if (str-prefix? "~/" path)
+      (string-append (or (get-environment-variable "HOME") "") (substring path 1))
+      path))
+
+(define (prompt-space? c) (memv c '(#\space #\tab #\newline #\return)))
+
+;; The paths word could become, sorted: its directory part, then each entry whose name
+;; starts with the rest. A directory ends with /. Dotfiles only when the rest starts with
+;; a dot.
+(define (path-completions word)
+  (let* ((slash (str-last-index-of word "/"))
+         (dir-part (if slash (substring word 0 (+ slash 1)) ""))
+         (rest (if slash (substring word (+ slash 1)) word))
+         (dir (if (string=? dir-part "") "." (expand-home dir-part))))
+    (sort (filter-map (lambda (n)
+                        (and (str-prefix? rest n)
+                             (or (str-prefix? "." rest) (not (str-prefix? "." n)))
+                             (string-append dir-part n
+                                            (if (directory-exists? (make-pathname dir n)) "/" ""))))
+                      (handle-exceptions _ '() (directory dir #t)))
+          string<?)))
+
+;; The longest start every string shares, cut back to a character boundary.
+(define (common-prefix strs)
+  (let* ((s (car strs))
+         (n (let loop ((ts (cdr strs)) (n (string-length s)))
+              (if (null? ts)
+                  n
+                  (loop (cdr ts)
+                        (let ((t (car ts)))
+                          (let same ((i 0))
+                            (if (and (< i n) (< i (string-length t)) (char=? (string-ref s i) (string-ref t i)))
+                                (same (+ i 1))
+                                i))))))))
+    (let back ((n n))
+      (if (and (> n 0) (< n (string-length s))
+               (= (bitwise-and (char->integer (string-ref s n)) #xC0) #x80))
+          (back (- n 1))
+          (substring s 0 n)))))
+
+;; The paths Tab steps through, #(text start paths index), while the prompt is text.
+(define *path-steps* #f)
+
+(define (tui-path-steps ts)
+  (and *path-steps* (string=? (vector-ref *path-steps* 0) (ed-text (ts-editor ts))) *path-steps*))
+
+;; Tab on the word before the cursor: one match completes it, several complete what they
+;; share, and when that adds nothing, Tab and Shift+Tab step through them.
+(define (tui-complete-path! ts delta)
+  (let* ((ed (ts-editor ts))
+         (text (ed-text ed))
+         (cur (ed-cursor ed))
+         (steps (tui-path-steps ts))
+         (start (if steps
+                    (vector-ref steps 1)
+                    (let back ((i cur))
+                      (if (and (> i 0) (not (prompt-space? (string-ref text (- i 1))))) (back (- i 1)) i))))
+         (paths (if steps (vector-ref steps 2) (path-completions (substring text start cur))))
+         (index (cond (steps (modulo (+ (vector-ref steps 3) delta) (length paths)))
+                      ((and (pair? paths) (pair? (cdr paths))
+                            (= (string-length (common-prefix paths)) (- cur start)))
+                       (if (> delta 0) 0 (- (length paths) 1)))
+                      (else #f)))
+         (word (cond (index (list-ref paths index))
+                     ((pair? paths) (common-prefix paths))
+                     (else #f))))
+    (when word
+      (let ((new (string-append (substring text 0 start) word (substring text cur))))
+        (ed-text-set! ed new)
+        (ed-cursor-set! ed (+ start (string-length word)))
+        (set! *path-steps* (and index (vector new start paths index)))
+        (ts-dirty?-set! ts #t)))))
+
+;; The words of text that name a file or directory, as (start . end) without the
+;; punctuation around them. Kept for the text it was found for, so redrawing the same
+;; prompt looks nothing up.
+(define *prompt-paths* (cons #f '()))
+
+(define (prompt-path-spans text)
+  (unless (equal? (car *prompt-paths*) text)
+    (set! *prompt-paths*
+      (cons text
+            (let ((len (string-length text)))
+              (let loop ((i 0) (acc '()))
+                (cond
+                  ((>= i len) (reverse acc))
+                  ((prompt-space? (string-ref text i)) (loop (+ i 1) acc))
+                  (else
+                   (let* ((end (let scan ((j i)) (if (or (>= j len) (prompt-space? (string-ref text j))) j (scan (+ j 1)))))
+                          (s (let trim ((s i)) (if (and (< s end) (memv (string-ref text s) '(#\( #\" #\' #\`))) (trim (+ s 1)) s)))
+                          (e (let trim ((e end))
+                               (if (and (> e s) (memv (string-ref text (- e 1)) '(#\) #\" #\' #\` #\. #\, #\; #\: #\! #\?)))
+                                   (trim (- e 1))
+                                   e))))
+                     (loop end (if (and (< s e) (handle-exceptions _ #f (file-exists? (expand-home (substring text s e)))))
+                                   (cons (cons s e) acc)
+                                   acc))))))))))
+  (cdr *prompt-paths*))
+
+;; A line is a command when its first word starts with / and is not a path. No command
+;; has a second /; a path has one, or names something that exists.
+(define (slash-command-text? text)
+  (and (str-prefix? "/" text)
+       (let* ((len (string-length text))
+              (word (substring text 0 (let scan ((i 0)) (if (or (>= i len) (prompt-space? (string-ref text i))) i (scan (+ i 1)))))))
+         (or (and (assoc word *slash-commands*) #t)
+             (not (or (str-index-of word "/" 1) (handle-exceptions _ #f (file-exists? word))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Background jobs, as far as the screen is concerned
@@ -5124,7 +5240,7 @@
        (cond
          (mode
           (tui-run-user-shell! ts (tui-pills-expand ts typed 'model) (eq? mode 'private)))
-         ((str-prefix? "/" text)
+         ((slash-command-text? text)
           (tui-handle-slash! ts text))
          ((ts-login-session ts)
           (let* ((ls (ts-login-session ts))
@@ -5513,10 +5629,17 @@
                                             (map (lambda (s) (tui-pills-expand ts s 'label)) (ts-followup-queue ts))
                                             cols (max 3 (quotient rows 3))))
             (matches (tui-completions ts))
-            (crows (if (null? matches)
-                       (render-image-rows ts cols)
-                       (render-completion-rows matches (tui-completion-index ts matches) cols
-                                               (max 3 (min 8 (quotient rows 3)))))))
+            (steps (tui-path-steps ts))
+            (crows (cond
+                     ((pair? matches)
+                      (render-completion-rows matches (tui-completion-index ts matches) cols
+                                              (max 3 (min 8 (quotient rows 3)))))
+                     (steps
+                      ;; each path by what follows the directory they share
+                      (let ((dir (let ((s (str-last-index-of (common-prefix (vector-ref steps 2)) "/"))) (if s (+ s 1) 0))))
+                        (render-completion-rows (map (lambda (p) (list (substring p dir) "" "")) (vector-ref steps 2))
+                                                (vector-ref steps 3) cols (max 3 (min 8 (quotient rows 3))) 'purple)))
+                     (else (render-image-rows ts cols)))))
        (receive (ed-lines cur-r cur-c)
            (editor-render (ts-editor ts) cols
                           (not (eq? (ts-phase ts) 'idle))
@@ -5524,7 +5647,9 @@
                           (or (cfg-thinking (ts-cfg ts)) "off")
                           (and (ts-login-session ts) #t)
                           (ts-shell-mode ts)
-                          (lambda (ch) (tui-pill-label ts ch)))
+                          (lambda (ch) (tui-pill-label ts ch))
+                          (let ((spans (prompt-path-spans (ed-text (ts-editor ts)))))
+                            (lambda (i) (any (lambda (sp) (and (>= i (car sp)) (< i (cdr sp)))) spans))))
          (let* ((sep (dock-separator-row cols))
                 (body (append qrows crows ed-lines))
                 (styled (if (eq? *panel-style* 'recessed) (wrap-panel-chrome body cols) body)))
@@ -6044,6 +6169,7 @@
       (let* ((ed (ts-editor ts))
              (before (ed-text ed))
              (before-cursor (ed-cursor ed)))
+        (unless (memq key '(tab shift-tab)) (set! *path-steps* #f))
         (cond
           ((eq? key 'ctrl-c)
            (cond
@@ -6105,13 +6231,16 @@
                (ts-dirty?-set! ts #t))))
           ((eq? key 'tab)
            (let ((matches (tui-completions ts)))
-             (when (pair? matches)
-               (let* ((e (list-ref matches (tui-completion-index ts matches)))
-                      (t (if (string=? (cadr e) "") (car e) (string-append (car e) " "))))
-                 (ed-text-set! ed t)
-                 (ed-cursor-set! ed (string-length t))
-                 (ts-comp-set! ts #f)
-                 (ts-dirty?-set! ts #t)))))
+             (if (pair? matches)
+                 (let* ((e (list-ref matches (tui-completion-index ts matches)))
+                        (t (if (string=? (cadr e) "") (car e) (string-append (car e) " "))))
+                   (ed-text-set! ed t)
+                   (ed-cursor-set! ed (string-length t))
+                   (ts-comp-set! ts #f)
+                   (ts-dirty?-set! ts #t))
+                 (tui-complete-path! ts 1))))
+          ((and (eq? key 'shift-tab) (not (ts-shell-mode ts)))
+           (tui-complete-path! ts -1))
           ((eq? key 'ctrl-o)
            ;; 3 stages: collapsed (0), compact (1, default), expanded (2); persisted in config.sexp
            (tui-set-detail! ts (+ *detail* 1))

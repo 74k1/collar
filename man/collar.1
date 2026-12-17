@@ -488,9 +488,10 @@ A command collar runs is not stopped.
 Cancel the run, close a panel, clear selection, or press twice on an empty
 idle prompt to open the session tree
 .Pq Li /tree .
-.It Tab
-Complete the command being typed.
-In shell mode: complete from the commands you ran with
+.It Tab , Shift+Tab
+Complete the command being typed, or else the path before the cursor
+.Pq see Sx Paths .
+In shell mode, Tab completes from the commands you ran with
 .Sq \&!
 before.
 .It Alt+O
@@ -602,7 +603,9 @@ Leave.
 .Ss Commands
 A line that starts with
 .Sq /
-is a command.
+is a command, unless its first word is a path: one with a second
+.Sq / ,
+or one that names a file or directory that exists.
 As it is typed, the commands it could become are listed above the prompt with
 what each does; Up and Down move in the list, Tab completes, and Enter runs
 the one the list points at, so
@@ -799,6 +802,20 @@ A pill is one character to the cursor, deletion and undo.
 The model receives the text.
 The transcript shows the paste in a code block and an image drawn on a line of
 its own.
+.Ss Paths
+Tab completes the word before the cursor as a path: relative to the working
+directory, absolute, or under
+.Pa ~/ .
+When several paths match, Tab completes what they share; then Tab and
+Shift+Tab step through them, listed above the prompt.
+While commands are listed, Tab completes a command instead.
+No command name has a second
+.Sq / ,
+so
+.Li /etc/
+is a path.
+A word in the prompt that names a file or directory that exists is drawn in
+purple.
 .Ss Shell mode
 .Sq \&!
 at the start of the prompt turns the prompt into your shell: the line is a

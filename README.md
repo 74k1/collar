@@ -82,7 +82,7 @@ Thoughts appear dimmed inline with `⬩` and commands appear as compact one-line
 | `Alt+Enter` | queue for when the run is over |
 | `Up`, `Alt+Up` | take queued messages back into the prompt |
 | `Esc` | cancel the run; twice on an empty idle prompt to open `/tree` |
-| `Tab` | complete the command being typed; in panels, switch tabs; in shell mode, complete from `!` history |
+| `Tab` / `Shift+Tab` | complete the command being typed, or else the path before the cursor (what the matches share, then step through them); in panels, switch tabs; in shell mode, complete from `!` history |
 | `Ctrl+G` | write the prompt in `$VISUAL` or `$EDITOR` |
 | `Ctrl+V` | paste the text on the clipboard, or attach the image on it |
 | `Down` | in an empty prompt: the session's jobs, and the end of the picked one's log |
@@ -105,6 +105,9 @@ the start of the line leaves the mode.
 `Tab` completes, and `Enter` runs the one the list points at, so `/lo` and `Enter` is
 `/login`: `/models`, `/thinking`, `/login`, `/logout`, `/resume [id]`, `/tree`, `/name [text]`,
 `/new`, `/clear`, `/jobs`, `/usage`, `/settings`, `/debug`, `/transcript`, `/help`, `/quit`.
+A first word with a second `/`, or one that names a file or directory that exists, is a path:
+`/etc/nixos/configuration.nix is broken` goes to the model. Words in the prompt that name a
+file or directory that exists are drawn in purple.
 
 **Changes.** Collar snapshots the working tree via a strictly read-only Git object-store overlay inside `$COLLAR_SESSION/snap/` — it never invokes `jj`, never mutates `.git` or `.jj`, and never triggers GPG signing. Beneath the final answer, `Σ N files  +A -D` summarizes net edits; expanding an individual command also shows its per-tool file delta. Patches render with [Difftastic](https://difftastic.wilfred.me.uk/) (`difft`) by default when on `PATH` (falling back to colorized unified diff). Files exceeding 50 changed lines offer `[p] $PAGER`, `[e] $EDITOR`, or `[show inline]` instead of flooding scrollback. The model receives none of this.
 
