@@ -1591,6 +1591,29 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
       (call-with-input-file path
         (lambda (p) (read-string #f p)))))
 
+;; Requests from a child must be bounded regular files, never symlinks or FIFOs.
+(define (read-request-file path limit)
+  (let* ((size (+ limit 1))
+         (buf (make-string size))
+         (n ((foreign-lambda* int ((nonnull-c-string path) (scheme-pointer buf) (int size))
+               "int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+                if (fd < 0) C_return(-1);
+                struct stat st;
+                int got = -1;
+                if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0 && st.st_size < size) {
+                    got = 0;
+                    while (got < size) {
+                        ssize_t n = read(fd, (char *)buf + got, (size_t)(size - got));
+                        if (n > 0) { got += (int)n; continue; }
+                        if (n < 0 && errno == EINTR) continue;
+                        if (n < 0) got = -1;
+                        break;
+                    }
+                }
+                close(fd);
+                C_return(got);") path buf size)))
+    (and (<= 0 n limit) (substring buf 0 n))))
+
 (define (fast-git-branch)
   (let* ((buf (make-string 128))
          (n ((foreign-lambda int "collar_fast_git_branch" scheme-pointer int) buf 128)))

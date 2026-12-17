@@ -120,7 +120,18 @@
         ((or (nonempty-env "ITERM_SESSION_ID") (nonempty-env "WT_SESSION"))
          (tty-write-all (string-append "\x1b]9;" t (if (> (string-length b) 0) (string-append ": " b) "") "\x1b\\")))
         (else
-         (tty-write-all (string-append "\x1b]777;notify;" t ";" b "\x1b\\")))))))
+         (tty-write-all (string-append "\x1b]777;notify;" (str-replace-all t ";" ":") ";" b "\x1b\\")))))))
+
+;; The first line of the newest item of kind, in plain words: what a notification shows of
+;; an answer or an error. Markdown's ** and ` are left out.
+(define (tui-last-line ts kind)
+  (let loop ((its (reverse (ts-items ts))))
+    (cond
+      ((null? its) "")
+      ((and (eq? (vector-ref (car its) 0) kind) (string? (vector-ref (car its) 1))
+            (find (lambda (l) (> (string-length (str-trim l)) 0)) (str-split-lines (vector-ref (car its) 1))))
+       => (lambda (l) (one-line-summary (str-replace-all (str-replace-all l "**" "") "`" "") 120)))
+      (else (loop (cdr its))))))
 
 ;; OSC 22 mouse pointer shape over interactive handles and scrollbar.
 (define (tui-set-pointer! ts pointer?)
@@ -412,26 +423,6 @@
       ((and (> (string-length home) 0) (str-prefix? (string-append home "/") dir))
        (string-append "~" (substring dir (string-length home))))
       (else dir))))
-
-;; Paths and session names are data, not terminal escapes or OSC terminators.
-(define (terminal-label s)
-  (let ((len (string-length s)))
-    ;; Fast path: printable ASCII without ESC/C0/DEL needs zero allocations.
-    (let scan ((i 0))
-      (if (>= i len)
-          s
-          (let ((b (char->integer (string-ref s i))))
-            (if (and (>= b 32) (< b 127))
-                (scan (+ i 1))
-                (let ((clean (strip-terminal-sequences s)))
-                  (let loop ((j 0) (out '()))
-                    (if (>= j (string-length clean))
-                        (apply string-append (reverse out))
-                        (receive (cp next) (utf8-decode-at clean j)
-                          (loop next (cons (if (or (< cp 32) (<= 127 cp 159))
-                                               " "
-                                               (utf8-encode-cp cp))
-                                           out))))))))))))
 
 ;; The last line. `left` is (#(rank text paint) ...) in the order shown. Drop the
 ;; highest rank first. Rank zero stays, with the path cut from the left if necessary.
@@ -1853,7 +1844,7 @@
                   egress-gate egress-allowed tool-delta-job active-diff-file
                   last-tps last-frame-ms
                   ;; /resume panel, cross-directory resume prompt, and /tree panel
-                  resume-panel dir-prompt tree-panel held-model usage-panel user-job)
+                  resume-panel dir-prompt tree-panel held-model usage-panel user-job outcome)
   tui-state?
   (cfg                ts-cfg)
   (cols               ts-cols               ts-cols-set!)
@@ -1923,13 +1914,13 @@
   (patch-job          ts-patch-job          ts-patch-job-set!)    ;; #f | (job . file)
   (jobs-panel         ts-jobs-panel         ts-jobs-panel-set!)   ;; #f | #(index tall?)
   (pills              ts-pills              ts-pills-set!)        ;; the pastes and images standing in the prompt, newest first
-  (secret             ts-secret             ts-secret-set!)       ;; #f | #(name why request-path typed) while you are asked
+  (secret             ts-secret             ts-secret-set!)       ;; #f | #(name why request-path typed scroll) while you are asked
   (settings           ts-settings           ts-settings-set!)     ;; #f | (tab-idx . row-idx)
   (away               ts-away               ts-away-set!)         ;; #f | (pid . k): a program that has the terminal
   (focused?           ts-focused?           ts-focused?-set!)
   (progress-state     ts-progress-state     ts-progress-state-set!)
   (pointer?           ts-pointer?           ts-pointer?-set!)
-  (askpass            ts-askpass            ts-askpass-set!)      ;; #f | #(prompt fifo req typed cmd)
+  (askpass            ts-askpass            ts-askpass-set!)      ;; #f | #(prompt fifo req typed scroll cmd)
   (ephemeral-secrets  ts-ephemeral-secrets  ts-ephemeral-secrets-set!) ;; (("password" . val) ...) for active cmd only
   (egress-gate        ts-egress-gate        ts-egress-gate-set!)  ;; #f | #(findings results edit-st mode)
   (egress-allowed     ts-egress-allowed     ts-egress-allowed-set!) ;; list of raw secret strings allowed this session
@@ -1942,7 +1933,8 @@
   (tree-panel         ts-tree-panel         ts-tree-panel-set!)     ;; #f | tree-panel-state
   (held-model         ts-held-model         ts-held-model-set!)     ;; #f | (prov id thinking save?) chosen during a turn
   (usage-panel        ts-usage-panel        ts-usage-panel-set!)    ;; #f | (#(provider job rows) ...) while /usage is open
-  (user-job           ts-user-job           ts-user-job-set!))      ;; #f | #(sj tool-item queue): your ! or !! command
+  (user-job           ts-user-job           ts-user-job-set!)       ;; #f | #(sj tool-item queue): your ! or !! command
+  (outcome            ts-outcome            ts-outcome-set!))       ;; #f | done | stopped | failed: the last run, until a key or focus
 
 (define (tui-state-new cfg cols rows branch)
   (make-tui-state cfg cols rows branch
@@ -1963,7 +1955,7 @@
                   #f '() #f #f #f
                   #t 'clear #f #f '() #f '() #f #f
                   #f 0.0
-                  #f #f #f #f #f #f))
+                  #f #f #f #f #f #f #f))
 
 ;; Notes: a few words at the bottom right of the transcript, on no ground of their own,
 ;; that go away by themselves. The newest is the lowest. flash-msg holds them as
@@ -2756,6 +2748,7 @@
 ;; Slots: #(0:start-ms 1:in 2:out 3:call-ms 4:live-chars 5:call-start-ms 6:changes
 ;;          7:cached 8:ttft-ms 9:calls 10:cost-usd 11:start-wall)
 (define (tui-run-begin! ts)
+  (ts-outcome-set! ts #f)
   (unless (ts-run ts)
     (ts-run-set! ts (vector (now-ms) 0 0 0 0 #f (vector 'changes #f #f '())
                             0 #f 0 0.0 (sys-wall-clock #f)))))
@@ -2857,8 +2850,7 @@
            (cost (vector-ref r 10))
            (eff-ms (if (> stream-ms 0) stream-ms dur-ms))
            (tps (and (> out-tok 0) (>= eff-ms 10) (/ out-tok (/ eff-ms 1000.0))))
-           (ss (ts-session ts))
-           (label (if (and ss (> (string-length (ss-name ss)) 0)) (ss-name ss) (cfg-name (ts-cfg ts)))))
+           (ss (ts-session ts)))
       (when tps (ts-last-tps-set! ts tps))
       (when (and *debug-view?* (> calls 0))
         (tui-append-item!
@@ -2869,12 +2861,11 @@
       (ts-run-set! ts #f)
       (ts-dirty?-set! ts #t)
       (tui-emit-progress! ts (if failed? 'error 'clear))
+      (ts-outcome-set! ts (cond (interrupted? 'stopped) (failed? 'failed) (else 'done)))
       (when interrupted? (tui-append-item! ts (vector 'notice "Interrupted" #f)))
       (unless interrupted?
-        (tui-alert! ts label
-                    (if failed?
-                        "Run ended with an error"
-                        (string-append "Finished in " (fmt-duration dur))))))))
+        (tui-alert! ts (string-append (tui-project-name) (if failed? ": failed after " ": done in ") (fmt-duration dur))
+                    (tui-last-line ts (if failed? 'notice 'assistant)))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Shell mode: the prompt as your own shell
@@ -3924,76 +3915,107 @@
   (append (if (ts-tool-job ts) (list (car (ts-tool-job ts))) '())
           (if (ts-user-job ts) (list (vector-ref (ts-user-job ts) 0)) '())))
 
-;; A running command of this session may be waiting for a secret (`*.req`) or an
-;; askpass password (`*.askpass`): look four times a second.
+;; Keep paragraphs but do not let requests style or control the terminal.
+(define (credential-text text)
+  (str-trim (str-join (map terminal-label (str-split-lines text)) "\n")))
+
+;; A running command may be waiting for a secret (*.req) or password (*.askpass).
 (define (tui-asks-tick! ts now)
   (let ((ss (ts-session ts))
         (sc (ts-secret ts))
-        (ap (ts-askpass ts)))
+        (ap (ts-askpass ts))
+        (commands (tui-running-commands ts)))
     (cond
-      ((and sc (null? (tui-running-commands ts)))
+      ((and sc (null? commands))
        (tui-secret-answer! (vector-ref sc 2) "refused")
        (ts-secret-set! ts #f)
        (ts-dirty?-set! ts #t))
-      ((and ap (null? (tui-running-commands ts)))
+      ((and ap (null? commands))
        (tui-askpass-answer! ap #f "")
        (ts-askpass-set! ts #f)
        (ts-dirty?-set! ts #t))
-      ((and ss (not sc) (not ap) (pair? (tui-running-commands ts)) (>= (- now *asks-scanned-ms*) 200))
+      ((and ss (not sc) (not ap) (pair? commands) (>= (- now *asks-scanned-ms*) 200))
        (set! *asks-scanned-ms* now)
        (let* ((dir (asks-dir (ss-dir ss)))
               (entries (if (directory-exists? dir) (handle-exceptions _ '() (directory dir)) '()))
-              (asks (filter (lambda (f) (str-suffix? ".askpass" f)) entries))
-              (reqs (filter (lambda (f) (str-suffix? ".req" f)) entries)))
+              (ask (find (lambda (f) (str-suffix? ".askpass" f)) entries))
+              (req (find (lambda (f) (str-suffix? ".req" f)) entries)))
          (cond
-           ((pair? asks)
-            (let* ((path (make-pathname dir (car asks)))
-                   (base (substring path 0 (- (string-length path) 8)))
-                   (fifo (string-append base ".fifo"))
-                   (prompt (str-trim (display-safe-text (or (handle-exceptions _ #f (read-file-string path)) "Password:"))))
-                   ;; with two commands running, either may be the one that asks
-                   (cmd (str-join (map (lambda (sj) (one-line-summary (sj-command sj) 140)) (tui-running-commands ts))
-                                  "  ·  $ ")))
-              (ts-askpass-set! ts (vector (if (> (string-length prompt) 0) prompt "Password:")
-                                          fifo path "" cmd))
-              (tui-emit-progress! ts 'paused)
-              (tui-alert! ts "Password requested" prompt)
-              (ts-dirty?-set! ts #t)))
-           ((pair? reqs)
-            (let* ((path (make-pathname dir (car reqs)))
-                   (lines (str-split-lines (or (handle-exceptions _ #f (read-file-string path)) "")))
-                   (name (if (pair? lines) (str-trim (car lines)) ""))
-                   (why (if (and (pair? lines) (pair? (cdr lines)))
-                            (one-line-summary (display-safe-text (cadr lines)) 160)
-                            "")))
-              (if (secret-allowed-name? name)
-                  (begin
-                    (ts-secret-set! ts (vector name why path ""))
+           (ask
+            (let* ((path (make-pathname dir ask))
+                   (raw (read-request-file path *ask-request-limit*)))
+              (if (not raw)
+                  (handle-exceptions _ #f (delete-file path))
+                  (let* ((fifo (string-append (substring path 0 (- (string-length path) 8)) ".fifo"))
+                         (prompt (credential-text raw))
+                         ;; If two commands run, either may be the one that asks.
+                         (cmd (str-join (map (lambda (sj) (string-append "$ " (credential-text (sj-command sj)))) commands)
+                                        "\n")))
+                    (ts-askpass-set! ts (vector (if (string=? prompt "") "Password:" prompt) fifo path "" 0 cmd))
                     (tui-emit-progress! ts 'paused)
-                    (tui-alert! ts (string-append "Secret requested: " name) why)
+                    (tui-alert! ts (string-append (tui-project-name) ": needs your password")
+                                (one-line-summary cmd 160))
+                    (ts-dirty?-set! ts #t)))))
+           (req
+            (let* ((path (make-pathname dir req))
+                   (raw (read-request-file path *ask-request-limit*))
+                   (nl (and raw (str-index-of raw "\n")))
+                   (name (and nl (str-trim (substring raw 0 nl)))))
+              (if (and name (secret-allowed-name? name))
+                  (let ((why (credential-text (substring raw (+ nl 1)))))
+                    (ts-secret-set! ts (vector name why path "" 0))
+                    (tui-emit-progress! ts 'paused)
+                    (tui-alert! ts (string-append (tui-project-name) ": needs a secret")
+                                (one-line-summary (if (string=? why "") name (string-append name ": " why)) 160))
                     (ts-dirty?-set! ts #t))
                   (tui-secret-answer! path "refused"))))))))))
 
-(define (secret-render ts width)
-  (let* ((sc (ts-secret ts))
+(define (credential-page-size rows)
+  (max 1 (- rows 7)))
+
+(define (credential-render ts width rows)
+  (let* ((ap (ts-askpass ts))
+         (ask (or ap (ts-secret ts)))
+         (inner (max 1 (- width 3)))
+         (wrap (lambda (text slot)
+                 (if (string=? text "") '()
+                     (map (lambda (line) (string-append "   " (theme-fg slot line)))
+                          (wrap-text-with-ansi text inner)))))
+         (details (if ap
+                      (append (wrap (vector-ref ap 5) 'text) (wrap (vector-ref ap 0) 'strong))
+                      (wrap (vector-ref ask 1) 'muted)))
+         (total (length details))
+         (page (credential-page-size rows))
+         (last-top (max 0 (- total page)))
+         (top (min last-top (vector-ref ask 4)))
          (dim (lambda (s) (theme-fg 'dim s)))
-         (typed (vector-ref sc 3))
+         (typed (vector-ref ask 3))
          (dots (let loop ((i 0) (n 0))
-                 (if (>= i (string-length typed))
+                 (if (or (>= i (string-length typed)) (>= n (- width 4)))
                      (str-repeat "•" n)
-                     (receive (_ next) (utf8-decode-at typed i) (loop next (+ n 1)))))))
-    (wrap-panel-chrome
-     (map (lambda (l) (truncate-to-width l width "…"))
-          (append
-           (list ""
-                 (string-append "   " (dim "Secret · ") (theme-fg 'strong (vector-ref sc 0))))
-           (if (string=? (vector-ref sc 1) "") '() (list (string-append "   " (theme-fg 'muted (vector-ref sc 1)))))
-           (list (string-append "   " (dim "A command asked for it. The model gets the name, never what you type."))
-                 ""
-                 (string-append " " (theme-fg 'change "┃") " " dots "\x1b[7m \x1b[27m")
-                 ""
-                 (string-append "   " (dim "enter store · esc refuse")))))
-     width)))
+                     (receive (_ next) (utf8-decode-at typed i) (loop next (+ n 1))))))
+         (input (string-append " " (theme-fg (if ap 'warning 'change) "┃") " " dots "\x1b[7m \x1b[27m"))
+         (scroll-hint (if (> last-top 0)
+                          (string-append "↑↓ scroll (" (number->string (+ top 1)) "–"
+                                         (number->string (min total (+ top page))) "/"
+                                         (number->string total) ") · ")
+                          ""))
+         (lines (append
+                 (list (string-append "   "
+                                      (if ap (theme-fg 'warning (theme-bold "Password prompt"))
+                                          (string-append (dim "Secret · ") (theme-fg 'strong (vector-ref ask 0))))))
+                 (take (drop details top) page)
+                 (if (>= rows 8)
+                     (list (string-append "   " (dim (if ap "Sent once, never stored." "Stored for later commands."))))
+                     '())
+                 (list input)
+                 (if (>= rows 7)
+                     (list (string-append "   " (dim (string-append scroll-hint
+                                                                  (if ap "enter send once · esc cancel" "enter store · esc refuse")))))
+                     '()))))
+    (vector-set! ask 4 top)
+    (let ((clipped (map (lambda (line) (truncate-to-width line width "…")) lines)))
+      (if (> rows 5) (wrap-panel-chrome clipped width) clipped))))
 
 (define (tui-handle-secret-key! ts key)
   (let* ((sc (ts-secret ts))
@@ -4015,27 +4037,6 @@
       ((eq? key 'ctrl-u) (vector-set! sc 3 ""))
       ((string? key) (vector-set! sc 3 (string-append typed key))))
     (ts-dirty?-set! ts #t)))
-
-(define (askpass-render ts width)
-  (let* ((ap (ts-askpass ts))
-         (dim (lambda (s) (theme-fg 'dim s)))
-         (typed (vector-ref ap 3))
-         (dots (let loop ((i 0) (n 0))
-                 (if (>= i (string-length typed))
-                     (str-repeat "•" n)
-                     (receive (_ next) (utf8-decode-at typed i) (loop next (+ n 1)))))))
-    (wrap-panel-chrome
-     (map (lambda (l) (truncate-to-width l width "…"))
-          (list ""
-                (string-append "   " (theme-fg 'warning (theme-bold "Password prompt")) (dim " · SUDO_ASKPASS / SSH_ASKPASS"))
-                (string-append "   " (dim "$ ") (theme-fg 'text (vector-ref ap 4)))
-                (string-append "   " (theme-fg 'strong (vector-ref ap 0)))
-                (string-append "   " (dim "Sent once via 0600 FIFO, redacted if echoed, never written to disk."))
-                ""
-                (string-append " " (theme-fg 'warning "┃") " " dots "\x1b[7m \x1b[27m")
-                ""
-                (string-append "   " (dim "enter send once · esc cancel"))))
-     width)))
 
 (define (tui-handle-askpass-key! ts key)
   (let* ((ap (ts-askpass ts))
@@ -4162,7 +4163,8 @@
               (else
                (ts-egress-gate-set! ts (vector findings clean-results edit-st steer?))
                (tui-emit-progress! ts 'paused)
-               (tui-alert! ts "Outbound Egress Gate" "Potential secret detected before API send")
+               (tui-alert! ts (string-append (tui-project-name) ": held a message")
+                           (one-line-summary (string-append "It may contain a secret: " (str-join (delete-duplicates (map ef-label findings)) ", ")) 160))
                (ts-dirty?-set! ts #t))))))))
 
 ;;; ---------------------------------------------------------------------------
@@ -4270,6 +4272,9 @@
 ;; Pasted text, from the terminal or from Ctrl+V, goes where typing goes: a dock or panel
 ;; that reads text gets it as one line, the prompt gets it as a paste.
 (define (tui-take-paste! ts text)
+  (when (ts-outcome ts)
+    (ts-outcome-set! ts #f)
+    (ts-dirty?-set! ts #t))
   (cond
     ((ts-askpass ts) (tui-handle-askpass-key! ts (str-replace-all text "\n" "")))
     ((ts-secret ts) (tui-handle-secret-key! ts (str-replace-all text "\n" "")))
@@ -4635,6 +4640,7 @@
   (tui-run-begin! ts)
   (let ((ss (tui-ensure-session! ts)))
     (session-ingest-child-costs! ss)
+    (session-ingest-name! ss)
     (if (session-over-budget? ss)
         (begin
           (tui-append-item! ts (vector 'notice
@@ -4764,6 +4770,9 @@
   (when (ts-askpass ts)
     (tui-askpass-answer! (ts-askpass ts) #f "")
     (ts-askpass-set! ts #f))
+  (when (ts-secret ts)
+    (tui-secret-answer! (vector-ref (ts-secret ts) 2) "refused")
+    (ts-secret-set! ts #f))
   (when (ts-egress-gate ts)
     (ts-egress-gate-set! ts #f))
   (when (ts-tool-job ts)
@@ -4811,6 +4820,7 @@
   (ts-tool-results-set! ts '())
   (ts-phase-set! ts 'idle)
   (tui-run-end! ts #t)
+  (when discard? (ts-outcome-set! ts #f))
   (when (tui-has-queued? ts)
     (tui-dequeue-to-editor! ts)))
 
@@ -5278,6 +5288,7 @@
 (define (tui-cancel-user-job! ts)
   (shell-job-abort! (vector-ref (ts-user-job ts) 0))
   (tui-end-user-job! ts 'error 'cancelled)
+  (ts-outcome-set! ts 'stopped)
   (unless (ts-tool-job ts) (ts-ephemeral-secrets-set! ts '())))
 
 ;; Your command has ended. !! keeps its output from the model. A ! command's output goes
@@ -5292,6 +5303,7 @@
          (ephem (ts-ephemeral-secrets ts)))
     (tui-end-user-job! ts (if err? 'error 'success) (if (sj-timed-out? sj) 'timeout code))
     (unless (ts-tool-job ts) (ts-ephemeral-secrets-set! ts '())) ; a password may be for the model's
+    (when (ts-session ts) (session-ingest-name! (ts-session ts)))
     (tui-jobs-look-now! ts)
     (unless private?
       (handle-exceptions exn
@@ -5614,10 +5626,25 @@
         (ts-active-diff-file-set! ts (car (vector-ref last-ch 3))))))
   (ts-dirty?-set! ts #t))
 
+;; The directory collar works in, by its last name: ~ for home, / for the root.
+(define (tui-project-name)
+  (let ((d (shorten-home (current-directory))))
+    (if (member d '("~" "/")) d (pathname-strip-directory d))))
+
+;; The window title: a mark, then the project and the session. ? collar waits for you,
+;; ◦ it works or a command of yours runs. Then how the last run ended, until you press a
+;; key or come back: ✓ done, ▪ stopped by you, × failed.
 (define (tui-title ts)
   (let* ((ss (ts-session ts))
-         (name (if (and ss (not (string=? (ss-name ss) ""))) (ss-name ss) (cfg-name (ts-cfg ts)))))
-    (string-append (terminal-label (shorten-home (current-directory))) ": "
+         (name (if (and ss (not (string=? (ss-name ss) ""))) (ss-name ss) (cfg-name (ts-cfg ts))))
+         (mark (cond ((or (ts-secret ts) (ts-askpass ts) (ts-egress-gate ts)) "? ")
+                     ((tui-working? ts) "◦ ")
+                     (else (case (ts-outcome ts)
+                             ((done) "✓ ")
+                             ((stopped) "▪ ")
+                             ((failed) "× ")
+                             (else ""))))))
+    (string-append mark (terminal-label (tui-project-name)) ": "
                    (truncate-to-width (terminal-label name) 80 "…"))))
 
 ;; Left: path, context, cost and jobs. Right: shell, model and thinking level.
@@ -5699,10 +5726,8 @@
 
 (define (tui-render-dock ts cols rows now)
   (cond
-    ((ts-askpass ts)
-     (values (askpass-render ts cols) #f #f))
-    ((ts-secret ts)
-     (values (secret-render ts cols) #f #f))
+    ((or (ts-askpass ts) (ts-secret ts))
+     (values (credential-render ts cols rows) #f #f))
     ((ts-egress-gate ts)
      (values (egress-gate-render ts cols) #f #f))
     ((ts-model-panel ts)
@@ -5970,7 +5995,11 @@
       ;; Scroll wheel
       (wheel?
        (let ((dir (if (= low 0) -1 1)))
-         (tui-scroll-by! ts (* dir (if alt? 15 3)))))
+         (if (and (>= y vp-h) (or (ts-askpass ts) (ts-secret ts)))
+             (let ((ask (or (ts-askpass ts) (ts-secret ts))))
+               (vector-set! ask 4 (max 0 (+ (vector-ref ask 4) (* dir 3))))
+               (ts-dirty?-set! ts #t))
+             (tui-scroll-by! ts (* dir (if alt? 15 3))))))
       ;; Active scrollbar drag
       ((ts-sb-drag? ts)
        (if release?
@@ -6234,6 +6263,10 @@
     (ts-dirty?-set! ts #t)))
 
 (define (tui-handle-key! ts key)
+  ;; How the last run ended shows in the title until you press a key or come back.
+  (when (and (ts-outcome ts) (not (eq? key 'focus-out)))
+    (ts-outcome-set! ts #f)
+    (ts-dirty?-set! ts #t))
   (cond
     ((eq? key 'focus-in)
      (ts-focused?-set! ts #t))
@@ -6242,10 +6275,15 @@
      (ts-sel-press?-set! ts #f)
      (ts-sel-autoscroll-dir-set! ts 0)
      (ts-sb-drag?-set! ts #f))
-    ((ts-askpass ts)
-     (tui-handle-askpass-key! ts key))
-    ((ts-secret ts)
-     (tui-handle-secret-key! ts key))
+    ((or (ts-askpass ts) (ts-secret ts))
+     (case key
+       ((up down page-up page-down)
+        (let* ((ask (or (ts-askpass ts) (ts-secret ts)))
+               (step (if (memq key '(page-up page-down)) (credential-page-size (ts-rows ts)) 1))
+               (delta (if (memq key '(up page-up)) (- step) step)))
+          (vector-set! ask 4 (max 0 (+ (vector-ref ask 4) delta)))
+          (ts-dirty?-set! ts #t)))
+       (else (if (ts-askpass ts) (tui-handle-askpass-key! ts key) (tui-handle-secret-key! ts key)))))
     ((ts-egress-gate ts)
      (tui-handle-egress-gate-key! ts key))
     ((ts-model-panel ts)
@@ -6865,6 +6903,7 @@
             (vector-set! it 10 (if (sj-timed-out? sj) 'timeout code))
             (ts-tool-results-set! ts (cons (cons (sj-call-id sj) formatted) (ts-tool-results ts)))
             (ts-tool-job-set! ts #f)
+            (session-ingest-name! ss)
             (tui-jobs-look-now! ts)
             (let ((changes (vector-ref (ts-run ts) 6)))
               (when (string? (vector-ref changes 1)) (tui-snap-start! ts 'after changes it)))

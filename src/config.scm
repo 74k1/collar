@@ -796,5 +796,6 @@
        "To show the user an image file, write ![alt](path) on a line of its own.\n"
        "After each turn you get context size, token counts, estimated cost, elapsed time and job status.\n"
        "`collar --help` lists local commands. In the fullscreen interface, use `collar secret NAME` to request credentials without putting them in the conversation (later commands receive $NAME), and `sudo -A` or `collar askpass` when a command needs a password.\n"
+       "Once per session, use `collar name <a few words>` to give it a short task label, unless the user named it.\n"
        "Reply without a tool call to return control to the user."
        (load-agents-md-section))))

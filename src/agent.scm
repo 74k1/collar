@@ -1031,6 +1031,31 @@
         ((< secs 86400) (string-append (number->string (quotient secs 3600)) "h"))
         (else (string-append (number->string (quotient secs 86400)) "d"))))
 
+(define *name-request-limit* 4096)
+
+(define (session-name-line text)
+  (let* ((trimmed (str-trim text))
+         (end (str-index-of trimmed "\n")))
+    (truncate-to-width (str-trim (terminal-label (if end (substring trimmed 0 end) trimmed))) 60 "")))
+
+;; Leave a name for the parent session to take up before the next model request.
+(define (name-main args)
+  (let* ((session (nonempty-env "COLLAR_SESSION"))
+         (words (if (and (pair? args) (string=? (car args) "--")) (cdr args) args))
+         (name (session-name-line (str-join words " "))))
+    (define (fail status msg)
+      (fprintf (current-error-port) "collar: name: ~A\n" msg)
+      status)
+    (cond
+      ((string=? name "") (fail 2 "usage: collar name <words>"))
+      ((not session) (fail 2 "not inside a session"))
+      ((> (string-length name) *name-request-limit*) (fail 2 "name is too long"))
+      ((let ((m (handle-exceptions _ #f (session-read-meta session))))
+         (and m (eq? (json-alist-ref m "named" #f) #t)))
+       (fail 1 "named with /name; keeping that name"))
+      ((handle-exceptions _ #f (write-file-atomic! (make-pathname session "name.req") name #o600) #t) 0)
+      (else (fail 1 "could not leave the name")))))
+
 ;; h sessions [--json]: one per line, newest first: id, age, turns, name, cwd.
 ;; Exit 1 when there are none, as grep does.
 (define (sessions-main args)
@@ -1371,6 +1396,17 @@
               (ss-total-cost-set! ss (+ (ss-total-cost ss) extra))
               (session-write-meta! ss))))))))
 
+;; A name you gave with /name stays, even if a request was already pending.
+(define (session-ingest-name! ss)
+  (let ((path (make-pathname (ss-dir ss) "name.req")))
+    (when (file-exists? path)
+      (let* ((raw (and (not (ss-named? ss)) (read-request-file path *name-request-limit*)))
+             (name (and raw (session-name-line raw))))
+        (handle-exceptions _ #f (delete-file path))
+        (when (and name (not (string=? name "")))
+          (ss-name-set! ss name)
+          (session-write-meta! ss))))))
+
 ;; What every command of a session sees. The directory of this binary leads PATH, so
 ;; `collar bg` and the other commands use this binary.
 ;; Strips collar's own API keys from child shells, sets non-interactive editor/pager
@@ -1460,6 +1496,7 @@
         (session-append-user! ss prompt)
         (let turn-loop ((reverted-once? #f))
           (session-ingest-child-costs! ss)
+          (session-ingest-name! ss)
           (if (session-over-budget? ss)
               (let ((msg (string-append "budget exceeded ($" (fmt-fixed (ss-total-cost ss) 4)
                                         " / $" (fmt-fixed (ss-budget ss) 2) ")")))

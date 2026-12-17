@@ -41,6 +41,9 @@
 .Op Fl s Ar signal
 .Ar n ...
 .Nm
+.Cm name
+.Ar words ...
+.Nm
 .Cm secret
 .Op Fl f
 .Op Fl t Ar seconds
@@ -290,13 +293,25 @@ is
 .Cm INT ,
 .Cm HUP
 or a number.
+.It Cm name Ar words ...
+Name the session the command runs in, as
+.Li /name
+does.
+The command is meant for the model: the system prompt asks it to name the
+session once it knows what the session is about.
+The name is taken before the model's next request, and its first line is kept,
+at most 60 columns.
+A session you named with
+.Li /name
+keeps your name.
 .It Cm secret Oo Fl f Oc Oo Fl t Ar seconds Oc Ar NAME Op Ar why
 Ask you for a value the model will not see.
 The command is meant for the model: it leaves a request, and the fullscreen
 interface asks you with a masked prompt that shows
 .Ar NAME
 and
-.Ar why .
+.Ar why
+(wrapped, and scrollable with the arrow or page keys if long).
 What you type is stored in the session and is in the environment of every
 later command as
 .Ar NAME .
@@ -441,9 +456,27 @@ providers the cost is followed by
 .Sq (sub) :
 a subscription is not billed by the token, and the sum is what the API would
 charge.
-The terminal title shows the directory and session name.
-The first prompt supplies the name unless you set it with
-.Li /name .
+The terminal title shows the last name of the directory and the session name,
+after a mark:
+.Sq \&?
+when the model waits for you,
+.Sq ◦
+while it works or a command of yours runs, and how the last run ended until you
+press a key or come back to the window:
+.Sq ✓
+done,
+.Sq ▪
+stopped by you, or
+.Sq ×
+failed.
+The first prompt supplies the name until the model gives one with
+.Nm Cm name ,
+or you set it with
+.Li /name ,
+which the model then does not change.
+A desktop notification names the directory and what happened: done or failed,
+with the time the run took and the first line of the answer or the error, or a
+password, a secret or a held message that waits for you.
 After leaving fullscreen,
 .Nm
 prints the path to the last saved
@@ -1131,6 +1164,9 @@ exits 0 when the check passes and 1 when it still fails after the last
 attempt.
 .Cm secret
 exits 0 when the value is stored and 1 when you refused or did not answer.
+.Cm name
+exits 0 when the name is left for the session and 1 when you named the session
+yourself or the name cannot be written.
 A command that was misused exits 2.
 .Sh EXAMPLES
 Ask once:

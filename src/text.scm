@@ -384,6 +384,26 @@
                       (loop j (cons (substring str i j) acc))
                       (scan (+ j 1))))))))))
 
+;; Paths and session names are data, not terminal escapes or OSC terminators.
+(define (terminal-label s)
+  (let ((len (string-length s)))
+    ;; Fast path: printable ASCII without ESC/C0/DEL needs zero allocations.
+    (let scan ((i 0))
+      (if (>= i len)
+          s
+          (let ((b (char->integer (string-ref s i))))
+            (if (and (>= b 32) (< b 127))
+                (scan (+ i 1))
+                (let ((clean (strip-terminal-sequences s)))
+                  (let loop ((j 0) (out '()))
+                    (if (>= j (string-length clean))
+                        (apply string-append (reverse out))
+                        (receive (cp next) (utf8-decode-at clean j)
+                          (loop next (cons (if (or (< cp 32) (<= 127 cp 159))
+                                               " "
+                                               (utf8-encode-cp cp))
+                                           out))))))))))))
+
 (define (visible-width str)
   (sys-visible-width str))
 

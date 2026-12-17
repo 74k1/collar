@@ -38,6 +38,7 @@
     "       collar jobs [-a] [--json]         number, state, time, command\n"
     "       collar wait [-t seconds] [n...]   return when they have ended, with their status\n"
     "       collar kill [-s signal] <n...>    signal a job and everything it started\n"
+    "       collar name <words>               name this session after its task\n"
     "       collar secret NAME [why]          ask you for a value the model will not see\n"
     "       collar askpass [prompt]           one-shot password prompt (SUDO_ASKPASS / SSH_ASKPASS)\n"
     "       collar goal [-n attempts] <check> [options] -p <prompt>\n"
@@ -83,6 +84,8 @@
      (wait-main (cdr args)))
     ((and (pair? args) (string=? (car args) "kill"))
      (kill-main (cdr args)))
+    ((and (pair? args) (string=? (car args) "name"))
+     (name-main (cdr args)))
     ((and (pair? args) (string=? (car args) "secret"))
      (secret-main (cdr args)))
     ((and (pair? args) (string=? (car args) "askpass"))

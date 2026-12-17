@@ -24,6 +24,8 @@
 (define (secrets-dir session) (make-pathname session "secrets"))
 (define (asks-dir session) (make-pathname session "ask"))
 
+(define *ask-request-limit* 16384)
+
 ;; A name a shell can hold a value under.
 (define (secret-name? s)
   (and (string? s)
@@ -109,6 +111,8 @@
            ((and (not again?) (assoc name (secrets-read session))) 0)
            ((not (equal? ui "1"))
             (secret-fail 1 "there is no one to ask: this is not the fullscreen interface"))
+           ((> (+ (string-length name) (string-length why) 2) *ask-request-limit*)
+            (secret-fail 2 "request is too long"))
            (else
             (let* ((dir (asks-dir session))
                    (base (make-pathname dir (number->string (sys-getpid))))
@@ -176,6 +180,8 @@
             (askpass-fail 1 "not inside a collar session"))
            ((not (equal? ui "1"))
             (askpass-fail 1 "requires the fullscreen interface"))
+           ((> (+ (string-length prompt) 1) *ask-request-limit*)
+            (askpass-fail 2 "prompt is too long"))
            (else
             (let* ((dir (asks-dir session))
                    (base (make-pathname dir (number->string (sys-getpid))))

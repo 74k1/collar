@@ -74,7 +74,7 @@ Thoughts appear dimmed inline with `⬩` and commands appear as compact one-line
 | a spinner, a label, `(12s · ↑14.2K ↓40 · ~85 tok/s)` | that it is working: for how long, on how many tokens, how fast |
 | a few words at the bottom right | that a key or the mouse did something (`copied`); they go away by themselves |
 | the last line | path, context, cost (and optional `/ $budget`), running jobs, model and thinking level |
-| the terminal title | `path: session name` |
+| the terminal title | `directory: session name` after a mark: `?` waits for you, `◦` works; until a key or you come back, `✓` done, `▪` stopped, `×` failed |
 
 | key | does |
 |---|---|
@@ -167,7 +167,7 @@ and the command to continue that session, `collar -c <id>`. It does not print th
 conversation. If you used `--session` outside the session list, the command uses the
 absolute directory path instead of an ID.
 
-The first prompt supplies the session name unless you set it with `/name`.
+The first prompt supplies the session name until the model gives one with `collar name <words>`, which the system prompt asks it to do, or you set it with `/name`, which the model then does not change.
 In `/resume`, press `Tab` to switch between **Here** (this directory) and **All** (every directory) without losing your filter, press `Ctrl+N` to toggle explicitly named vs. unnamed sessions, and type to match either name or path. Resuming a session from another directory lets you either `cd` into the session's directory or fork it into a new session in the current directory (keeping the original untouched).
 Press `Esc` twice on an empty idle prompt (or run `/tree`) to browse turns and branches stored in sidecar `tree.jsonl` (keeping `transcript.json` flat and provider-native): `Tab` filters `All` / `Prompts` / `Branches`, `Enter` rewinds or switches branches non-destructively (reloading user prompts into the editor), and `Ctrl+F` forks from that turn into a new standalone session.
 `collar -c` continues the latest one started in this directory, `collar -c <id>` a

@@ -1,6 +1,6 @@
 # AGENTS.md — collar
 
-`collar` is a minimal, native-compiled **CHICKEN Scheme 5** fullscreen TUI coding agent harness implementing the Freehand single-shell architecture (strictly one shell tool, mutable native `transcript.json`, per-turn resource meter) with programs that ride on that one shell (`secret`, `askpass`, `bg`/`jobs`/`wait`/`kill`) and one that stands around the loop (`goal`).
+`collar` is a minimal, native-compiled **CHICKEN Scheme 5** fullscreen TUI coding agent harness implementing the Freehand single-shell architecture (strictly one shell tool, mutable native `transcript.json`, per-turn resource meter) with programs that ride on that one shell (`secret`, `askpass`, `name`, `bg`/`jobs`/`wait`/`kill`) and one that stands around the loop (`goal`).
 
 ## Architecture & Module Layout
 
