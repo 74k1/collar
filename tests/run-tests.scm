@@ -148,16 +148,17 @@
                        (>= (car (spinner-load-paced i)) *min-spinner-interval-ms*)
                        (loop (+ i 1))))))
 
-(check-equal "SFW label count" (sfw-label-count) 424)
-(check-equal "NSFW label count" (nsfw-label-count) 149)
-(check-equal "total labels with nsfw=#t" (thinking-label-total #t) 573)
-(check-equal "total labels with nsfw=#f" (thinking-label-total #f) 424)
+;; The counts come from the tables, so labels can be added or removed without changing these.
+(check-true "both label tables have labels" (and (> (sfw-label-count) 0) (> (nsfw-label-count) 0)))
+(check-equal "total labels with nsfw=#t" (thinking-label-total #t) (+ (sfw-label-count) (nsfw-label-count)))
+(check-equal "total labels with nsfw=#f" (thinking-label-total #f) (sfw-label-count))
 (let ((sfw-all (thinking-all-labels #f))
-      (both-all (thinking-all-labels #t)))
+      (both-all (thinking-all-labels #t))
+      (one-in (lambda (n) (string-append "This label was 1 in " (number->string n) "..."))))
   (check-true "{total} interpolated for SFW"
-              (any (lambda (s) (string=? s "This label was 1 in 424...")) sfw-all))
+              (any (lambda (s) (string=? s (one-in (sfw-label-count)))) sfw-all))
   (check-true "{total} interpolated for SFW+NSFW"
-              (any (lambda (s) (string=? s "This label was 1 in 573...")) both-all)))
+              (any (lambda (s) (string=? s (one-in (+ (sfw-label-count) (nsfw-label-count))))) both-all)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; 3. Markdown & Clean-Copy (ported from ../pi-agent/tests/tui/clean-copy*.mjs)
