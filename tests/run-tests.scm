@@ -3132,6 +3132,35 @@
     (check-equal "Kitty CSI decodes Ctrl+Backspace, Ctrl+Y, Ctrl+/ and Ctrl+Z"
                  (map parse-kitty-csi '("127;5u" "127;3u" "127u" "121;5u" "47;5u" "122;5u"))
                  '(word-back word-back backspace ctrl-y undo ctrl-z))
+    (check-equal "CSI functional keys ignore Kitty NumLock (128) and CapsLock (64) bits"
+                 (map parse-csi-key
+                      '("A" "1;129A" "1;65B" "1;193C" "1;129:2D" "1;129:3A"
+                        "1;129H" "1;129F" "1;129~" "4;129~" "3;129~" "5;129~" "6;129~"
+                        "1;133D" "1;131C" "1;131A" "1;131B" "3;133~" "3;131~" "1;130Z"
+                        "27;2;13~" "27;3;13~" "27;5;13~"))
+                 '(up up down right left #f
+                   home end home end delete page-up page-down
+                   word-left word-right alt-up alt-down alt-d alt-d shift-tab
+                   newline alt-enter newline))
+    (check-equal "CSI functional keys reject Super/Hyper/Meta and malformed sequences"
+                 (map parse-csi-key '("1;9A" "1;137A" "1;A" "1;0A" "2;129A" "1;129:1:2A" ";129A" "3;;~"))
+                 '(#f #f #f #f #f #f #f #f))
+    (check-equal "Kitty keypad keys decode and unknown PUA functional keys do not insert text"
+                 (map parse-kitty-csi '("57414;129u" "57414;130u" "57417u" "57418;5u" "57399;129u" "57358u"))
+                 '(enter newline left word-right "0" #f))
+    (let* ((ts (tui-state-new (load-config '()) 80 24 #f))
+           (ed (ts-editor ts))
+           (feed! (lambda (s)
+                    (ts-in-buf-set! ts (string-append (ts-in-buf ts) s))
+                    (tui-drain-input! ts))))
+      (feed! "abcd\x1b[1;129D\x1b[1;129DX\x1b[1;129CY")
+      (check-equal "NumLock arrow keys move the cursor in the prompt editor"
+                   (ed-text ed) "abXcYd")
+      (ed-text-set! ed "")
+      (ed-cursor-set! ed 0)
+      (feed! "/lo\x1b[1;129B\t")
+      (check-equal "NumLock arrow keys navigate slash command completions"
+                   (ed-text ed) "/logout "))
     (let* ((ts (tui-state-new (load-config '()) 80 24 #f))
            (ed (ts-editor ts))
            (type! (lambda (s) (for-each (lambda (c) (tui-handle-key! ts (string c))) (string->list s)))))
