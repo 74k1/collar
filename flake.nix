@@ -72,6 +72,7 @@
             name = "fh";
             aliases = [ "f" ];
             shell = "nu";
+            defaultMemory = "<!-- if:nixos -->\nNixOS\n<!-- endif -->\nHello\n";
             extraShellPackages = [ pkgs.nushell ];
             settings = {
               spinner = "pendulum";

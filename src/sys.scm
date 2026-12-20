@@ -1647,6 +1647,27 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
       C_return(errno == EEXIST ? 1 : 0);")
    path mode))
 
+;; Create `path` with `content` and `mode` only if it does not already exist.
+;; Uses O_CREAT|O_EXCL|O_NOFOLLOW so it never clobbers an existing file or symlink,
+;; and unlinks on a short/failed write so a partial seed is never left behind.
+(define (write-file-exclusive! path content mode)
+  ((foreign-lambda* bool ((nonnull-c-string path) (scheme-pointer data) (int len) (int mode))
+     "int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, (mode_t)mode);
+      if (fd < 0) C_return(0);
+      fchmod(fd, (mode_t)mode);
+      int off = 0;
+      while (off < len) {
+          ssize_t n = write(fd, (const char *)data + off, (size_t)(len - off));
+          if (n > 0) { off += (int)n; continue; }
+          if (n < 0 && errno == EINTR) continue;
+          close(fd);
+          unlink(path);
+          C_return(0);
+      }
+      close(fd);
+      C_return(1);")
+   path content (string-length content) mode))
+
 ;; Read at most max-bytes from a regular file without blocking on FIFOs or devices.
 (define (file-head-regular path max-bytes)
   (let* ((buf (make-string max-bytes))

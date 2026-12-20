@@ -60,7 +60,7 @@
                     secrets-loaded? json? resume
                     budget ephemeral? no-tools? leash egress-gate
                     bell notify progress? kitty-keys? secret-vals base16 model-named?
-                    default-thinking)
+                    default-thinking default-memory)
   collar-config?
   (name                 cfg-name                 cfg-name-set!)
   (shell                cfg-shell                cfg-shell-set!)
@@ -96,7 +96,9 @@
   (model-named?         cfg-model-named?         cfg-model-named?-set!)
   ;; `thinking` is the level in effect, or #f until the model's stops are read.
   ;; This is the level configuration names for a model that has no level of its own yet.
-  (default-thinking     cfg-default-thinking     cfg-default-thinking-set!))
+  (default-thinking     cfg-default-thinking     cfg-default-thinking-set!)
+  ;; Optional seed file copied once into memory.md when it does not exist yet.
+  (default-memory       cfg-default-memory       cfg-default-memory-set!))
 
 (define (xdg-dir env-var fallback-rel)
   (let ((v (get-environment-variable env-var)))
@@ -141,7 +143,8 @@
          (int-in (lambda (lo hi) (lambda (v) (and (integer? v) (>= v lo) (<= v hi)))))
          (top `((name . ,string?) (shell . ,string?) (default-provider . ,string?)
                 (default-model . ,string?) (base-url . ,string?)
-                (default-thinking . ,valid-thinking-level?) (base16 . ,list?) (settings . ,list?)
+                (default-thinking . ,valid-thinking-level?) (default-memory . ,string?)
+                (base16 . ,list?) (settings . ,list?)
                 (providers . ,list?) (secret-env . ,list?)))
          (settings
           `(("thinking" . ,valid-thinking-level?) ("thinkingLevels" . ,list?)
@@ -212,6 +215,8 @@
         (when (string? v) (cfg-base-url-set! cfg v)))
       (let ((v (sexp-ref body 'default-thinking #f)))
         (when (valid-thinking-level? v) (cfg-default-thinking-set! cfg v)))
+      (let ((v (sexp-ref body 'default-memory #f)))
+        (when (and (string? v) (> (string-length v) 0)) (cfg-default-memory-set! cfg v)))
       (let ((b16 (sexp-ref body 'base16 #f)))
         (when (and (list? b16) (pair? b16))
           (cfg-base16-set! cfg b16)
@@ -433,7 +438,7 @@
               #t #t #f 120
               '() '() #f #f #f #f #f
               #f #f #f "off" "ask"
-              "unfocused" "unfocused" #t #t '() #f #f #f)))
+              "unfocused" "unfocused" #t #t '() #f #f #f #f)))
     ;; 1. Nix declared defaults
     (let ((decl (get-environment-variable "COLLAR_DECLARED_CONFIG")))
       (when (and decl (> (string-length decl) 0))
@@ -797,6 +802,65 @@
                         (substring s 0 i)))))
             (substring s 0 cap)))))
 
+(define (nixos-host?)
+  (file-exists? "/etc/NIXOS"))
+
+;; Evaluate optional single-line host markers inside a default-memory seed:
+;;   <!-- if:nixos -->  /  <!-- if:not-nixos -->  /  <!-- else -->  /  <!-- endif -->
+;; Seeds without markers pass through unchanged.
+(define (filter-memory-seed text nixos?)
+  (if (not (str-contains? text "<!--"))
+      text
+      (let loop ((ls (str-split-lines text)) (state 'always) (keep? #t) (acc '()))
+        (if (null? ls)
+            (let* ((kept (reverse acc))
+                   (cleaned
+                    (let tidy ((xs kept) (prev-blank? #t) (out '()))
+                      (if (null? xs)
+                          (let drop-tail ((ys out))
+                            (if (and (pair? ys) (= (string-length (str-trim (car ys))) 0))
+                                (drop-tail (cdr ys))
+                                (reverse ys)))
+                          (let ((blank? (= (string-length (str-trim (car xs))) 0)))
+                            (if (and blank? prev-blank?)
+                                (tidy (cdr xs) #t out)
+                                (tidy (cdr xs) blank? (cons (car xs) out)))))))
+                   (body (str-join cleaned "\n")))
+              (if (= (string-length body) 0) "" (string-append body "\n")))
+            (let* ((line (car ls))
+                   (trimmed (str-trim line)))
+              (cond
+                ((string=? trimmed "<!-- if:nixos -->")
+                 (loop (cdr ls) 'cond nixos? acc))
+                ((string=? trimmed "<!-- if:not-nixos -->")
+                 (loop (cdr ls) 'cond (not nixos?) acc))
+                ((and (eq? state 'cond) (string=? trimmed "<!-- else -->"))
+                 (loop (cdr ls) 'else (not keep?) acc))
+                ((and (not (eq? state 'always)) (string=? trimmed "<!-- endif -->"))
+                 (loop (cdr ls) 'always #t acc))
+                (keep?
+                 (loop (cdr ls) state keep? (cons line acc)))
+                (else
+                 (loop (cdr ls) state keep? acc))))))))
+
+;; One-shot lazy seed: if memory.md does not exist yet and a seed file is configured,
+;; filter optional host markers and create memory.md atomically (0600, O_CREAT|O_EXCL).
+;; Never overwrites an existing memory.md (even if empty).
+(define (seed-memory-if-missing! seed-path #!optional (nixos? (nixos-host?)))
+  (and seed-path
+       (string? seed-path)
+       (> (string-length seed-path) 0)
+       (not (memory-disabled?))
+       (let ((mem (collar-memory-path)))
+         (and (not (file-exists? mem))
+              (let ((raw (handle-exceptions _ #f (file-head-regular seed-path *memory-md-cap*))))
+                (and raw
+                     (let ((body (filter-memory-seed raw nixos?)))
+                       (and (> (string-length (str-trim body)) 0)
+                            (handle-exceptions _ #f
+                              (mkdir-p-mode! (collar-state-dir) #o700)
+                              (write-file-exclusive! mem body #o600))))))))))
+
 (define (load-memory-md-section)
   (if (memory-disabled?)
       ""
@@ -819,7 +883,8 @@
     ((anthropic claude-code)  "an image block")
     (else                     "an image_url part")))
 
-(define (build-system-prompt shell-name transcript-path proto #!optional (no-tools? #f))
+(define (build-system-prompt shell-name transcript-path proto #!optional (no-tools? #f) (seed-path #f))
+  (when seed-path (seed-memory-if-missing! seed-path))
   (if no-tools?
       (string-append
        "You are a coding assistant. Answer the prompt directly."

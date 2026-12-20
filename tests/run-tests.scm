@@ -3972,6 +3972,49 @@
               (check-true "Landlock vault-shield still blocks auth.sexp next to memory.md"
                           (and (str-contains? out "AUTH_BLOCKED")
                                (not (str-contains? out "SECRET_AUTH_TOKEN"))))))))
+      ;; default-memory seed: host-aware NixOS filtering & atomic one-shot creation
+      (let* ((seed-f (make-pathname tmp "seed-memory.md"))
+             (seed-body (string-append
+                         "<!-- if:nixos -->\n"
+                         "# System\n\nOn NixOS.\n"
+                         "<!-- else -->\n"
+                         "# System\n\nGeneric Unix.\n"
+                         "<!-- endif -->\n\n"
+                         "# Common\n\nKeep me.\n"
+                         "<!-- if:not-nixos -->\n"
+                         "Non-NixOS note.\n"
+                         "<!-- endif -->\n")))
+        (write-file-atomic! seed-f seed-body #o644)
+        (check-equal "filter-memory-seed keeps NixOS branch when nixos? is #t"
+                     (filter-memory-seed seed-body #t)
+                     "# System\n\nOn NixOS.\n\n# Common\n\nKeep me.\n")
+        (check-equal "filter-memory-seed keeps non-NixOS branches when nixos? is #f"
+                     (filter-memory-seed seed-body #f)
+                     "# System\n\nGeneric Unix.\n\n# Common\n\nKeep me.\nNon-NixOS note.\n")
+        (check-equal "filter-memory-seed passes plain text through untouched"
+                     (filter-memory-seed "Plain memory\n" #t)
+                     "Plain memory\n")
+        ;; Config validation accepts default-memory top-level key
+        (check-equal "config-problems accepts default-memory key"
+                     (config-problems `(collar-config-v1 (default-memory . ,seed-f)))
+                     '())
+        ;; One-shot seeding when memory.md does not exist
+        (handle-exceptions _ #f (delete-file mem))
+        (check-true "seed-memory-if-missing! seeds missing memory.md"
+                    (seed-memory-if-missing! seed-f #t))
+        (check-equal "seeded memory.md matches NixOS-filtered seed"
+                     (read-file-string mem)
+                     "# System\n\nOn NixOS.\n\n# Common\n\nKeep me.\n")
+        ;; Does NOT overwrite existing memory.md (even if empty)
+        (write-file-atomic! mem "" #o600)
+        (check-equal "seed-memory-if-missing! refuses to overwrite existing empty memory.md"
+                     (seed-memory-if-missing! seed-f #t) #f)
+        (check-equal "existing empty memory.md stays empty" (read-file-string mem) "")
+        ;; build-system-prompt lazily seeds when given seed-path
+        (handle-exceptions _ #f (delete-file mem))
+        (let ((p (build-system-prompt "sh" "/t.json" 'anthropic #f seed-f)))
+          (check-true "build-system-prompt seeds memory.md and injects it on turn 1"
+                      (and (file-exists? mem) (str-contains? p "Keep me.")))))
       (handle-exceptions _ #f (delete-file mem)))))
 
 (printf "\nTests completed: ~A passed, ~A failed\n" *tests-passed* *tests-failed*)

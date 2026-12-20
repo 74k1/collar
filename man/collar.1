@@ -1106,6 +1106,24 @@ the user.
 Read lazily on each model turn (up to 32 KiB) unless
 .Ev COLLAR_NO_MEMORY
 is set to 1 or true.
+If it does not exist yet and
+.Li default-memory
+is set in
+.Pa config.sexp
+(or
+.Li defaultMemory
+in
+.Li mkCollar ) ,
+.Nm
+copies that seed file once on the first model turn (mode 0600), filtering
+optional single-line
+.Li <!-- if:nixos --> ,
+.Li <!-- if:not-nixos --> ,
+.Li <!-- else --> ,
+and
+.Li <!-- endif -->
+blocks against
+.Pa /etc/NIXOS .
 .It Pa ~/.local/state/collar/auth.sexp
 Credentials, mode 0600.
 For

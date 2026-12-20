@@ -24,6 +24,7 @@
   defaultProvider ? null,
   defaultModel ? null,
   defaultThinking ? null,
+  defaultMemory ? null,
   base16 ? null,
   providers ? null,
   secretEnv ? { },
@@ -37,6 +38,9 @@ assert lib.assertMsg
   "collar: aliases must be command names other than name (letters, digits, _ or -)";
 assert lib.assertMsg (builtins.isString shell && shell != "")
   "collar: shell must be a non-empty string";
+assert lib.assertMsg
+  (defaultMemory == null || lib.isPath defaultMemory || lib.isDerivation defaultMemory || builtins.isString defaultMemory)
+  "collar: defaultMemory must be null, a path, a derivation, or a string";
 
 let
   runtimePath = what: path:
@@ -75,6 +79,11 @@ let
             })
         providers;
 
+  defaultMemoryPath =
+    if defaultMemory == null then null
+    else if lib.isPath defaultMemory || lib.isDerivation defaultMemory then "${defaultMemory}"
+    else "${writeText "${name}-default-memory.md" defaultMemory}";
+
   configSexp = writeText "${name}-config.sexp" ''
     (collar-config-v1
       (name . ${escapeStr name})
@@ -82,6 +91,7 @@ let
       (default-provider . ${toSexp defaultProvider})
       (default-model . ${toSexp defaultModel})
       (default-thinking . ${toSexp defaultThinking})
+      (default-memory . ${toSexp defaultMemoryPath})
       (base16 . ${toSexp base16})
       (settings . ${toSexp settings})
       (providers . ${toSexp checkedProviders})

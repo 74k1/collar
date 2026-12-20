@@ -254,6 +254,7 @@
                 ((equal? (cfg-leash cfg) "workspace")    2)
                 (else 0))))
     (when (and (> mode 0) (not (memory-disabled?)))
+      (seed-memory-if-missing! (cfg-default-memory cfg))
       (handle-exceptions _ #f
         (mkdir-p-mode! (collar-state-dir) #o700)
         (ensure-file-mode! (collar-memory-path) #o600)))
@@ -1552,7 +1553,8 @@
                 (fprintf (current-error-port) "collar: ~A\n" msg)
                 1)
               (let* ((sys-prompt (build-system-prompt (ss-shell-name ss) (ss-transcript-path ss)
-                                                      (ss-proto ss) (cfg-no-tools? cfg)))
+                                                      (ss-proto ss) (cfg-no-tools? cfg)
+                                                      (cfg-default-memory cfg)))
                      (req (prov-build-request (ss-proto ss) (ss-model ss) sys-prompt
                                               (ss-items-vec ss) (ss-shell-name ss)
                                               provider: (ss-provider ss)
