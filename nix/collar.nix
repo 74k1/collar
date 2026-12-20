@@ -4,17 +4,19 @@
   chicken,
   curl,
   bash,
+  version ? "0.6.0",
 }:
 
 stdenv.mkDerivation {
   pname = "collar";
-  version = "0.6.0";
+  inherit version;
 
   # Only what a build reads, so that a change to anything else is not a reason to build again.
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
       ../Makefile
+      ../VERSION
       ../src
       ../man
     ];
@@ -26,6 +28,7 @@ stdenv.mkDerivation {
     runHook preBuild
     make build \
       CSC="${chicken}/bin/csc" \
+      COLLAR_VERSION="${version}" \
       COLLAR_DEFAULT_CURL="${curl}/bin/curl" \
       COLLAR_DEFAULT_BASH="${bash}/bin/bash"
     runHook postBuild

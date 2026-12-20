@@ -7,6 +7,11 @@
 
   outputs = { self, nixpkgs }:
     let
+      baseVersion = nixpkgs.lib.trim (builtins.readFile ./VERSION);
+      collarVersion =
+        if self ? shortRev then "${baseVersion}+g${self.shortRev}"
+        else if self ? dirtyShortRev then "${baseVersion}+g${self.dirtyShortRev}"
+        else baseVersion;
       forAllSystems = nixpkgs.lib.genAttrs [
         "x86_64-linux"
         "aarch64-linux"
@@ -20,7 +25,7 @@
           pkgs = nixpkgs.legacyPackages.${system};
         in
         rec {
-          collar-core = pkgs.callPackage ./nix/collar.nix { };
+          collar-core = pkgs.callPackage ./nix/collar.nix { version = collarVersion; };
           collar = self.lib.mkCollar {
             inherit pkgs;
             aliases = [ "cl" "lsh" ];
@@ -63,7 +68,7 @@
           # What the tests read. A change to anything else does not run them again.
           testSrc = pkgs.lib.fileset.toSource {
             root = ./.;
-            fileset = pkgs.lib.fileset.unions [ ./Makefile ./src ./man ./tests ];
+            fileset = pkgs.lib.fileset.unions [ ./Makefile ./VERSION ./src ./man ./tests ];
           };
         in
         {
@@ -139,6 +144,7 @@
             install -m 0755 ${core}/bin/collar-core build/collar
             make test \
               CSC="${pkgs.chicken}/bin/csc" \
+              COLLAR_VERSION="${collarVersion}" \
               COLLAR_DEFAULT_CURL="${pkgs.curl}/bin/curl" \
               COLLAR_DEFAULT_BASH="${pkgs.bash}/bin/bash"
             mkdir -p "$out"

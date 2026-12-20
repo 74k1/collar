@@ -12,7 +12,7 @@
         (chicken process-context)
         (chicken string))
 
-(define *collar-version* "0.6.0")
+(define *collar-version* (sys-collar-version))
 
 (define *thinking-levels* '("off" "minimal" "low" "medium" "high" "xhigh" "max"))
 

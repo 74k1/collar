@@ -9,8 +9,21 @@ BUILD_DIR ?= build
 COLLAR_DEFAULT_CURL ?= curl
 COLLAR_DEFAULT_BASH ?= bash
 
+# Version from VERSION ("<major>.<minor>.<patch>"), suffixed with +g<sha>[-dirty]
+# when built from a git checkout. Nix passes COLLAR_VERSION from flake self.shortRev.
+COLLAR_VERSION ?= $(shell \
+	base=$$(tr -d ' \t\r\n' < VERSION 2>/dev/null || printf '0.6.0'); \
+	sha=$$(git rev-parse --short=7 HEAD 2>/dev/null || true); \
+	if [ -n "$$sha" ]; then \
+		dirty=$$(git status --porcelain --untracked-files=no 2>/dev/null); \
+		if [ -n "$$dirty" ]; then printf '%s+g%s-dirty' "$$base" "$$sha"; else printf '%s+g%s' "$$base" "$$sha"; fi; \
+	else \
+		printf '%s' "$$base"; \
+	fi)
+
 CSC_FLAGS := -O3 -d0 -no-trace -explicit-use -heap-size 4M -nursery 1M -I src \
 	-C -Isrc \
+	-C -DCOLLAR_VERSION=\"$(COLLAR_VERSION)\" \
 	-C -DCOLLAR_DEFAULT_CURL=\"$(COLLAR_DEFAULT_CURL)\" \
 	-C -DCOLLAR_DEFAULT_BASH=\"$(COLLAR_DEFAULT_BASH)\"
 
@@ -52,13 +65,13 @@ all: build
 # Everything that is built goes to $(BUILD_DIR); nothing is written beside the sources.
 build: $(BUILD_DIR)/collar
 
-$(BUILD_DIR)/collar: $(SRCS) src/spinners_data.h src/syntax.h
+$(BUILD_DIR)/collar: $(SRCS) VERSION src/spinners_data.h src/syntax.h
 	@mkdir -p $(BUILD_DIR)
 	$(CSC) $(CSC_FLAGS) $(STATIC_FLAG) src/main.scm -o $(BUILD_DIR)/collar
 
 test: $(BUILD_DIR)/collar
 	$(CSC) -O2 -I src -C -Isrc tests/mock-server.scm -o $(BUILD_DIR)/mock-server
-	$(CSC) -O2 -I src -C -Isrc tests/run-tests.scm -o $(BUILD_DIR)/run-tests
+	$(CSC) -O2 -I src -C -Isrc -C -DCOLLAR_VERSION=\"$(COLLAR_VERSION)\" tests/run-tests.scm -o $(BUILD_DIR)/run-tests
 	$(BUILD_DIR)/run-tests
 
 smoke: $(BUILD_DIR)/collar

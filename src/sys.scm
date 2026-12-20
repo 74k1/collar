@@ -70,6 +70,10 @@
 #define COLLAR_DEFAULT_BASH \"bash\"
 #endif
 
+#ifndef COLLAR_VERSION
+#define COLLAR_VERSION \"0.6.0\"
+#endif
+
 static struct termios collar_saved_termios;
 static volatile sig_atomic_t collar_raw_active = 0;
 static volatile sig_atomic_t collar_alt_active = 0;
@@ -1273,10 +1277,12 @@ static int collar_tcp_accept_nb(int lfd) {
 (foreign-declare "
 static const char *COLLAR_DEFAULT_CURL_fn(void) { return COLLAR_DEFAULT_CURL; }
 static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
+static const char *COLLAR_VERSION_fn(void) { return COLLAR_VERSION; }
 ")
 
 (define (sys-default-curl) ((foreign-lambda c-string "COLLAR_DEFAULT_CURL_fn")))
 (define (sys-default-bash) ((foreign-lambda c-string "COLLAR_DEFAULT_BASH_fn")))
+(define (sys-collar-version) ((foreign-lambda c-string "COLLAR_VERSION_fn")))
 
 ;;; TTY & signal control
 (define tty-isatty?
