@@ -66,7 +66,11 @@ is a harness for a language model.
 It gives the model exactly one tool, a shell; it keeps the conversation in a
 file the model may edit; and after every turn it reports what the run has cost.
 The same system prompt describes this runtime in both interfaces.
-It includes personal and project instructions from
+It includes persistent cross-session memory from
+.Pa ~/.local/state/collar/memory.md
+(which the model may also edit) unless
+.Ev COLLAR_NO_MEMORY
+is set to 1 or true, and personal and project instructions from
 .Pa AGENTS.md
 unless
 .Ev COLLAR_NO_AGENTS_MD
@@ -191,8 +195,17 @@ own
 .Pa auth.sexp ) ,
 or
 .Cm workspace
-(read-only outside the working directory, session directory, jobs directory, and
+(read-only outside the working directory, session directory, jobs directory,
+.Pa memory.md ,
+and
 .Pa /tmp ) .
+In both modes
+.Pa memory.md
+remains readable and writable in place (unless
+.Ev COLLAR_NO_MEMORY
+is set) while
+.Pa auth.sexp
+and other sessions stay blocked.
 If Landlock cannot confine a command, because the kernel has no Landlock or a
 step fails, the command does not run and exits 126.
 .It Fl s , -shell Ar name
@@ -995,6 +1008,12 @@ Credentials, when not signed in with
 .Cm /login .
 .It Ev COLLAR_PROVIDER , COLLAR_MODEL , COLLAR_BASE_URL , COLLAR_THINKING , COLLAR_SHELL , COLLAR_BUDGET , COLLAR_LEASH
 Defaults for the options of the same names.
+.It Ev COLLAR_NO_AGENTS_MD , COLLAR_NO_MEMORY
+When set to 1 or true, skip loading
+.Pa AGENTS.md
+or
+.Pa memory.md
+respectively.
 .It Ev SHELL
 The one tool, when
 .Nm
@@ -1008,6 +1027,10 @@ Every command the model runs sees the environment
 was started in, and in addition
 .Ev COLLAR_SESSION ,
 .Ev COLLAR_TRANSCRIPT ,
+.Ev COLLAR_MEMORY
+(unless
+.Ev COLLAR_NO_MEMORY
+is set),
 .Ev COLLAR_SHELL ,
 .Ev COLLAR_PROVIDER ,
 .Ev COLLAR_MODEL ,
@@ -1077,6 +1100,12 @@ The same checks apply to
 Personal instructions, followed by project instructions from
 .Pa AGENTS.md
 files from the repository root to the current directory.
+.It Pa ~/.local/state/collar/memory.md
+Persistent memory shared across all sessions, editable by both the model and
+the user.
+Read lazily on each model turn (up to 32 KiB) unless
+.Ev COLLAR_NO_MEMORY
+is set to 1 or true.
 .It Pa ~/.local/state/collar/auth.sexp
 Credentials, mode 0600.
 For

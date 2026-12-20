@@ -111,6 +111,13 @@
 (define (collar-state-dir)
   (make-pathname (xdg-dir "XDG_STATE_HOME" ".local/state") "collar"))
 
+(define (collar-memory-path)
+  (make-pathname (collar-state-dir) "memory.md"))
+
+(define (memory-disabled?)
+  (let ((v (get-environment-variable "COLLAR_NO_MEMORY")))
+    (and v (or (string=? v "1") (string=? v "true")))))
+
 (define (read-sexp-file path)
   (if (or (not path) (not (file-exists? path)))
       #f
@@ -774,6 +781,34 @@
                            (sec (string-append "\n\n# Project instructions (" p ")\n" body)))
                       (loop (cdr ps) (+ used (string-length body)) (cons sec parts))))))))))
 
+(define *memory-md-cap* 32768)
+
+(define (utf8-truncate-prefix s cap)
+  (if (<= (string-length s) cap)
+      s
+      (let ((b (char->integer (string-ref s cap))))
+        (if (and (>= b #x80) (< b #xC0))
+            (let loop ((i (- cap 1)) (steps 0))
+              (if (or (< i 0) (>= steps 3))
+                  (substring s 0 (max 0 i))
+                  (let ((c (char->integer (string-ref s i))))
+                    (if (and (>= c #x80) (< c #xC0))
+                        (loop (- i 1) (+ steps 1))
+                        (substring s 0 i)))))
+            (substring s 0 cap)))))
+
+(define (load-memory-md-section)
+  (if (memory-disabled?)
+      ""
+      (let* ((p (collar-memory-path))
+             (raw (handle-exceptions _ #f (file-head-regular p (+ *memory-md-cap* 1)))))
+        (if (or (not raw) (= (string-length (str-trim raw)) 0))
+            ""
+            (let ((body (if (> (string-length raw) *memory-md-cap*)
+                            (string-append (utf8-truncate-prefix raw *memory-md-cap*) "\n[truncated]")
+                            (str-trim-right raw))))
+              (string-append "\n\n# Persistent memory (" p ")\n" body))))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; The runtime description is the same in the terminal and in a pipe.
 ;;; ---------------------------------------------------------------------------
@@ -788,14 +823,21 @@
   (if no-tools?
       (string-append
        "You are a coding assistant. Answer the prompt directly."
+       (load-memory-md-section)
        (load-agents-md-section))
       (string-append
        "You are a coding agent. Your only tool is " shell-name "(command, timeout_s?).\n"
        "Your context is in " transcript-path ". You can edit it. Changes take effect on the next turn.\n"
+       (if (memory-disabled?)
+           ""
+           (string-append
+            "Your persistent memory across sessions is " (collar-memory-path)
+            ". You can edit it. Changes take effect on the next turn.\n"))
        "To view an image, add it to the transcript as " (provider-image-part-name proto) ".\n"
        "To show the user an image file, write ![alt](path) on a line of its own.\n"
        "After each turn you get context size, token counts, estimated cost, elapsed time and job status.\n"
        "`collar --help` lists local commands. In the fullscreen interface, use `collar secret NAME` to request credentials without putting them in the conversation (later commands receive $NAME), and `sudo -A` or `collar askpass` when a command needs a password.\n"
        "Once per session, use `collar name <a few words>` to give it a short task label, unless the user named it.\n"
        "Reply without a tool call to return control to the user."
+       (load-memory-md-section)
        (load-agents-md-section))))

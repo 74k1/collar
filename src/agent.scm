@@ -253,6 +253,10 @@
                 ((equal? (cfg-leash cfg) "vault-shield") 1)
                 ((equal? (cfg-leash cfg) "workspace")    2)
                 (else 0))))
+    (when (and (> mode 0) (not (memory-disabled?)))
+      (handle-exceptions _ #f
+        (mkdir-p-mode! (collar-state-dir) #o700)
+        (ensure-file-mode! (collar-memory-path) #o600)))
     (and (> mode 0)
          (vector mode (current-directory) (ss-dir ss) (jobs-dir)))))
 
@@ -1463,11 +1467,15 @@
                               ("SSH_ASKPASS" . ,ap)
                               ("SSH_ASKPASS_REQUIRE" . "force")))
                           '()))
-         (cost-path (make-pathname (ss-dir ss) "child-costs.log")))
+         (cost-path (make-pathname (ss-dir ss) "child-costs.log"))
+         (memory-env (if (memory-disabled?)
+                         '()
+                         `(("COLLAR_MEMORY" . ,(collar-memory-path))))))
     (append
      unsets
      (secrets-read (ss-dir ss))
      askpass-env
+     memory-env
      `(("EDITOR"              . "false")
        ("VISUAL"              . "false")
        ("GIT_EDITOR"          . "false")

@@ -434,6 +434,16 @@ static int collar_apply_landlock(int mode, const char *cwd, const char *session_
     }
     collar_ll_add_path(rfd, session_dir, rw, handled);
     collar_ll_add_path(rfd, jobs_dir, rw, handled);
+    {
+        const char *no_mem = getenv(\"COLLAR_NO_MEMORY\");
+        int mem_disabled = (no_mem && (strcmp(no_mem, \"1\") == 0 || strcmp(no_mem, \"true\") == 0));
+        if (cs && cs[0] && !mem_disabled) {
+            char mempath[PATH_MAX];
+            int mn = snprintf(mempath, sizeof(mempath), \"%s/memory.md\", cs);
+            if (mn > 0 && (size_t)mn < sizeof(mempath))
+                collar_ll_add_path(rfd, mempath, rw & ~(uint64_t)LANDLOCK_ACCESS_FS_EXECUTE, handled);
+        }
+    }
     if (!(home && collar_path_is_prefix(\"/tmp\", home)) &&
         !(cs && collar_path_is_prefix(\"/tmp\", cs))) {
         collar_ll_add_path(rfd, \"/tmp\", rw, handled);
@@ -1623,6 +1633,42 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
 
 (define char-wcwidth
   (foreign-lambda int "collar_wcwidth" int))
+
+;; Create an empty regular file at `path` with `mode` if it does not already exist.
+;; Uses O_CREAT|O_EXCL|O_NOFOLLOW so it never clobbers an existing file or follows a symlink.
+(define (ensure-file-mode! path mode)
+  ((foreign-lambda* bool ((nonnull-c-string path) (int mode))
+     "int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, (mode_t)mode);
+      if (fd >= 0) {
+          fchmod(fd, (mode_t)mode);
+          close(fd);
+          C_return(1);
+      }
+      C_return(errno == EEXIST ? 1 : 0);")
+   path mode))
+
+;; Read at most max-bytes from a regular file without blocking on FIFOs or devices.
+(define (file-head-regular path max-bytes)
+  (let* ((buf (make-string max-bytes))
+         (n ((foreign-lambda* int ((nonnull-c-string p) (scheme-pointer b) (int len))
+               "int fd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+                if (fd < 0) C_return(-1);
+                struct stat st;
+                int got = -1;
+                if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+                    got = 0;
+                    while (got < len) {
+                        ssize_t n = read(fd, (char *)b + got, (size_t)(len - got));
+                        if (n > 0) { got += (int)n; continue; }
+                        if (n < 0 && errno == EINTR) continue;
+                        if (n < 0) got = -1;
+                        break;
+                    }
+                }
+                close(fd);
+                C_return(got);")
+             path buf max-bytes)))
+    (and (>= n 0) (substring buf 0 n))))
 
 ;; The first max-bytes of a file as a string, or #f if it cannot be read.
 (define (file-head path max-bytes)

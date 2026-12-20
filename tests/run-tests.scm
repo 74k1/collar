@@ -3901,7 +3901,78 @@
           (check-equal "tui-pump-shown-output! populates initial output" s1 "hi\n")
           (tui-pump-shown-output! ts sj it #f 200)
           (check-true "tui-pump-shown-output! keeps exact string identity when bytes unchanged"
-                      (eq? (vector-ref it 6) s1)))))))
+                      (eq? (vector-ref it 6) s1)))))
+
+    ;; 18h. Persistent cross-session memory (~/.local/state/collar/memory.md)
+    (let* ((mem (collar-memory-path))
+           (cfg (load-config '()))
+           (ss (session-create! cfg #f)))
+      (handle-exceptions _ #f (delete-file mem))
+      (unset-environment-variable! "COLLAR_NO_MEMORY")
+      (check-equal "missing memory.md loads as empty" (load-memory-md-section) "")
+      (let ((p (build-system-prompt "sh" "/t.json" 'anthropic)))
+        (check-true "system prompt names memory.md path" (str-contains? p mem))
+        (check-true "build-system-prompt does not pre-create memory.md" (not (file-exists? mem))))
+      ;; Empty / whitespace-only file emits nothing
+      (write-file-atomic! mem "" #o600)
+      (check-equal "0-byte memory.md loads as empty" (load-memory-md-section) "")
+      (write-file-atomic! mem "   \n\t\n" #o600)
+      (check-equal "whitespace-only memory.md loads as empty" (load-memory-md-section) "")
+      ;; Non-empty memory.md is included in both normal and --no-tools prompts
+      (write-file-atomic! mem "I run on NixOS.\n" #o600)
+      (let ((p-tools (build-system-prompt "sh" "/t.json" 'anthropic #f))
+            (p-notools (build-system-prompt "sh" "/t.json" 'anthropic #t)))
+        (check-true "memory.md content appears in normal system prompt"
+                    (and (str-contains? p-tools "# Persistent memory (")
+                         (str-contains? p-tools "I run on NixOS.")))
+        (check-true "memory.md content appears in --no-tools system prompt"
+                    (str-contains? p-notools "I run on NixOS.")))
+      ;; Oversize memory.md truncates cleanly without splitting multi-byte UTF-8
+      (let* ((prefix (str-repeat "a" (- *memory-md-cap* 1)))
+             (oversize (string-append prefix "─tail")))
+        (write-file-atomic! mem oversize #o600)
+        (let ((sec (load-memory-md-section)))
+          (check-true "oversize memory.md appends [truncated]" (str-contains? sec "\n[truncated]"))
+          (check-true "oversize memory.md drops incomplete trailing UTF-8 char"
+                      (not (str-contains? sec "─")))
+          (check-true "oversize memory.md stays bounded" (< (string-length sec) (+ *memory-md-cap* 256)))))
+      ;; ensure-file-mode! never clobbers existing content
+      (write-file-atomic! mem "KEEP_THIS\n" #o600)
+      (check-true "ensure-file-mode! returns #t on existing file" (ensure-file-mode! mem #o600))
+      (check-equal "ensure-file-mode! preserves existing memory.md" (read-file-string mem) "KEEP_THIS\n")
+      ;; Child env exports COLLAR_MEMORY unless COLLAR_NO_MEMORY is set
+      (let ((env1 (session-child-env ss cfg)))
+        (check-equal "session-child-env exports COLLAR_MEMORY" (cdr (assoc "COLLAR_MEMORY" env1)) mem))
+      (set-environment-variable! "COLLAR_NO_MEMORY" "1")
+      (check-equal "COLLAR_NO_MEMORY=1 disables load-memory-md-section" (load-memory-md-section) "")
+      (let ((p-off (build-system-prompt "sh" "/t.json" 'anthropic))
+            (env-off (session-child-env ss cfg)))
+        (check-true "COLLAR_NO_MEMORY=1 omits memory.md from prompt" (not (str-contains? p-off mem)))
+        (check-equal "COLLAR_NO_MEMORY=1 omits COLLAR_MEMORY from child env"
+                     (assoc "COLLAR_MEMORY" env-off) #f))
+      (unset-environment-variable! "COLLAR_NO_MEMORY")
+      ;; Under Landlock vault-shield, memory.md is RW while auth.sexp in the same dir is blocked
+      (when (sys-landlock-supported?)
+        (handle-exceptions _ #f (delete-file mem))
+        (let* ((auth-f (make-pathname (collar-state-dir) "auth.sexp"))
+               (cfg-ll (load-config '("--leash" "vault-shield")))
+               (spec (session-sandbox-spec cfg-ll ss)))
+          (write-file-atomic! auth-f "SECRET_AUTH_TOKEN\n" #o600)
+          (check-true "session-sandbox-spec creates empty memory.md inode for Landlock"
+                      (file-exists? mem))
+          (let ((sj (shell-job-start!
+                     "ll-mem" "sh"
+                     (string-append "printf 'MEM_OK\\n' > '" mem "' && cat '" mem
+                                    "' && (cat '" auth-f "' 2>&1 || printf 'AUTH_BLOCKED\\n')")
+                     5 '() spec)))
+            (let w ((n 0)) (unless (or (shell-job-pump! sj) (> n 200)) (sleep-ms 15) (w (+ n 1))))
+            (let ((out (shell-job-output-string sj)))
+              (check-true "Landlock vault-shield allows reading and writing memory.md"
+                          (str-contains? out "MEM_OK"))
+              (check-true "Landlock vault-shield still blocks auth.sexp next to memory.md"
+                          (and (str-contains? out "AUTH_BLOCKED")
+                               (not (str-contains? out "SECRET_AUTH_TOKEN"))))))))
+      (handle-exceptions _ #f (delete-file mem)))))
 
 (printf "\nTests completed: ~A passed, ~A failed\n" *tests-passed* *tests-failed*)
 (exit (if (= *tests-failed* 0) 0 1))
