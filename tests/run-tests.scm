@@ -14,6 +14,12 @@
 (include "secret.scm")
 (include "agent.scm")
 (include "goal.scm")
+(include "vt.scm")
+(include "transcript.scm")
+(include "editor.scm")
+(include "panels.scm")
+(include "settings.scm")
+(include "commands.scm")
 (include "tui.scm")
 
 (import (chicken base)

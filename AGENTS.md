@@ -20,7 +20,13 @@ All modules are whole-program `include`d from [src/main.scm](src/main.scm) into 
 - `src/images.scm` — which files are images, their dimensions, and the image block each provider wants.
 - `src/changes.scm` — Zero-GPG, zero-`jj`-mutation read-only Git object-store overlay snapshots, `--numstat` `+A -D` counts, and `difft`/unified patches.
 - `src/agent.scm` — Singular shell executor (with optional Landlock `--leash` and stripped API env), mutable native `transcript.json` with atomic write & HTTP 400 rollback, start-over from a pointer on context overflow, `[harness]` meter with optional cost budget, `COLLAR_COST_FILE` child cost roll-up, sessions (`meta.json`, `collar sessions`, `-c`), headless `-p` loop (`--json`, `--ephemeral`, `--no-tools`).
-- `src/tui.scm` — Fullscreen alt-screen `poll(2)` TUI, synchronized row-diff painter with btop-style transparent/theme bg, transcript (inline dimmed `⬩` thoughts, 3-stage `Ctrl+O` commands, 3-stage `Ctrl+P` `Σ` diffs, joined collapse, per-tool deltas, post-turn `Σ` summary with `>50`-line `$PAGER`/`$EDITOR` offer), shared underlined tab bar across `/settings`/`/models`/`/resume`, `Alt+N` favourite cycling, `askpass` & egress-gate docks, SGR mouse auto-copy, and Ghostty VT amenities (OSC 7/8/9;4/22/777/99, BEL, Kitty keyboard).
+- `src/vt.scm` — Terminal control sequences, verified clipboard + OSC 52, Kitty inline images, OSC-8/7/9;4/22/777/99, 1-line adaptive footer, and incremental VT/CSI/Kitty/SGR-mouse/bracketed-paste input parser.
+- `src/transcript.scm` — Transcript display items, gutter, 3-stage `Ctrl+O` commands, inline dimmed `⬩` thoughts, 3-stage `Ctrl+P` `Σ` diffs, per-tool deltas, and joined collapse.
+- `src/editor.scm` — Multiline `┃` rail prompt editor, history, Tab path completion, paste & image pills, and external `$EDITOR`.
+- `src/panels.scm` — Filterable choice lists and `/models`, `/thinking`, `/resume`, `/tree`, `/jobs`, and `/usage` docks.
+- `src/settings.scm` — `/settings` tabs (Appearance, Transcript, Terminal, Agent & Safety, Providers) and `askpass` / secret / egress-gate docks.
+- `src/commands.scm` — Transcript rebuild, run stats, shell mode, slash command table & handlers, VCS diff snapshots, and TUI agent-turn orchestration.
+- `src/tui.scm` — Fullscreen alt-screen `tui-state`, frame layout, `*row-cache*` synchronized row-diff painter with btop-style transparent/theme bg, mouse & keyboard dispatch, and main `poll(2)` event loop.
 
 ## Hard Invariants
 

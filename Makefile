@@ -34,6 +34,12 @@ SRCS := \
 	src/secret.scm \
 	src/agent.scm \
 	src/goal.scm \
+	src/vt.scm \
+	src/transcript.scm \
+	src/editor.scm \
+	src/panels.scm \
+	src/settings.scm \
+	src/commands.scm \
 	src/tui.scm \
 	src/main.scm
 
