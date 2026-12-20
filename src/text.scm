@@ -304,6 +304,8 @@
 
 (define (utf8-encode-cp cp)
   (cond
+    ((or (< cp 0) (and (>= cp #xd800) (<= cp #xdfff)) (> cp #x10ffff))
+     "\xef\xbf\xbd")
     ((< cp #x80)
      (string (integer->char cp)))
     ((< cp #x800)
@@ -313,12 +315,11 @@
      (string (integer->char (bitwise-ior #xe0 (arithmetic-shift cp -12)))
              (integer->char (bitwise-ior #x80 (bitwise-and (arithmetic-shift cp -6) #x3f)))
              (integer->char (bitwise-ior #x80 (bitwise-and cp #x3f)))))
-    ((<= cp #x10ffff)
+    (else
      (string (integer->char (bitwise-ior #xf0 (arithmetic-shift cp -18)))
              (integer->char (bitwise-ior #x80 (bitwise-and (arithmetic-shift cp -12) #x3f)))
              (integer->char (bitwise-ior #x80 (bitwise-and (arithmetic-shift cp -6) #x3f)))
-             (integer->char (bitwise-ior #x80 (bitwise-and cp #x3f)))))
-    (else (utf8-encode-cp #xfffd))))
+             (integer->char (bitwise-ior #x80 (bitwise-and cp #x3f)))))))
 
 (define (utf8-prev-index str i)
   (let loop ((p (- i 1)))
@@ -895,6 +896,7 @@
                 (loop j))
               (let ((b (char->integer (string-ref s i))))
                 (cond
+                  ((>= b 128) (display "\xef\xbf\xbd" out))
                   ((= b 34) (display "\\\"" out))
                   ((= b 92) (display "\\\\" out))
                   ((= b 8)  (display "\\b" out))

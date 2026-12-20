@@ -1677,11 +1677,35 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
      const char *p = memmem(h + start, slen - start, C_c_string(sub), nlen);
      C_return(p ? p - h : -1);"))
 
-;; The first byte at or after `i` that JSON writes as an escape, or `len`.
+;; The first byte at or after `i` that JSON must escape or replace (control, ", \, or
+;; invalid UTF-8), or `len`. Valid UTF-8 runs (RFC 3629) pass through verbatim.
 (define json-plain-run-end
   (foreign-lambda* long ((scheme-object s) (long i) (long len))
     "const unsigned char *p = (const unsigned char *)C_c_string(s);
-     while (i < len && p[i] >= 0x20 && p[i] != 0x22 && p[i] != 0x5c) i++;
+     while (i < len) {
+       unsigned char b = p[i];
+       if (b < 0x80) {
+         if (b < 0x20 || b == 0x22 || b == 0x5c) break;
+         i++;
+       } else if (b >= 0xc2 && b <= 0xdf) {
+         if (len - i < 2 || (p[i + 1] & 0xc0) != 0x80) break;
+         i += 2;
+       } else if (b >= 0xe0 && b <= 0xef) {
+         if (len - i < 3) break;
+         unsigned char b1 = p[i + 1], b2 = p[i + 2];
+         if ((b1 & 0xc0) != 0x80 || (b2 & 0xc0) != 0x80) break;
+         if ((b == 0xe0 && b1 < 0xa0) || (b == 0xed && b1 >= 0xa0)) break;
+         i += 3;
+       } else if (b >= 0xf0 && b <= 0xf4) {
+         if (len - i < 4) break;
+         unsigned char b1 = p[i + 1], b2 = p[i + 2], b3 = p[i + 3];
+         if ((b1 & 0xc0) != 0x80 || (b2 & 0xc0) != 0x80 || (b3 & 0xc0) != 0x80) break;
+         if ((b == 0xf0 && b1 < 0x90) || (b == 0xf4 && b1 > 0x8f)) break;
+         i += 4;
+       } else {
+         break;
+       }
+     }
      C_return(i);"))
 
 (define (fnv1a-hex str)

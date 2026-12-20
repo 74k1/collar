@@ -83,6 +83,21 @@
 
 (check-equal "json unicode surrogate pair"
              (json-parse "\"\\uD83D\\uDE00\"") "😀")
+(check-equal "json lone surrogate maps to U+FFFD"
+             (json-parse "\"\\uD800\"") "\xef\xbf\xbd")
+(check-equal "json->string preserves valid multi-byte UTF-8 verbatim"
+             (json->string "café 太陽 😀") "\"café 太陽 😀\"")
+(check-equal "json->string replaces invalid UTF-8 bytes (telnet IAC, overlong, surrogate, truncated) with U+FFFD"
+             (list (json->string "hi\xff\xfb\x01ok")
+                   (json->string "\xc0\xaf")
+                   (json->string "\xed\xa0\x80")
+                   (json->string "cut\xe2\x80")
+                   (json->string "\xf4\x90\x80\x80"))
+             (list "\"hi\xef\xbf\xbd\xef\xbf\xbd\\u0001ok\""
+                   "\"\xef\xbf\xbd\xef\xbf\xbd\""
+                   "\"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\""
+                   "\"cut\xef\xbf\xbd\xef\xbf\xbd\""
+                   "\"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\""))
 (check-equal "json malformed rejected"
              (json-parse-safe "{bad json") #f)
 (check-equal "json trailing garbage rejected"
