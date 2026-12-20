@@ -51,7 +51,7 @@
 
             # Optional seed copied once to ~/.local/state/collar/memory.md on a fresh machine.
             # Supports <!-- if:nixos --> / <!-- if:not-nixos --> / <!-- else --> / <!-- endif -->.
-            # defaultMemory = ./memory.md;
+            defaultMemory = ./memory.md;
 
             # Secrets read lazily from runtime paths (agenix / sops-nix):
             # secretEnv.ANTHROPIC_API_KEY = "/run/agenix/anthropic";

@@ -28,6 +28,10 @@ OpenAI File Downloader, XaiImageApiFetch/1.0
 
 i.e. always pass `-A 'OpenAI File Downloader, XaiImageApiFetch/1.0'` to curl.
 
+# Context hygiene
+
+Watch the `[harness]` context meter. When a finished subtask, large command output, or old log is no longer needed, prune stale entries from `$COLLAR_TRANSCRIPT` (`.items`) with `jq`, keeping current task state and recent turns. Hold whatever active context the project actually needs, drop dead weight early, and leave `tree.jsonl` and `events.jsonl` alone.
+
 # Editing
 
 ## 1. Think Before Coding

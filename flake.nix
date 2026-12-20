@@ -25,6 +25,7 @@
           collar = self.lib.mkCollar {
             inherit pkgs;
             aliases = [ "cl" "lsh" ];
+            defaultMemory = ./templates/collar/memory.md;
             extraShellPackages = [ pkgs.difftastic ];
           };
           default = collar;
