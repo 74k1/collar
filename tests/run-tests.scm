@@ -3764,7 +3764,104 @@
         (check-true "without Landlock, a leashed command does not run"
                     (not (str-contains? (shell-job-output-string sj) "RAN")))))
 
-    ;; 18f. GC / large-list safety, O(N) string/markdown transforms & tool output caching (Issue #4)
+    ;; 18f. Truncated state files (0-byte and mid-JSON) degrade cleanly without errors (Issue #2)
+    (let* ((empty-f (make-pathname tmp "empty-file.json"))
+           (miss-f  (make-pathname tmp "no-such-file.json"))
+           (cfg (load-config '()))
+           (mk-sess
+            (lambda (name meta-s tr-s tree-s)
+              (let ((d (make-pathname (sessions-root) name)))
+                (mkdir-p-mode! d #o700)
+                (when meta-s (write-file-atomic! (make-pathname d "meta.json") meta-s #o600))
+                (when tr-s   (write-file-atomic! (make-pathname d "transcript.json") tr-s #o600))
+                (when tree-s (write-file-atomic! (make-pathname d "tree.jsonl") tree-s #o600))
+                d))))
+      (write-file-atomic! empty-f "" #o600)
+      (check-equal "read-file-string returns empty string (not #!eof) on 0-byte file"
+                   (read-file-string empty-f) "")
+      (check-equal "read-file-string returns #f on missing file"
+                   (read-file-string miss-f) #f)
+      ;; Truncated history.jsonl (0-byte and mid-line without newline)
+      (write-file-atomic! (prompt-history-path) "" #o600)
+      (let ((ed (editor-new)))
+        (editor-history-ensure! ed)
+        (check-equal "0-byte history.jsonl loads cleanly as empty" (ed-history ed) '()))
+      (write-file-atomic! (prompt-history-path) "\"first prompt\"\n\"broken" #o600)
+      (let ((ed (editor-new)))
+        (editor-history-push! ed "second prompt" #f)
+        (check-equal "mid-line truncated history.jsonl keeps intact entries and appends cleanly"
+                     (ed-history ed) '("second prompt" "first prompt")))
+      (let ((ed2 (editor-new)))
+        (editor-history-ensure! ed2)
+        (check-equal "healed history.jsonl reloads both prompts cleanly"
+                     (ed-history ed2) '("second prompt" "first prompt")))
+      ;; Nonexistent / empty non-session directory still fails closed
+      (let ((not-sess (make-pathname tmp "not-a-session")))
+        (mkdir-p-mode! not-sess #o700)
+        (check-equal "session-load! fails closed on nonexistent directory"
+                     (session-load! cfg (make-pathname tmp "no-such-session") #f) #f)
+        (check-equal "session-load! fails closed on empty non-session directory"
+                     (session-load! cfg not-sess #f) #f))
+      ;; 0-byte transcript.json opens cleanly as empty session and heals disk file
+      (let* ((d (mk-sess "trunc-tr-zero"
+                         "{\"id\":\"trunc-tr-zero\",\"proto\":\"anthropic\",\"provider\":\"local\",\"model\":\"m\"}\n"
+                         "" #f))
+             (ss (session-load! cfg d #f)))
+        (check-true "0-byte transcript.json loads cleanly" (and ss #t))
+        (when ss
+          (check-equal "0-byte transcript.json starts with empty items" (vector-length (ss-items-vec ss)) 0)
+          (check-true "0-byte transcript.json is healed to valid JSON on disk"
+                      (json-object? (json-parse-safe (read-file-string (ss-transcript-path ss)))))))
+      ;; Mid-JSON truncated transcript.json recovers from intact tree.jsonl
+      (let* ((tree-line (string-append
+                         (json->string
+                          `(("id" . 1) ("parent" . 0) ("kind" . "user") ("label" . "recovered")
+                            ("err" . #f) ("snapshot" . #f) ("proto" . "anthropic") ("ts" . 100)
+                            ("items" . ,(vector `(("role" . "user") ("content" . "recovered from tree"))))))
+                         "\n"))
+             (d (mk-sess "trunc-tr-mid"
+                         "{\"id\":\"trunc-tr-mid\",\"proto\":\"anthropic\",\"provider\":\"local\",\"model\":\"m\"}\n"
+                         "{\"items\":[{\"role\":\"us"
+                         tree-line))
+             (ss (session-load! cfg d #f)))
+        (check-true "mid-JSON truncated transcript.json loads via tree.jsonl recovery" (and ss #t))
+        (when ss
+          (check-equal "mid-JSON truncated transcript.json recovers 1 item from tree.jsonl"
+                       (vector-length (ss-items-vec ss)) 1)
+          (check-equal "recovered item content matches tree.jsonl"
+                       (json-alist-ref (vector-ref (ss-items-vec ss) 0) "content" "") "recovered from tree")))
+      ;; Truncated transcript.json + 0-byte tree.jsonl degrades to empty transcript cleanly
+      (let* ((d (mk-sess "trunc-both"
+                         "{\"id\":\"trunc-both\",\"proto\":\"anthropic\",\"provider\":\"local\",\"model\":\"m\"}\n"
+                         "{\"items\":[" ""))
+             (ss (session-load! cfg d #f)))
+        (check-true "truncated transcript.json + 0-byte tree.jsonl still loads" (and ss #t))
+        (when ss
+          (check-equal "degrades to empty items vector" (vector-length (ss-items-vec ss)) 0)))
+      ;; 0-byte and mid-JSON meta.json still lists in sessions-list and loads transcript.json
+      (let* ((d (mk-sess "trunc-meta"
+                         "{\"id\":\"trunc-"
+                         "{\"items\":[{\"role\":\"user\",\"content\":\"kept\"}]}\n"
+                         ""))
+             (listed (sessions-list))
+             (ss (session-load! cfg d #f)))
+        (check-true "sessions-list includes session with truncated meta.json"
+                    (and (assoc d listed) #t))
+        (check-true "session-load! opens session with truncated meta.json and 0-byte tree.jsonl" (and ss #t))
+        (when ss
+          (check-equal "transcript content survives truncated meta.json"
+                       (vector-length (ss-items-vec ss)) 1)
+          (check-true "meta.json is healed to valid JSON on disk"
+                      (json-object? (session-read-meta d)))
+          ;; Truncating transcript.json to 0 bytes mid-session reverts cleanly without crashing
+          (write-file-atomic! (ss-transcript-path ss) "" #o600)
+          (let ((st (session-check-transcript-edit! ss)))
+            (check-true "0-byte transcript.json mid-session rejects & reverts cleanly (no #!eof crash)"
+                        (and (string? st) (str-contains? st "reverted")))
+            (check-equal "reverted transcript.json keeps previous items"
+                         (vector-length (ss-items-vec ss)) 1)))))
+
+    ;; 18g. GC / large-list safety, O(N) string/markdown transforms & tool output caching (Issue #4)
     (let* ((n 40000)
            (chunks (make-list n "a"))
            (joined (string-concat chunks))

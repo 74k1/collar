@@ -1589,7 +1589,9 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
   (if (not (file-exists? path))
       #f
       (call-with-input-file path
-        (lambda (p) (read-string #f p)))))
+        (lambda (p)
+          (let ((s (read-string #f p)))
+            (if (eof-object? s) "" s))))))
 
 ;; Requests from a child must be bounded regular files, never symlinks or FIFOs.
 (define (read-request-file path limit)

@@ -1635,7 +1635,10 @@
            (lines (if body (filter (lambda (l) (> (string-length l) 0)) (str-split-lines body)) '()))
            (lines (if (> (length lines) 100) (list-tail lines (- (length lines) 100)) lines))
            (old (filter-map (lambda (l) (let ((v (json-parse-safe l))) (and (string? v) v))) lines)))
-      (when (and body (> (string-length body) 262144))
+      (when (and body
+                 (or (> (string-length body) 262144)
+                     (and (> (string-length body) 0)
+                          (not (str-suffix? "\n" body)))))
         (handle-exceptions _ #f
           (write-file-atomic! path (string-concat (map (lambda (s) (string-append (json->string s) "\n")) old))
                               #o600)))
