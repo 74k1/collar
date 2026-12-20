@@ -238,7 +238,7 @@ static int run_smoke(char **argv) {
     /* Tab switches to Transcript, Shift+Tab back to Appearance */
     len = 0; buf[0] = '\0';
     write_all(master, "\t");
-    if (!read_until(master, buf, 262144, &len, "diff inline limit", 2000)) {
+    if (!read_until(master, buf, 262144, &len, "debug view", 2000)) {
         fprintf(stderr, "smoke FAIL: Tab in /settings did not switch to Transcript tab\n");
         goto fail;
     }

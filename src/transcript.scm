@@ -36,7 +36,6 @@
           ((body)     (string-append " " (theme-fg 'dim (sg-out g)) "   "))
           ((shut)     (string-append "  " (theme-fg 'dim (sg-shut g)) "  "))
           ((open)     (string-append "  " (theme-fg 'dim (sg-open g)) "  "))
-          ((diff)     (string-append "  " (theme-fg 'accent (sg-diff g)) "  "))
           (else       "     "))
         (case kind
           ((you)      (string-append " " (theme-fg colour (sg-user g)) " "))
@@ -53,7 +52,6 @@
           ((body)     (string-append " " (theme-fg 'dim (sg-out g)) " "))
           ((shut)     (string-append " " (theme-fg 'dim (sg-shut g)) " "))
           ((open)     (string-append " " (theme-fg 'dim (sg-open g)) " "))
-          ((diff)     (string-append " " (theme-fg 'accent (sg-diff g)) " "))
           (else       "   ")))))
 
 ;; Shared idiomatic tab bar used across /settings, /models, and /resume.
@@ -118,19 +116,16 @@
 ;;   (vector 'user text generated?)
 ;;   (vector 'assistant text thinking thinking-label)
 ;;   (vector 'tool call-id who command timeout-s status output is-error?
-;;           start-ms run-ms end snap-before snap-after tool-files start-wall)
+;;           start-ms run-ms end start-wall)
 ;;     who:     the shell's name, or "!" / "!!" for a command you ran yourself
 ;;     status:  'pending | 'success | 'error | 'skipped (you steered before it ran)
 ;;     end:     exit status, or 'timeout | 'cancelled
-;;     snap-before / snap-after: Git tree IDs before/after this command (or #f)
-;;     tool-files: #f (not fetched) | list of file-change for this tool call
 ;;     start-wall: #f | "HH:MM:SS.mmm" wall-clock timestamp for debug view
-;;   (vector 'changes base-id latest-id files)   ; one per run, beneath final answer
 ;;   (vector 'run-stats wall-hms dur-ms ttft-ms in-tok cached-tok out-tok stream-ms cost-usd calls proto tps)
 ;;   (vector 'notice text is-error?)
 
 (define (make-tool-item call-id who command timeout-s status output err? #!optional (start-ms (now-ms)))
-  (vector 'tool call-id who command timeout-s status output err? start-ms #f #f #f #f #f
+  (vector 'tool call-id who command timeout-s status output err? start-ms #f #f
           (and start-ms (sys-wall-clock #t))))
 
 (define (one-line-summary s max-w)
@@ -202,7 +197,7 @@
          (start (vector-ref item 8))
          (ran (vector-ref item 9))
          (end (vector-ref item 10))
-         (wall (and (> (vector-length item) 14) (vector-ref item 14)))
+         (wall (and (> (vector-length item) 11) (vector-ref item 11)))
          (cid (vector-ref item 1))
          (short-cid (and (string? cid) (> (string-length cid) 0) (not (string=? cid "user"))
                          (if (> (string-length cid) 12)
@@ -243,122 +238,6 @@
             (took (theme-fg 'dim took))
             (else ""))))))
 
-;; Does this colour sequence leave the foreground at the terminal's own?
-(define (sgr-default-fg? seq)
-  (let* ((body (substring seq 2 (- (string-length seq) 1)))
-         (codes (if (string=? body "") '("0") (string-split body ";" #t))))
-    (let loop ((cs codes) (default? #f))
-      (cond
-        ((null? cs) default?)
-        ;; an extended colour takes the codes after it: 5;n or 2;r;g;b
-        ((member (car cs) '("38" "48" "58"))
-         (let* ((n (cond ((null? (cdr cs)) 0) ((string=? (cadr cs) "5") 2) ((string=? (cadr cs) "2") 4) (else 0)))
-                (rest (let skip ((xs (cdr cs)) (n n)) (if (or (= n 0) (null? xs)) xs (skip (cdr xs) (- n 1))))))
-           (loop rest (if (string=? (car cs) "38") #f default?))))
-        ((member (car cs) '("0" "" "39")) (loop (cdr cs) #t))
-        (else
-         (let ((n (string->number (car cs))))
-           (loop (cdr cs)
-                 (if (and n (or (and (>= n 30) (<= n 37)) (and (>= n 90) (<= n 97)))) #f default?))))))))
-
-;; A line on a quiet ground: what it does not colour itself is drawn as command output
-;; is, so that in a diff the changed lines stand out and the code around them steps back.
-(define (on-quiet-ground line)
-  (let ((ground (theme-code 'tool-out #f))
-        (len (string-length line)))
-    (let loop ((i 0) (start 0) (acc '()))
-      (cond
-        ((>= i len)
-         (string-append ground (string-concat-rev (cons "\x1b[0m" (cons (substring line start len) acc)))))
-        ((= (char->integer (string-ref line i)) 27)
-         (let* ((end (min len (or (ansi-seq-end line i) (+ i 1))))
-                (seq (substring line i end)))
-           (if (and (ansi-sgr? seq) (sgr-default-fg? seq))
-               (loop end end (cons ground (cons seq (cons (substring line start i) acc))))
-               (loop end start acc))))
-        (else (loop (+ i 1) start acc))))))
-
-;; A diff of one file often opens with a line that names the file ("Added regular file
-;; x:"). The row above the diff has said that already.
-(define (diff-without-its-title diff path)
-  (let ((nl (str-index-of diff "\n")))
-    (if (and nl (str-suffix? (string-append path ":")
-                             (str-trim (strip-terminal-sequences (substring diff 0 nl)))))
-        (substring diff (+ nl 1))
-        diff)))
-
-(define (fmt-file-numstat file)
-  (let ((a (change-added file))
-        (d (change-deleted file)))
-    (cond
-      ((and (integer? a) (integer? d))
-       (string-append (if (> a 0) (theme-fg 'success (string-append "+" (number->string a))) "")
-                      (if (and (> a 0) (> d 0)) " " "")
-                      (if (> d 0) (theme-fg 'error (string-append "-" (number->string d))) "")))
-      (else (theme-fg 'dim "binary")))))
-
-(define (file-change-line-count file)
-  (let ((a (change-added file))
-        (d (change-deleted file))
-        (patch (change-patch file)))
-    (max (if (and (integer? a) (integer? d)) (+ a d) 0)
-         (if (and (string? patch) (> (string-length patch) 0))
-             (length (str-split-lines patch))
-             0))))
-
-;; Render one changed file row + optional patch or >50-line Pager/Editor offer.
-;; Returns (values rows handles-alist-of-(row-offset . handle-kind))
-(define (file-rows file open? force-inline? width #!optional (indent ""))
-  (let* ((mark (change-mark file))
-         (color (cond ((string=? mark "+") 'success) ((string=? mark "-") 'error) (else 'change)))
-         (label (str-join (map terminal-label (change-paths file)) " → "))
-         (stat (fmt-file-numstat file))
-         (caret (gutter (if open? 'open 'shut)))
-         (head (string-append indent caret (theme-fg color mark) " " (theme-fg 'text label)
-                              (if (> (visible-width stat) 0) (string-append "  " stat) "")))
-         (patch (change-patch file))
-         (inner (max 8 (- width (gutter-width) (visible-width indent))))
-         (pad (string-append indent (gutter-pad)))
-         (lc (file-change-line-count file))
-         (too-big? (and open? (not force-inline?) (> lc *diff-inline-limit*))))
-    (cond
-      ((not open?)
-       (values (list (truncate-to-width head width "…")) '((0 . file))))
-      (too-big?
-       (let ((offer (string-append pad
-                                   (theme-fg 'warning (string-append (number->string lc) " lines changed"))
-                                   (theme-fg 'dim " — ")
-                                   (theme-fg 'accent "[p] $PAGER")
-                                   (theme-fg 'dim "  ")
-                                   (theme-fg 'accent "[e] $EDITOR")
-                                   (theme-fg 'dim "  ")
-                                   (theme-fg 'muted "[show inline]"))))
-         (values (list (truncate-to-width head width "…")
-                       (truncate-to-width offer width "…"))
-                 '((0 . file) (1 . file-offer)))))
-      (else
-       (let ((body
-              (map (lambda (line) (string-append pad line))
-                   (cond ((not patch) (list (theme-fg 'dim "…")))
-                         ((string=? patch "") (list (theme-fg 'dim (truncate-to-width "No text changes" inner "…"))))
-                         (else (append-map (lambda (line) (wrap-text-with-ansi (on-quiet-ground line) inner))
-                                           (str-split-lines patch)))))))
-         (values (cons (truncate-to-width head width "…") body)
-                 '((0 . file))))))))
-
-;; Post-turn Σ diff summary row rendered beneath the final assistant message.
-(define (changes-head-row files open? width)
-  (receive (tot-a tot-d) (vcs-totals files)
-    (let* ((g (style-glyphs))
-           (nf (length files))
-           (left (string-append
-                  (gutter (if open? 'open 'shut))
-                  (theme-fg 'accent (sg-diff g)) " "
-                  (theme-fg 'strong (string-append (number->string nf) (if (= nf 1) " file" " files")))
-                  (if (> tot-a 0) (string-append "  " (theme-fg 'success (string-append "+" (number->string tot-a)))) "")
-                  (if (> tot-d 0) (string-append " " (theme-fg 'error (string-append "-" (number->string tot-d)))) ""))))
-      (truncate-to-width left width "…"))))
-
 ;; The lines a command printed, without the blank ones it leaves at the end.
 (define (tool-output-lines item)
   (let ((text (drop-trailing-blank (vector-ref item 6))))
@@ -369,25 +248,8 @@
   (let ((who (vector-ref item 2)))
     (and (string? who) (or (string=? who "!") (string=? who "!!")) who)))
 
-;; Compact per-tool file delta rows rendered at the foot of an expanded command.
-(define (tool-delta-rows item inner)
-  (let ((tfiles (and (> (vector-length item) 13) (vector-ref item 13))))
-    (if (and (list? tfiles) (pair? tfiles))
-        (map (lambda (f)
-               (let* ((mk (change-mark f))
-                      (col (cond ((string=? mk "+") 'success) ((string=? mk "-") 'error) (else 'change)))
-                      (lbl (str-join (map terminal-label (change-paths f)) " → "))
-                      (st (fmt-file-numstat f)))
-                 (truncate-to-width
-                  (string-append (theme-fg col mk) " " (theme-fg 'muted lbl)
-                                 (if (> (visible-width st) 0) (string-append "  " st) ""))
-                  inner "…")))
-             tfiles)
-        '())))
-
-;; Under a command, on one dim rail: max-out lines of what it printed, plus per-tool
-;; file deltas if any. A failure is at the end of the output and so is anything still
-;; running, so those show the tail.
+;; Under a command, on one dim rail: max-out lines of what it printed. A failure is at
+;; the end of the output and so is anything still running, so those show the tail.
 ;; -> (values rows more), more: which of the rows counts the lines not shown, or #f
 (define (render-tool-body item width max-out)
   (let* ((dim (lambda (s) (theme-fg 'dim s)))
@@ -412,11 +274,9 @@
          (out-rows (cond ((= total 0) (if (eq? st 'pending) '() (list (dim "(no output)"))))
                          ((not count-row) wrapped)
                          (tail? (cons count-row wrapped))
-                         (else (append wrapped (list count-row)))))
-         (delta-rows (tool-delta-rows item inner)))
+                         (else (append wrapped (list count-row))))))
     (values
-     (map (lambda (r) (truncate-to-width (string-append rail r) width ""))
-          (append out-rows delta-rows))
+     (map (lambda (r) (truncate-to-width (string-append rail r) width "")) out-rows)
      (and count-row (if tail? 0 (length wrapped))))))
 
 ;; Wrapped full command header when expanded and the 1-line compact header had to cut it.

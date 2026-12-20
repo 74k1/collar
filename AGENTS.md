@@ -18,14 +18,14 @@ All modules are whole-program `include`d from [src/main.scm](src/main.scm) into 
 - `src/usage.scm` — `/usage`: what each provider reports about plan and credit use (the `claude` CLI's own `/usage`, OpenRouter `GET /key`).
 - `src/secret.scm` — `collar secret NAME` (session secrets, `0600`), `collar askpass` (one-shot `0600` FIFO prompt for `SUDO_ASKPASS` / `SSH_ASKPASS`), and the outbound egress secret scanner & redactor.
 - `src/images.scm` — which files are images, their dimensions, and the image block each provider wants.
-- `src/changes.scm` — Zero-GPG, zero-`jj`-mutation read-only Git object-store overlay snapshots, `--numstat` `+A -D` counts, and `difft`/unified patches.
+- `src/changes.scm` — Zero-GPG, zero-`jj`-mutation read-only Git object-store overlay snapshots and working-tree restores.
 - `src/agent.scm` — Singular shell executor (with optional Landlock `--leash` and stripped API env), mutable native `transcript.json` with atomic write & HTTP 400 rollback, start-over from a pointer on context overflow, `[harness]` meter with optional cost budget, `COLLAR_COST_FILE` child cost roll-up, sessions (`meta.json`, `collar sessions`, `-c`), headless `-p` loop (`--json`, `--ephemeral`, `--no-tools`).
 - `src/vt.scm` — Terminal control sequences, verified clipboard + OSC 52, Kitty inline images, OSC-8/7/9;4/22/777/99, 1-line adaptive footer, and incremental VT/CSI/Kitty/SGR-mouse/bracketed-paste input parser.
-- `src/transcript.scm` — Transcript display items, gutter, 3-stage `Ctrl+O` commands, inline dimmed `⬩` thoughts, 3-stage `Ctrl+P` `Σ` diffs, per-tool deltas, and joined collapse.
+- `src/transcript.scm` — Transcript display items, gutter, 3-stage `Ctrl+O` commands, inline dimmed `⬩` thoughts, and joined collapse.
 - `src/editor.scm` — Multiline `┃` rail prompt editor, history, Tab path completion, paste & image pills, and external `$EDITOR`.
 - `src/panels.scm` — Filterable choice lists and `/models`, `/thinking`, `/resume`, `/tree`, `/jobs`, and `/usage` docks.
 - `src/settings.scm` — `/settings` tabs (Appearance, Transcript, Terminal, Agent & Safety, Providers) and `askpass` / secret / egress-gate docks.
-- `src/commands.scm` — Transcript rebuild, run stats, shell mode, slash command table & handlers, VCS diff snapshots, and TUI agent-turn orchestration.
+- `src/commands.scm` — Transcript rebuild, run stats, shell mode, slash command table & handlers, and TUI agent-turn orchestration.
 - `src/tui.scm` — Fullscreen alt-screen `tui-state`, frame layout, `*row-cache*` synchronized row-diff painter with btop-style transparent/theme bg, mouse & keyboard dispatch, and main `poll(2)` event loop.
 
 ## Hard Invariants

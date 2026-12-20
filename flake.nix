@@ -21,13 +21,11 @@
         in
         rec {
           collar-core = pkgs.callPackage ./nix/collar.nix { };
-          # /settings can select difftastic to draw a file's patch.
           collar = self.lib.mkCollar {
             inherit pkgs;
             aliases = [ "cl" "lsh" ];
             systemPrompt = ./templates/collar/system.md;
             defaultMemory = ./templates/collar/memory.md;
-            extraShellPackages = [ pkgs.difftastic ];
           };
           default = collar;
         });

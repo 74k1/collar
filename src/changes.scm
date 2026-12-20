@@ -1,5 +1,5 @@
 ;;;; changes.scm — read-only Git object-store overlay for zero-GPG, zero-jj-mutation
-;;;; working-copy snapshots, per-file +/- line stats, and difftastic/unified patches.
+;;;; working-copy snapshots and reversible /tree working-tree restores.
 ;;;;
 ;;;; Never runs `jj` and never writes a single byte into `.git` or `.jj`.
 ;;;; All temporary index/object state lives inside `$COLLAR_SESSION/snap/`.
@@ -124,25 +124,6 @@
    "git add -A >/dev/null 2>&1; "
    "git write-tree 2>/dev/null"))
 
-;; Emit NUL-delimited `--name-status -z`, an ASCII SOH (\001) separator, and `--numstat -z`.
-(define (vcs-names-command vcs snap-dir from to)
-  (string-append
-   (vcs-overlay-prelude vcs snap-dir)
-   "git --no-pager diff --no-ext-diff --find-renames --name-status -z " from " " to " 2>/dev/null; "
-   "printf '\\001'; "
-   "git --no-pager diff --no-ext-diff --find-renames --numstat -z " from " " to " 2>/dev/null"))
-
-(define-record-type file-change
-  (make-file-change mark paths from to added deleted patch)
-  file-change?
-  (mark    change-mark)
-  (paths   change-paths)
-  (from    change-from)
-  (to      change-to)
-  (added   change-added)       ;; exact integer or #f (binary)
-  (deleted change-deleted)     ;; exact integer or #f (binary)
-  (patch   change-patch change-patch-set!))
-
 ;; Split `s` on NUL bytes preserving empty fields; drops the single trailing empty
 ;; field produced by a final NUL terminator.
 (define (vcs-split-nul s)
@@ -157,89 +138,3 @@
             ((char=? (string-ref s i) #\nul)
              (loop (+ i 1) (+ i 1) (cons (substring s start i) acc)))
             (else (loop (+ i 1) start acc)))))))
-
-;; Parse `--numstat -z` into alist of (dest-path . (added . deleted)).
-(define (vcs-parse-numstat raw)
-  (let loop ((toks (vcs-split-nul raw)) (acc '()))
-    (if (null? toks)
-        acc
-        (let* ((tok (car toks))
-               (t1 (str-index-of tok "\t"))
-               (t2 (and t1 (str-index-of tok "\t" (+ t1 1)))))
-          (if (not t2)
-              (loop (cdr toks) acc)
-              (let* ((a-str (substring tok 0 t1))
-                     (d-str (substring tok (+ t1 1) t2))
-                     (rest  (substring tok (+ t2 1)))
-                     (a (string->number a-str))
-                     (d (string->number d-str))
-                     (pair-val (cons (and (integer? a) a) (and (integer? d) d))))
-                (if (string=? rest "")
-                    ;; Rename/copy under -z: next two tokens are old-path, new-path
-                    (if (and (pair? (cdr toks)) (pair? (cddr toks)))
-                        (let ((new-path (caddr toks)))
-                          (loop (cdddr toks) (cons (cons new-path pair-val) acc)))
-                        acc)
-                    (loop (cdr toks) (cons (cons rest pair-val) acc)))))))))
-
-;; Parse combined `--name-status -z` [SOH `--numstat -z`] output into list of `file-change`.
-(define (vcs-files out from to)
-  (let* ((sep (str-index-of out "\x01"))
-         (ns-part (if sep (substring out 0 sep) out))
-         (st-part (if sep (substring out (+ sep 1)) ""))
-         (stats (if (> (string-length st-part) 0) (vcs-parse-numstat st-part) '())))
-    (let loop ((fields (vcs-split-nul ns-part)) (files '()))
-      (if (null? fields)
-          (reverse files)
-          (let ((st (car fields)))
-            (if (= (string-length st) 0)
-                (loop (cdr fields) files)
-                (let* ((status (string-ref st 0))
-                       (mark (case status ((#\A) "+") ((#\D) "-") (else "±")))
-                       (n (if (memv status '(#\R #\C)) 2 1))
-                       (rest (cdr fields)))
-                  (if (< (length rest) n)
-                      #f
-                      (let* ((paths (take rest n))
-                             (key (last paths))
-                             (hit (assoc key stats))
-                             (added (and hit (cadr hit)))
-                             (deleted (and hit (cddr hit))))
-                        (loop (drop rest n)
-                              (cons (make-file-change mark paths from to added deleted #f)
-                                    files)))))))))))
-
-(define (vcs-totals files)
-  (let loop ((xs files) (add 0) (del 0))
-    (if (null? xs)
-        (values add del)
-        (let ((a (change-added (car xs)))
-              (d (change-deleted (car xs))))
-          (loop (cdr xs)
-                (+ add (if (integer? a) a 0))
-                (+ del (if (integer? d) d 0)))))))
-
-;; Render a single file's patch using the read-only Git overlay.
-;; Uses `difft` (Difftastic) when `difft?` is true and `difft` is on PATH,
-;; automatically falling back to colorized unified diff otherwise.
-(define (vcs-diff-command vcs snap-dir file difft?)
-  (let ((from (change-from file))
-        (to (change-to file))
-        (path-args (str-join (map (lambda (path)
-                                    (shell-word (string-append ":(top,literal)" path)))
-                                  (change-paths file))
-                             " ")))
-    (string-append
-     (vcs-overlay-prelude vcs snap-dir)
-     (if difft?
-         (string-append
-          "if command -v difft >/dev/null 2>&1; then "
-          "  GIT_EXTERNAL_DIFF='difft --color=always --display=inline' git --no-pager diff --find-renames "
-          from " " to " -- " path-args " 2>/dev/null; "
-          "else "
-          "  git --no-pager diff --no-ext-diff --color=always --find-renames "
-          from " " to " -- " path-args " 2>/dev/null; "
-          "fi")
-         (string-append
-          "git --no-pager diff --no-ext-diff --color=always --find-renames "
-          from " " to " -- " path-args " 2>/dev/null")))))

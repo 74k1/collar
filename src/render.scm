@@ -200,13 +200,13 @@
     (set-palette! *palette-name*)))
 
 ;; Chrome glyph vector per style:
-;; #(user-rail out-rail ok-glyph fail-glyph run-glyph thought-glyph caret-shut caret-open diff-sigil tag-mode?)
+;; #(user-rail out-rail ok-glyph fail-glyph run-glyph thought-glyph caret-shut caret-open tag-mode?)
 (define (style-glyphs #!optional (st *style*))
   (case st
-    ((buckle) #("▌" "╎" "▪" "×" "◦" "⬩" "▸" "▾" "Σ" #f))
-    ((heel)   #("▏" " " "·" "!" "·" "›" "+" "-" "Δ" #f))
-    ((choker) #("USR" "│" "CMD" "ERR" "RUN" "THK" "▸" "▾" "Σ" #t))
-    (else     #("┃" "│" "▪" "×" "◦" "⬩" "▸" "▾" "Σ" #f))))
+    ((buckle) #("▌" "╎" "▪" "×" "◦" "⬩" "▸" "▾" #f))
+    ((heel)   #("▏" " " "·" "!" "·" "›" "+" "-" #f))
+    ((choker) #("USR" "│" "CMD" "ERR" "RUN" "THK" "▸" "▾" #t))
+    (else     #("┃" "│" "▪" "×" "◦" "⬩" "▸" "▾" #f))))
 
 (define (sg-user g)      (vector-ref g 0))
 (define (sg-out g)       (vector-ref g 1))
@@ -216,8 +216,7 @@
 (define (sg-thought g)   (vector-ref g 5))
 (define (sg-shut g)      (vector-ref g 6))
 (define (sg-open g)      (vector-ref g 7))
-(define (sg-diff g)      (vector-ref g 8))
-(define (sg-tag-mode? g) (vector-ref g 9))
+(define (sg-tag-mode? g) (vector-ref g 8))
 
 (define (palette-rgb slot)
   (let ((p (assq slot *palette*)))

@@ -1996,90 +1996,23 @@
         (let ((b (run (vcs-snapshot-command vcs sdir))))
           (check-true "read-only overlay snapshot is an id" (vcs-id? a))
           (check-true "a changed working copy is another" (and (vcs-id? b) (not (equal? a b))))
-          (let ((files (vcs-files (run (vcs-names-command vcs sdir a b)) a b)))
-            (check-equal "the files between two snapshots, and what happened to each"
-                         (map (lambda (f) (list (change-mark f) (change-paths f) (change-added f) (change-deleted f))) files)
-                         '(("±" ("a.txt") 2 1) ("+" ("b.txt") 1 0)))
-            (receive (ta td) (vcs-totals files)
-              (check-equal "vcs-totals sums +A -D accurately" (list ta td) '(3 1)))
-            (let ((patch (run (vcs-diff-command vcs sdir (car files) #f))))
-              (check-true "a patch covers only its file" (and (str-contains? patch "two") (not (str-contains? patch "b.txt"))))))
           (check-equal "the real index is left untouched" (run "git status --porcelain") "?? a.txt\n?? b.txt")))))
 
-  ;; Exercise the same asynchronous reader as the screen, in disposable Git & JJ working copies (zero jj invocations!).
+  ;; Verify vcs-detect works in both Git and JJ working copies without touching .git/.jj
   (for-each
    (lambda (kind)
      (when (and (find-in-path "git") (or (eq? kind 'git) (find-in-path "jj")))
        (let* ((cwd (current-directory))
-              (repo (make-pathname tmp (string-append "overlay-" (symbol->string kind))))
-              (ts (tui-state-new (load-config '()) 80 24 #f))
-              (path "a 'file' [1]*.txt")
-              (changes (vector 'changes #f #f '())))
-         (define (wait-for-changes)
-           (let loop ((n 0))
-             (tui-changes-tick! ts)
-             (when (and (or (ts-snap ts) (ts-patch-job ts)) (< n 1100))
-               (sleep-ms 10) (loop (+ n 1)))))
-         (define (after)
-           (tui-snap-start! ts 'after changes)
-           (wait-for-changes))
+              (repo (make-pathname tmp (string-append "overlay-" (symbol->string kind)))))
          (mkdir-p-mode! repo #o700)
          (change-directory repo)
          (let ((init (shell-job-start! "init" "sh" (if (eq? kind 'jj) "JJ_EDITOR=false jj git init ." "git init -q .") 10 '())))
            (let loop () (unless (shell-job-pump! init) (sleep-ms 10) (loop)))
            (check-equal "initialize an isolated working copy" (sj-exit-code init) 0))
-         (ts-vcs-set! ts (vcs-detect repo))
-         (check-true "vcs-detect finds overlay target" (vector? (ts-vcs ts)))
-         (write-file-atomic! path "before\n" #o644)
-         (tui-snap-start! ts 'base changes)
-         (wait-for-changes)
-         (write-file-atomic! path "intermediate\n" #o644)
-         (after)
-         (let ((files (vector-ref changes 3)))
-           (check-equal "only the first edit is listed" (map change-paths files) (list (list path)))
-           (when (pair? files)
-             (check-equal "no patch is read before expansion" (change-patch (car files)) #f)
-             (ts-flips-set! ts (list (cons 'file (car files))))))
-         (write-file-atomic! path "after\n" #o644)
-         (write-file-atomic! "other.txt" "unrelated\n" #o644)
-         (after)
-         (let ((files (vector-ref changes 3)))
-           (check-equal "a second edit of the same file replaces its row" (length files) 2)
-           (when (pair? files)
-             (let ((patch (or (change-patch (car files)) "")))
-               (check-true "an open file follows the latest net patch, not the last command"
-                           (and (str-contains? patch "before") (str-contains? patch "after")
-                                (not (str-contains? patch "intermediate")) (not (str-contains? patch "unrelated")))))))
-         (write-file-atomic! path "before\n" #o644)
-         (delete-file "other.txt")
-         (after)
-         (check-equal "reverting changes removes the files and their handles" (list (vector-ref changes 3) (ts-flips ts)) '(() ()))
-         (tui-run-begin! ts)
-         (let ((final (vector-ref (ts-run ts) 6)))
-           (tui-snap-start! ts 'base final)
-           (wait-for-changes)
-           (write-file-atomic! path "finished\n" #o644)
-           (tui-snap-start! ts 'after final)
-           (tui-run-end! ts #f)
-           (tui-run-begin! ts)
-           (wait-for-changes)
-           (write-file-atomic! path "later\n" #o644)
-           (check-equal "a late snapshot cannot replace the next run's base" (vector-ref (vector-ref (ts-run ts) 6) 1) #f)
-           (check-equal "the finished run retains its file" (length (vector-ref final 3)) 1)
-           (when (pair? (vector-ref final 3))
-             (let ((file (car (vector-ref final 3))))
-               (ts-flips-set! ts (list (cons 'file file)))
-               (wait-for-changes)
-               (check-true "a completed run never reads the live working copy" (str-contains? (change-patch file) "finished")))))
+         (check-true "vcs-detect finds overlay target" (vector? (vcs-detect repo)))
          (change-directory cwd))))
    '(git jj))
 
-  (save-user-setting! "diff" "unified")
-  (load-config '())
-  (check-true "config.sexp persists unified diff" (not *diff-by-difft?*))
-  (save-user-setting! "diff" "difftastic")
-  (load-config '())
-  (check-true "config.sexp persists difftastic diff" *diff-by-difft?*)
   ;; /settings Providers: add, edit, rename, delete, through the keys
   (let* ((ts (tui-state-new (load-config '()) 80 24 #f))
          (cfg (ts-cfg ts))
@@ -2182,26 +2115,6 @@
     (press! 'esc)
     (check-true "a second Esc closes it" (not (ts-settings ts)))
     (ts-settings-set! ts #f))
-
-  (check-equal "the diff of one file does not name it a second time"
-               (diff-without-its-title "Added regular file a/b.scm:\n   1: x\n" "a/b.scm") "   1: x\n")
-  (let ((files (vcs-files "D\x00old.txt\x00R100\x00a\x00b\x00A\x00name\twith\nbreaks\x00\x010\t4\told.txt\x002\t1\t\x00a\x00b\x005\t0\tname\twith\nbreaks\x00" "base" "latest")))
-    (check-equal "one expandable row per file with +/- stats, including renames and control chars"
-                 (map (lambda (f)
-                        (receive (rs _hs) (file-rows f #f #f 60)
-                          (strip-terminal-sequences (car rs))))
-                      files)
-                 '(" ▸ - old.txt  -4" " ▸ ± a → b  +2 -1" " ▸ + name with breaks  +5"))
-    (check-equal "tabs and newlines in the path are not field separators"
-                 (change-paths (last files)) '("name\twith\nbreaks")))
-  (let* ((esc (string (integer->char 27)))
-         (ground (rgb-fg-code (palette-rgb 'tool-out)))
-         (line (on-quiet-ground (string-append "ctx " esc "[38;5;2mnew" esc "[39m tail"))))
-    (check-equal "a diff line keeps its text" (strip-terminal-sequences line) "ctx new tail")
-    (check-true "what it does not colour is drawn as command output is"
-                (and (str-prefix? ground line) (str-contains? line (string-append esc "[39m" ground " tail"))))
-    (check-true "a colour of its own is left alone"
-                (not (str-contains? line (string-append esc "[38;5;2m" ground)))))
 
   ;;; 13. Long pastes, Tab for ! history, the end of a file, the jobs panel
   (let* ((cfg (load-config '()))
@@ -2366,22 +2279,17 @@
     (check-equal "and left steps it back" (cfg-spinner cfg) "random")
     (tui-handle-key! ts 'esc))
 
-  ;;; 16b. Transcript: compact commands, inline thoughts, joined collapse, post-turn Σ & >50L offer
+  ;;; 16b. Transcript: compact commands, inline thoughts, and joined collapse
   (let* ((cfg (load-config '()))
          (ts (tui-state-new cfg 80 24 #f))
          (a (vector 'assistant "" "first thought" ""))
          (c1 (make-tool-item "c1" "bash" "make test" 120 'success "1\n2\n3\n4\n5\n" #f #f))
          (c2 (make-tool-item "c2" "bash" "sed -i s/a/b/ x" 120 'error "boom\n" #t #f))
          (b (vector 'assistant "done" "second thought" ""))
-         (file (make-file-change "±" '("x") "a" "b" 3 1 #f))
-         (big-file (make-file-change "±" '("big.scm") "a" "b" 80 12 #f))
-         (changes (vector 'changes "a" "b" (list file big-file)))
          (plain (lambda () (map strip-terminal-sequences (vector->list (tui-build-transcript-lines ts 80))))))
     (vector-set! c2 9 1500)
     (vector-set! c2 10 2)
-    (vector-set! c1 13 (list (make-file-change "±" '("x") "a" "b" 3 1 #f)))
-    ;; Order matches runtime: changes pinned BENEATH final assistant answer `b`
-    (for-each (lambda (it) (tui-append-item! ts it)) (list (vector 'user "go" #f) a c1 c2 b changes))
+    (for-each (lambda (it) (tui-append-item! ts it)) (list (vector 'user "go" #f) a c1 c2 b))
     ;; Default stage: compact commands (*detail*=1) + thoughts shown (*show-thoughts?*= #t)
     (set! *detail* 1)
     (set! *show-thoughts?* #t)
@@ -2389,48 +2297,13 @@
       (check-true "thoughts render dimmed inline with ⬩" (and (member " ⬩ first thought" rows) #t))
       (check-true "compact commands render 1-line ▪ $ cmd with zero output"
                   (and (member " ▪ $ make test" rows)
-                       (not (any (lambda (r) (str-contains? r "│ 1")) rows))))
-      (check-true "post-turn Σ summary appears beneath the final answer"
-                  (let ((ans-i (row-with rows "done"))
-                        (sum-i (row-with rows "Σ 2 files")))
-                    (and (>= ans-i 0) (> sum-i ans-i)
-                         (str-contains? (list-ref rows sum-i) "+83 -13")))))
-    ;; Click compact command -> expands output rail AND per-tool file delta
+                       (not (any (lambda (r) (str-contains? r "│ 1")) rows)))))
+    ;; Click compact command -> expands output rail
     (let ((c1-row (row-with (plain) "make test")))
       (tui-click-row! ts c1-row)
       (let ((rows (plain)))
-        (check-true "clicking compact command reveals output rail" (and (member " │ 1" rows) #t))
-        (check-true "clicking compact command reveals per-tool file delta"
-                    (and (any (lambda (r) (str-contains? r "│ ± x  +3 -1")) rows) #t)))
+        (check-true "clicking compact command reveals output rail" (and (member " │ 1" rows) #t)))
       (tui-click-row! ts c1-row))
-    ;; Click post-turn Σ summary -> reveals file rows; big file (>50L) shows PAGER/EDITOR offer
-    (let ((sum-row (row-with (plain) "Σ 2 files")))
-      (tui-click-row! ts sum-row)
-      (let* ((rows (plain))
-             (f-row (row-with rows "± x"))
-             (big-row (row-with rows "± big.scm")))
-        (check-true "clicking Σ lists changed files with +A -D" (and (> f-row sum-row) (> big-row f-row)))
-        ;; Small file expands patch inline
-        (tui-click-row! ts f-row)
-        (change-patch-set! file "- a\n+ b")
-        (check-true "small file renders patch inline" (and (any (lambda (r) (str-contains? r "- a")) (plain)) #t))
-        (tui-click-row! ts f-row)
-        (check-equal "closing a file releases the patch" (change-patch file) #f)
-        ;; Large file (>50L) offers $PAGER / $EDITOR / [show inline] instead of flooding scrollback
-        (let ((br (row-with (plain) "± big.scm")))
-          (tui-click-row! ts br)
-          (let ((rows2 (plain)))
-            (check-true "file over diffLimit shows $PAGER / $EDITOR / [show inline] offer"
-                        (and (any (lambda (r) (and (str-contains? r "[p] $PAGER")
-                                                   (str-contains? r "[e] $EDITOR")
-                                                   (str-contains? r "[show inline]")))
-                                  rows2) #t))
-            ;; Clicking [show inline] flips file-force
-            (let ((off-r (row-with rows2 "[show inline]")))
-              (tui-click-row! ts off-r (+ (col-of rows2 off-r "[show inline]") 2))
-              (check-true "clicking [show inline] forces inline patch display"
-                          (flipped? (ts-flips ts) 'file-force big-file))))))
-      (tui-click-row! ts sum-row))
     ;; Joined collapse: *detail*=0 AND *show-thoughts?*=#f joins thoughts + commands into 1 row + blank padding before answer
     (tui-set-detail! ts 0)
     (tui-set-show-thoughts! ts #f)
@@ -2798,12 +2671,10 @@
    (lambda (style)
      (set-style! style)
      (let* ((ts (tui-state-new (load-config '()) 40 20 #f))
-            (bad (make-tool-item "t" "sh" "make test" 60 'error "failed\n" #t #f))
-            (file (make-file-change "+" '("new.txt") "a" "b" 4 0 #f)))
+            (bad (make-tool-item "t" "sh" "make test" 60 'error "failed\n" #t #f)))
        (vector-set! bad 10 7)
        (set! *detail* 1)
        (tui-append-item! ts bad)
-       (tui-append-item! ts (vector 'changes "a" "b" (list file)))
        (let ((default (tui-build-transcript-lines ts 28)))
          (set-palette! "terminal")
          (let* ((rows (vector->list (tui-build-transcript-lines ts 28)))
@@ -2818,9 +2689,7 @@
            (check-true "palette changes invalidate cached command rows" (not (string=? (vector-ref default 1) (list-ref rows 1))))
            (check-true "narrow compact failures keep the exit code and fit"
                        (and (str-contains? (strip-terminal-sequences (list-ref rows 1)) "exit 7")
-                            (not (any (lambda (line) (> (visible-width line) 28)) rows))))
-           (check-true "post-turn Σ handle expands in every chrome style"
-                       (and (tui-click-row! ts 3) (flipped? (ts-flips ts) 'changes (cadr (ts-items ts))))))
+                            (not (any (lambda (line) (> (visible-width line) 28)) rows)))))
          (for-each
           (lambda (name error-code)
             (set-palette! name)
@@ -3260,7 +3129,6 @@
                    (ts-sel-focus-set! ts (sel-pt 10 4 #f))
                    (tui-handle-key! ts 'ctrl-t)
                    (tui-handle-key! ts 'ctrl-o)
-                   (tui-changes-tick! ts)
                    (list (ts-sel-anchor ts) (eq? (ts-vcs ts) 'unknown)))
                  '(#f #t))
     (check-equal "dynamic heap grows cleanly past 4 MiB startup reservation"
@@ -3398,24 +3266,9 @@
                                       (ts-items ts))
                                  #t))))))))
 
-    ;; 18d-quater. /new alias, auto-scroll on Σ / file expansion, and double-Esc opens /tree
-    (let* ((ts (tui-state-new (load-config '()) 80 24 #f))
-           (f1 (make-file-change "+" '("a.txt") "a1" "b1" 1 0 #f))
-           (ch (vector 'changes "a1" "b1" (list f1))))
-      (tui-append-item! ts ch)
-      (ts-content-vec-set! ts (tui-build-transcript-lines ts 80))
-      (ts-follow-end?-set! ts #f)
-      (let* ((rows (map strip-terminal-sequences (vector->list (ts-content-vec ts))))
-             (sr (let loop ((xs rows) (i 0))
-                   (cond ((null? xs) -1)
-                         ((str-contains? (car xs) "1 file") i)
-                         (else (loop (cdr xs) (+ i 1)))))))
-        (tui-click-row! ts sr)
-        (check-equal "clicking Σ to expand auto-scrolls to bottom" (ts-follow-end? ts) #t)
-        (ts-content-vec-set! ts (tui-build-transcript-lines ts 80))
-        (ts-follow-end?-set! ts #f)
-        (tui-click-row! ts (+ sr 1))
-        (check-equal "clicking a changed file to expand auto-scrolls to bottom" (ts-follow-end? ts) #t))
+    ;; 18d-quater. /new alias and double-Esc opens /tree
+    (let* ((ts (tui-state-new (load-config '()) 80 24 #f)))
+      (tui-append-item! ts (vector 'notice "hi" #f))
       ;; /new clears session identically to /clear
       (tui-handle-slash! ts "/new")
       (check-equal "/new clears transcript items like /clear" (ts-items ts) '())
@@ -3682,75 +3535,6 @@
                        (list (vector-ref (ts-dir-prompt ts) 2) (vector-ref (ts-dir-prompt ts) 3))
                        '(#f 1))
           (tui-handle-key! ts 'esc))))
-
-    ;; 18d-quinquies. Ctrl+P 3-stage Σ diff expansion (collapsed -> files -> expanded) + XOR click flips + persistence
-    (let* ((ts (tui-state-new (load-config '()) 80 24 #f))
-           (f-small (make-file-change "±" '("small.scm") "a1" "b1" 3 1 "- old\n+ new"))
-           (f-big   (make-file-change "±" '("big.scm")   "a1" "b1" 70 10 #f))
-           (ch (vector 'changes "a1" "b1" (list f-small f-big)))
-           (plain (lambda () (map strip-terminal-sequences (vector->list (tui-build-transcript-lines ts 80))))))
-      (set! *diff-detail* 0)
-      (tui-append-item! ts ch)
-      ;; Stage 0 (collapsed): only Σ header, no file rows
-      (let ((rows (plain)))
-        (check-true "stage 0 (collapsed) shows the Σ header and no hint"
-                    (and (any (lambda (r) (and (str-contains? r "▸ Σ 2 files") (not (str-contains? r "^P")))) rows) #t))
-        (check-true "stage 0 (collapsed) hides file rows"
-                    (not (any (lambda (r) (str-contains? r "small.scm")) rows))))
-      ;; Ctrl+P -> Stage 1 (files / half-collapsed): Σ open, files folded, auto-scrolls, persisted as "files"
-      (ts-follow-end?-set! ts #f)
-      (tui-handle-key! ts 'ctrl-p)
-      (check-equal "first Ctrl+P enters stage 1 (files) and auto-scrolls"
-                   (list *diff-detail* (ts-follow-end? ts)) '(1 #t))
-      (check-equal "diffView=files persists in config.sexp"
-                   (begin (set! *diff-detail* 0) (load-config '()) *diff-detail*) 1)
-      (let ((rows (plain)))
-        (check-true "stage 1 shows ▾ Σ and folded file rows"
-                    (and (any (lambda (r) (str-contains? r "▾ Σ 2 files")) rows)
-                         (any (lambda (r) (str-contains? r "▸ ± small.scm")) rows)
-                         (any (lambda (r) (str-contains? r "▸ ± big.scm")) rows)
-                         #t))
-        (check-true "stage 1 does not show inline patches or PAGER offers yet"
-                    (and (not (any (lambda (r) (str-contains? r "+ new")) rows))
-                         (not (any (lambda (r) (str-contains? r "[p] $PAGER")) rows)))))
-      ;; Ctrl+P -> Stage 2 (expanded): small file patch inline, >50L file shows PAGER/EDITOR offer, active diff set
-      (ts-follow-end?-set! ts #f)
-      (tui-handle-key! ts 'ctrl-p)
-      (check-equal "second Ctrl+P enters stage 2 (expanded), auto-scrolls, and sets active diff file"
-                   (list *diff-detail* (ts-follow-end? ts) (eq? (ts-active-diff-file ts) f-small))
-                   '(2 #t #t))
-      (let ((rows (plain)))
-        (check-true "stage 2 expands small file patch inline"
-                    (and (any (lambda (r) (str-contains? r "▾ ± small.scm")) rows)
-                         (any (lambda (r) (str-contains? r "+ new")) rows) #t))
-        (check-true "stage 2 shows PAGER/EDITOR offer for oversized file"
-                    (and (any (lambda (r) (str-contains? r "[p] $PAGER")) rows) #t)))
-      ;; Clicking an expanded file in stage 2 folds just that file via XOR flip (and doesn't force follow-end)
-      (let* ((rows (plain))
-             (sr (let loop ((xs rows) (i 0))
-                   (cond ((null? xs) -1) ((str-contains? (car xs) "small.scm") i) (else (loop (cdr xs) (+ i 1)))))))
-        (ts-follow-end?-set! ts #f)
-        (tui-click-row! ts sr)
-        (check-equal "clicking open file in stage 2 folds it without auto-scrolling"
-                     (list (tui-file-open? ts f-small) (ts-follow-end? ts)) '(#f #f))
-        (check-true "folded file hides its patch while sibling remains open"
-                    (let ((rows2 (plain)))
-                      (and (any (lambda (r) (str-contains? r "▸ ± small.scm")) rows2)
-                           (any (lambda (r) (str-contains? r "[p] $PAGER")) rows2) #t))))
-      ;; Also verify tui-next-patch-file picks up unpatched small files in stage 2
-      (change-patch-set! f-small #f)
-      (tui-set-diff-detail! ts 2)
-      (check-true "tui-next-patch-file finds unpatched small file in stage 2"
-                  (eq? (tui-next-patch-file ts) f-small))
-      (check-true "tui-patch-wanted? respects expanded state in stage 2"
-                  (tui-patch-wanted? ts f-small))
-      ;; Ctrl+P -> wraps back to Stage 0 (collapsed) and persists "collapsed"
-      (tui-handle-key! ts 'ctrl-p)
-      (check-equal "third Ctrl+P wraps back to stage 0 (collapsed) and persists"
-                   (list *diff-detail* (begin (set! *diff-detail* 2) (load-config '()) *diff-detail*))
-                   '(0 0))
-      (check-true "stage 0 hides file rows again"
-                  (not (any (lambda (r) (str-contains? r "small.scm")) (plain)))))
 
     ;; 18e. Landlock: vault-shield blocks ~/.ssh where the kernel has Landlock; elsewhere a leashed command does not run
     (if (sys-landlock-supported?)

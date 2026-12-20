@@ -15,7 +15,6 @@
 
 (define *timeout-steps* '(30 60 120 300 600 1800 3600))
 (define *budget-steps* '(#f 0.5 1.0 2.5 5.0 10.0 25.0))
-(define *diff-limit-steps* '(25 50 100 200))
 (define *settings-tab-names* '("Appearance" "Transcript" "Terminal" "Agent & Safety" "Providers"))
 
 (define (cycle-in-list lst cur dir)
@@ -107,27 +106,6 @@
                   (tui-set-show-thoughts! ts (not *show-thoughts?*))
                   (handle-exceptions _ #f (save-user-setting! "showThoughts" *show-thoughts?*)))
                 "Show model reasoning dimmed inline with ⬩ (toggled by Ctrl+T)")
-        (vector "diffs"
-                (lambda (cfg) (list-ref *diff-detail-names* *diff-detail*))
-                (lambda (ts dir)
-                  (tui-set-diff-detail! ts (+ *diff-detail* (if (< dir 0) -1 1)))
-                  (handle-exceptions _ #f (save-user-setting! "diffView" (list-ref *diff-detail-names* *diff-detail*))))
-                "Default Σ diff view cycled by Ctrl+P: collapsed, files, or expanded")
-        (vector "diff renderer"
-                (lambda (cfg) (cond ((not (difft-available?)) "unified (difft not on PATH)")
-                                    (*diff-by-difft?* "difftastic")
-                                    (else "unified")))
-                (lambda (ts dir)
-                  (set! *diff-by-difft?* (not *diff-by-difft?*))
-                  (handle-exceptions _ #f (save-user-setting! "diff" (if *diff-by-difft?* "difftastic" "unified"))))
-                "Use difft (Difftastic) when installed, or colorized git unified diff")
-        (vector "diff inline limit"
-                (lambda (cfg) (string-append (number->string *diff-inline-limit*) " lines"))
-                (lambda (ts dir)
-                  (let ((next (cycle-in-list *diff-limit-steps* *diff-inline-limit* dir)))
-                    (set! *diff-inline-limit* next)
-                    (handle-exceptions _ #f (save-user-setting! "diffLimit" next))))
-                "Files with more changed lines offer $PAGER / $EDITOR instead of flooding scrollback")
         (vector "debug view"
                 (lambda (cfg) (if *debug-view?* "on" "off"))
                 (lambda (ts dir)

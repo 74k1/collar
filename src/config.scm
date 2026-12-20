@@ -269,21 +269,9 @@
                 ((or (string=? dv "expanded")  (string=? dv "output"))   (set! *detail* 2)))))
           (let ((tv (assoc "showThoughts" st)))
             (when (and tv (boolean? (cdr tv))) (set! *show-thoughts?* (cdr tv))))
-          (let ((dfv (sexp-ref st "diffView" #f)))
-            (when (string? dfv)
-              (cond
-                ((string=? dfv "collapsed") (set! *diff-detail* 0))
-                ((string=? dfv "files")     (set! *diff-detail* 1))
-                ((string=? dfv "expanded")  (set! *diff-detail* 2)))))
           (let ((fv (sexp-ref st "favourites" #f)))
             (when (and (list? fv) (null? (filter (lambda (x) (not (string? x))) fv)))
               (set! *favourites* fv)))
-          (let ((dv (sexp-ref st "diff" #f)))
-            (when (string? dv)
-              (set! *diff-by-difft?* (string=? dv "difftastic"))))
-          (let ((dl (sexp-ref st "diffLimit" #f)))
-            (when (and (integer? dl) (>= dl 10) (<= dl 2000))
-              (set! *diff-inline-limit* dl)))
           (let ((wv (sexp-ref st "width" #f)))
             (when (integer? wv) (set! *measure* (and (>= wv 40) (<= wv 1000) wv))))
           (let ((sp (sexp-ref st "spinner" #f)))
@@ -321,13 +309,9 @@
 
 ;; Settings of the interface that belong to no session.
 (define *detail-names* '("collapsed" "compact" "expanded"))
-(define *detail* 1)             ; 0 collapsed burst, 1 compact ($ cmd, zero output), 2 expanded (+ output & delta)
+(define *detail* 1)             ; 0 collapsed burst, 1 compact ($ cmd, zero output), 2 expanded (+ output)
 (define *show-thoughts?* #t)    ; #t dimmed in full, #f hidden (strictly 2 states)
-(define *diff-detail-names* '("collapsed" "files" "expanded"))
-(define *diff-detail* 0)        ; 0 collapsed (Σ only), 1 files (half-collapsed), 2 expanded (+ file patches)
 (define *measure* #f)           ; the widest a line of text may be; #f: as wide as the terminal
-(define *diff-by-difft?* #t)    ; draw patches with difftastic if `difft` is on PATH (default ON)
-(define *diff-inline-limit* 50) ; files over this many diff lines offer $PAGER / $EDITOR
 (define *panel-style* 'frameless) ; 'frameless | 'hairline (─) | 'dotted (┄) | 'recessed
 (define *theme-bg?* #f)         ; #f transparent terminal bg (btop-style), #t paint theme base00 bg
 (define *debug-view?* #f)       ; #t show persisted tok/s, TTFT, ms tool timings, timestamps & frame ms

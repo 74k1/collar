@@ -848,26 +848,6 @@
   (let ((ss (ts-session ts)))
     (make-pathname (if ss (ss-dir ss) (collar-state-dir)) "snap")))
 
-;; Open a file-change diff in $PAGER (using difftastic or git unified diff via read-only overlay).
-(define (tui-open-diff-in-pager! ts file)
-  (let ((vcs (ts-vcs ts)))
-    (if (not (and (vector? vcs) file))
-        (tui-flash! ts "no diff selected" 1400)
-        (let* ((dcmd (vcs-diff-command vcs (tui-snap-dir ts) file (and *diff-by-difft?* (difft-available?))))
-               (cmd (string-append "export LESS=\"${LESS:--R}\"; ( " dcmd " ) | ${PAGER:-less}")))
-          (tui-lend-terminal! ts (list "sh" "-c" cmd) (lambda (_rc) #f))))))
-
-;; Open a file-change target path in $VISUAL / $EDITOR.
-(define (tui-open-file-in-editor! ts file)
-  (let ((vcs (ts-vcs ts)))
-    (if (not (and (vector? vcs) file (pair? (change-paths file))))
-        (tui-flash! ts "no file selected" 1400)
-        (let ((full (make-pathname (vcs-root vcs) (last (change-paths file)))))
-          (tui-lend-terminal!
-           ts
-           (list "sh" "-c" "exec ${VISUAL:-${EDITOR:-vi}} \"$1\"" "collar" full)
-           (lambda (_rc) #f))))))
-
 ;; The newest command you ran with ! that starts with what is typed, for Tab.
 (define (tui-shell-history-match ts typed)
   (let loop ((hs (ed-history (ts-editor ts))))

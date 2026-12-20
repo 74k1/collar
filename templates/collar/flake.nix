@@ -29,8 +29,6 @@
               panel = "frameless";      # "frameless" | "hairline" | "recessed"
               detail = "compact";       # "collapsed" | "compact" | "expanded"
               showThoughts = true;
-              diff = "difftastic";      # "difftastic" | "unified"
-              diffLimit = 50;
               bell = "unfocused";       # "off" | "unfocused" | "always"
               notify = "unfocused";     # "off" | "unfocused" | "always"
               progress = true;

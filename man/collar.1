@@ -390,11 +390,9 @@ before
 .Li $ command
 rows, a diamond
 .Pq Sq ⬩
-before dimmed reasoning,
+before dimmed reasoning, and
 .Sq ▸ / Sq ▾
-for foldable regions, and
-.Sq Σ
-beneath the final answer for net working-copy changes.
+for foldable regions.
 Additional chrome styles
 .Pq Cm buckle , heel , choker
 and frameless, hairline
@@ -417,23 +415,11 @@ Press Ctrl+O to cycle commands through
 .Cm compact
 (the default), and
 .Cm expanded
-(with output rail and per-tool file deltas).
+(with output rail).
 Press Ctrl+T to toggle thoughts between
 .Cm shown
 and
 .Cm hidden .
-Press Ctrl+P to cycle post-turn
-.Sq Σ
-diffs through
-.Cm collapsed
-(the default),
-.Cm files
-(half-collapsed file list), and
-.Cm expanded
-(inline patches, still offering
-.Ev PAGER / EDITOR
-over
-.Li diffLimit ) .
 When both commands are collapsed and thoughts are hidden, they join into a
 single foldable row:
 .Pp
@@ -444,12 +430,7 @@ When a command in it failed, the row ends in
 .Sq ^O .
 A command skipped because you steered counts as skipped, not failed.
 After one second a running command shows its elapsed time and timeout.
-Click a command row to unfold its output and per-tool file delta; click a
-.Sq Σ
-summary beneath the final answer to inspect per-file
-.Li +add -del
-counts and patches (see
-.Sx Changes ) .
+Click a command row to unfold its output.
 A command you ran yourself is always shown with its output.
 .Pp
 While the model works, one row shows how long the run has lasted, the tokens
@@ -584,35 +565,11 @@ and
 .Cm hidden .
 Persisted in
 .Pa config.sexp .
-.It Ctrl+P
-Cycle post-turn
-.Sq Σ
-diff view through
-.Cm collapsed
-(default),
-.Cm files
-(file list only), and
-.Cm expanded
-(inline patches within
-.Li diffLimit ) .
-Persisted in
-.Pa config.sexp
-as
-.Li diffView .
-.It Alt+P , Alt+E
-Open the active changed file's diff in
-.Ev PAGER
-or the file itself in
-.Ev VISUAL / EDITOR .
 .It A click
 Open an http(s) link with
 .Xr xdg-open 1
 .Pq Xr open 1 No on macOS ,
-or expand or fold a work burst, a command, the post-turn
-.Sq Σ
-summary, a changed file, a large-diff inline offer
-.Pq Li [p] $PAGER , Li [e] $EDITOR , Li [show inline] ,
-or a thought.
+or expand or fold a work burst, a command, or a thought.
 Dragging selects text and copies it, as before.
 Other links, and every link over SSH, open on Ctrl+Shift+click.
 Shift gives the click to the terminal, because
@@ -911,25 +868,6 @@ nor
 is mutated,
 .Xr jj 1
 is never invoked, and GPG signing is never triggered.
-Beneath the final assistant message, a collapsible
-.Li Σ N files +A -D
-row summarizes net changes; expanding an individual command also displays its
-per-tool file delta.
-.Pp
-Click a file to load its patch with
-.Xr difft 1
-(Difftastic, the default when on
-.Ev PATH )
-or colorized Git unified diff.
-Files exceeding 50 changed lines (configurable via
-.Li diffLimit )
-show an inline action bar offering
-.Li [p] $PAGER ,
-.Li [e] $EDITOR ,
-or
-.Li [show inline]
-instead of flooding scrollback.
-The patches stay out of the model's transcript.
 .Ss Security & Outbound Egress Gate
 Secrets loaded from
 .Li secret-env

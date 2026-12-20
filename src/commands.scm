@@ -138,12 +138,12 @@
 ;; took, from request to last event: output a provider does not stream, such as hidden
 ;; reasoning or the arguments of a call, is generated in that time as well. While a call
 ;; still streams, its output is estimated at four characters a token.
-;; Slots: #(0:start-ms 1:in 2:out 3:call-ms 4:live-chars 5:call-start-ms 6:changes
+;; Slots: #(0:start-ms 1:in 2:out 3:call-ms 4:live-chars 5:call-start-ms 6:unused
 ;;          7:cached 8:ttft-ms 9:calls 10:cost-usd 11:start-wall)
 (define (tui-run-begin! ts)
   (ts-outcome-set! ts #f)
   (unless (ts-run ts)
-    (ts-run-set! ts (vector (now-ms) 0 0 0 0 #f (vector 'changes #f #f '())
+    (ts-run-set! ts (vector (now-ms) 0 0 0 0 #f #f
                             0 #f 0 0.0 (sys-wall-clock #f)))))
 
 (define (tui-run-delta! ts text)
@@ -366,174 +366,6 @@
                         acc)))))))
 
 
-;;; ---------------------------------------------------------------------------
-;;; A snapshot owns its run's display item until it finishes, even if the model
-;;; has already answered or the next run has started.
-;;; ---------------------------------------------------------------------------
-
-(define *difft-path* 'unknown)
-
-(define (difft-available?)
-  (when (eq? *difft-path* 'unknown)
-    (set! *difft-path* (find-in-path "difft")))
-  (and *difft-path* #t))
-
-(define (tui-snap-start! ts kind changes #!optional (tool-item #f))
-  (when (vector? (ts-vcs ts))
-    (let* ((sdir (tui-snap-dir ts))
-           (command (if (eq? kind 'names)
-                        (vcs-names-command (ts-vcs ts) sdir (vector-ref changes 1) (vector-ref changes 2))
-                        (vcs-snapshot-command (ts-vcs ts) sdir))))
-      (ts-snap-set! ts (vector (shell-job-start! "changes" "sh" command 10 '()) kind changes tool-item)))))
-
-;; Pin the active run's changes item directly beneath the latest transcript item
-;; (so post-turn Σ renders below the final assistant message).
-(define (tui-pin-changes-at-end! ts)
-  (let ((changes (and (ts-run ts) (vector-ref (ts-run ts) 6))))
-    (when (and changes (string? (vector-ref changes 1)))
-      (ts-items-set! ts (append (filter (lambda (it) (not (eq? it changes))) (ts-items ts))
-                                (list changes)))
-      (ts-dirty?-set! ts #t))))
-
-;; Keep expanded paths open, but never keep a patch from the previous comparison.
-(define (tui-replace-files! ts changes files)
-  (let ((old (vector-ref changes 3)))
-    (ts-flips-set! ts
-      (filter-map (lambda (f)
-                    (if (and (memq (car f) '(file file-force)) (memq (cdr f) old))
-                        (let ((next (find (lambda (file) (equal? (change-paths file) (change-paths (cdr f)))) files)))
-                          (and next (cons (car f) next)))
-                        f))
-                  (ts-flips ts)))
-    (vector-set! changes 3 files)))
-
-;; Effective open state of a Σ diff section and each file row under *diff-detail* (XOR per-item click flips).
-(define (tui-changes-open? ts changes)
-  (not (eq? (>= *diff-detail* 1) (flipped? (ts-flips ts) 'changes changes))))
-
-(define (tui-file-open? ts file)
-  (not (eq? (>= *diff-detail* 2) (flipped? (ts-flips ts) 'file file))))
-
-(define (tui-patch-wanted? ts file)
-  (let ((owner (find (lambda (it)
-                       (and (eq? (vector-ref it 0) 'changes)
-                            (memq file (vector-ref it 3))))
-                     (ts-items ts))))
-    (if owner
-        (and (tui-changes-open? ts owner) (tui-file-open? ts file))
-        (flipped? (ts-flips ts) 'file file))))
-
-(define (tui-patch-eligible? ts file)
-  (and (not (change-patch file))
-       (or (<= (file-change-line-count file) *diff-inline-limit*)
-           (flipped? (ts-flips ts) 'file-force file))))
-
-(define (tui-next-patch-file ts)
-  (or (let loop ((items (ts-items ts)))
-        (if (null? items)
-            #f
-            (let ((it (car items)))
-              (or (and (eq? (vector-ref it 0) 'changes)
-                       (tui-changes-open? ts it)
-                       (find (lambda (f)
-                               (and (tui-file-open? ts f)
-                                    (tui-patch-eligible? ts f)))
-                             (vector-ref it 3)))
-                  (loop (cdr items))))))
-      (let ((hit (find (lambda (f)
-                         (and (eq? (car f) 'file)
-                              (not (any (lambda (it)
-                                          (and (eq? (vector-ref it 0) 'changes)
-                                               (memq (cdr f) (vector-ref it 3))))
-                                        (ts-items ts)))
-                              (tui-patch-eligible? ts (cdr f))))
-                       (ts-flips ts))))
-        (and hit (cdr hit)))))
-
-(define (tui-changes-tick! ts)
-  (let ((sn (ts-snap ts)))
-    (when (and sn (shell-job-pump! (vector-ref sn 0)))
-      (let* ((sj (vector-ref sn 0))
-             (kind (vector-ref sn 1))
-             (changes (vector-ref sn 2))
-             (t-item (and (> (vector-length sn) 3) (vector-ref sn 3)))
-             (out (shell-job-output-string sj))
-             (base (vector-ref changes 1)) (latest (vector-ref changes 2))
-             (result (and (eqv? (sj-exit-code sj) 0) (not (sj-timed-out? sj))
-                          (<= (sj-total-bytes sj) *shell-max-mem-bytes*)
-                          (if (eq? kind 'names) (vcs-files out base latest)
-                              (let ((id (str-trim out))) (and (vcs-id? id) id))))))
-        (ts-snap-set! ts #f)
-        (cond
-          ((not result)
-           (vector-set! changes 1 'failed)
-           (tui-replace-files! ts changes '())
-           (tui-append-item! ts (vector 'notice "Could not read working-copy changes for this run." #t)))
-          ((eq? kind 'base) (vector-set! changes 1 result))
-          ((eq? kind 'names) (tui-replace-files! ts changes result))
-          (else
-           ;; 'after snapshot for a completed tool call
-           (when (and t-item (> (vector-length t-item) 13))
-             (vector-set! t-item 12 result)
-             (when (and (ts-session ts) (string? (vector-ref t-item 11)))
-               (session-log-event! (ss-dir (ts-session ts)) "snapshot"
-                                   `(("call_id" . ,(or (vector-ref t-item 1) 'null))
-                                     ("before" . ,(vector-ref t-item 11))
-                                     ("after" . ,result))))
-             (when (equal? (vector-ref t-item 11) result)
-               (vector-set! t-item 13 '())))
-           (when (not (equal? latest result))
-             (vector-set! changes 2 result)
-             (if (string=? base result)
-                 (tui-replace-files! ts changes '())
-                 (tui-snap-start! ts 'names changes)))))
-        (ts-dirty?-set! ts #t)
-        (when (and (not (ts-snap ts)) (eq? (ts-phase ts) 'tool) (not (ts-tool-job ts)) (not (ts-egress-gate ts)))
-          (tui-start-next-tool! ts)))))
-  ;; Lazy per-tool file delta (only computed for expanded tool calls whose tree changed)
-  (let ((td (ts-tool-delta-job ts)))
-    (when (and td (shell-job-pump! (car td)))
-      (let* ((sj (car td)) (it (cdr td))
-             (ok? (and (eqv? (sj-exit-code sj) 0) (not (sj-timed-out? sj))))
-             (files (and ok? (vcs-files (shell-job-output-string sj) (vector-ref it 11) (vector-ref it 12)))))
-        (vector-set! it 13 (if (list? files) files '()))
-        (ts-tool-delta-job-set! ts #f)
-        (ts-dirty?-set! ts #t))))
-  (when (and (not (ts-tool-delta-job ts)) (vector? (ts-vcs ts)))
-    (let ((need (find (lambda (it)
-                        (and (eq? (vector-ref it 0) 'tool)
-                             (> (vector-length it) 13)
-                             (not (vector-ref it 13))
-                             (string? (vector-ref it 11))
-                             (string? (vector-ref it 12))
-                             (not (string=? (vector-ref it 11) (vector-ref it 12)))
-                             (or (= *detail* 2) (flipped? (ts-flips ts) 'tool it))))
-                      (ts-items ts))))
-      (when need
-        (let ((cmd (vcs-names-command (ts-vcs ts) (tui-snap-dir ts) (vector-ref need 11) (vector-ref need 12))))
-          (ts-tool-delta-job-set! ts (cons (shell-job-start! "tdelta" "sh" cmd 8 '()) need))))))
-  ;; Patch reads never delay commands. Only expanded files within inline limit (or forced) need a reader.
-  (let ((job (ts-patch-job ts)))
-    (when job
-      (let ((sj (car job)) (file (cdr job)))
-        (cond
-          ((not (tui-patch-wanted? ts file))
-           (shell-job-abort! sj)
-           (ts-patch-job-set! ts #f))
-          ((shell-job-pump! sj)
-           (change-patch-set! file
-             (cond ((or (sj-timed-out? sj) (not (eqv? (sj-exit-code sj) 0))) "Could not read this patch.")
-                   ((> (sj-total-bytes sj) *shell-max-mem-bytes*) "Patch exceeds the 2 MiB display limit.")
-                   (else (drop-trailing-blank (diff-without-its-title (tui-shown-output ts sj) (last (change-paths file)))))))
-           (ts-patch-job-set! ts #f)
-           (ts-dirty?-set! ts #t))))))
-  (when (and (not (ts-patch-job ts)) (vector? (ts-vcs ts)))
-    (let ((next (tui-next-patch-file ts)))
-      (when next
-        (let ((cmd (vcs-diff-command (ts-vcs ts) (tui-snap-dir ts) next
-                                     (and *diff-by-difft?* (difft-available?)))))
-          (ts-patch-job-set! ts (cons (shell-job-start! "patch" "sh" cmd 10 '()) next)))))))
-
 (define (tui-start-llm-turn! ts)
   (tui-apply-held-model! ts)
   (tui-run-begin! ts)
@@ -588,7 +420,6 @@
               (when ps
                 (vector-set! (ts-run ts) 5 (now-ms))
                 (tui-append-item! ts asst)
-                (tui-pin-changes-at-end! ts)
                 (ts-stream-set! ts ps)
                 (ts-stream-sync-set! ts sync)
                 (ts-phase-set! ts 'streaming))))))))
@@ -604,10 +435,7 @@
 
 (define (tui-start-next-tool! ts)
   (let ((tcs (ts-pending-tcs ts))
-        (changes (vector-ref (ts-run ts) 6))
         (ss (ts-session ts)))
-    (when (and (pair? tcs) (eq? (ts-vcs ts) 'unknown))
-      (ts-vcs-set! ts (handle-exceptions _ #f (vcs-detect (current-directory)))))
     (cond
       ;; Steering arrived while running tools: skip remaining unexecuted tool calls cleanly
       ((pair? (ts-steer-queue ts))
@@ -641,10 +469,6 @@
            (tui-append-item! ts (vector 'notice edit-st #t)))
          (ts-tool-results-set! ts '())
          (tui-egress-check-and-continue! ts res-list edit-st #f)))
-      ((ts-snap ts) (ts-phase-set! ts 'tool))
-      ((and (vector? (ts-vcs ts)) (not (vector-ref changes 1)))
-       (tui-snap-start! ts 'base changes)
-       (ts-phase-set! ts 'tool))
       (else
        (let* ((tc (car tcs))
               (cid (vector-ref tc 0))
@@ -652,13 +476,9 @@
               (cmd (tool-call-command args))
               (to (tool-call-timeout args (cfg-default-timeout-s (ts-cfg ts))))
               (sh (ss-shell-name ss))
-              (t-item (make-tool-item cid sh cmd to 'pending "" #f))
-              (before-snap (or (and (string? (vector-ref changes 2)) (vector-ref changes 2))
-                               (and (string? (vector-ref changes 1)) (vector-ref changes 1)))))
-         (vector-set! t-item 11 before-snap)
+              (t-item (make-tool-item cid sh cmd to 'pending "" #f)))
          (ts-pending-tcs-set! ts (cdr tcs))
          (tui-append-item! ts t-item)
-         (tui-pin-changes-at-end! ts)
          (let ((sj (shell-job-start! cid sh cmd to
                                      (session-child-env ss (ts-cfg ts))
                                      (session-sandbox-spec (ts-cfg ts) ss))))
@@ -687,10 +507,7 @@
       (vector-set! it 6 (tui-shown-output ts sj))
       (vector-set! it 7 #t)
       (vector-set! it 9 (- (now-ms) (sj-start-ms sj)))
-      (vector-set! it 10 'cancelled)
-      (let ((changes (and (ts-run ts) (vector-ref (ts-run ts) 6))))
-        (when (and (not discard?) changes (string? (vector-ref changes 1)))
-          (tui-snap-start! ts 'after changes it)))))
+      (vector-set! it 10 'cancelled)))
   ;; Providers require one result per call, even if we quit during a batch.
   (when (eq? (ts-phase ts) 'tool)
     (let* ((ss (ts-session ts))
@@ -711,15 +528,6 @@
   (when (ts-login-session ts)
     (login-abort! (ts-login-session ts))
     (ts-login-session-set! ts #f))
-  (when (and (ts-snap ts) (or discard? (eq? (vector-ref (ts-snap ts) 1) 'base)))
-    (shell-job-abort! (vector-ref (ts-snap ts) 0))
-    (ts-snap-set! ts #f))
-  (when (and discard? (ts-tool-delta-job ts))
-    (shell-job-abort! (car (ts-tool-delta-job ts)))
-    (ts-tool-delta-job-set! ts #f))
-  (when (and discard? (ts-patch-job ts))
-    (shell-job-abort! (car (ts-patch-job ts)))
-    (ts-patch-job-set! ts #f))
   (ts-pending-tcs-set! ts '())
   (ts-tool-results-set! ts '())
   (ts-phase-set! ts 'idle)
@@ -1063,11 +871,10 @@
                  "`esc` cancel · `esc` twice on empty prompt: session tree (`/tree`)\n"
                  "`ctrl+c` clear prompt (twice to leave) · `ctrl+d` leave\n"
                  "`ctrl+o` cycle commands: collapsed · compact · expanded · `ctrl+t` toggle thoughts\n"
-                 "`ctrl+p` cycle `Σ` diffs: collapsed · files · expanded\n"
-                 "click a command for output & file delta, or `Σ` for post-turn diffs\n"
+                 "click a command to expand or collapse its output\n"
                  "`ctrl+l` models · `alt+n` cycle favourite models · `tab` complete a command\n"
                  "`ctrl+g` write prompt in `$EDITOR` · `down` in empty prompt: jobs\n"
-                 "`alt+o` last command output in `$PAGER` · `alt+p` / `alt+e` open active diff in pager/editor\n"
+                 "`alt+o` last command output in `$PAGER`\n"
                  "`ctrl+v` paste the clipboard, text or image · or paste an image file path\n\n"
                  "`!` your shell: the model gets the command and its output with your next message\n"
                  "`!!` your shell, and the model sees none of it\n\n"

@@ -33,13 +33,13 @@
                   in-buf paste-mode? paste-buf esc-pending-ms
                   ;; Render cache
                   prev-screen prev-cols prev-rows prev-title dirty? quit?
-                  ;; The prompt as a shell, command completion, the run in progress, jobs, change tracking
-                  shell-mode comp run jobs vcs snap patch-job
+                  ;; The prompt as a shell, command completion, the run in progress, jobs, vcs root
+                  shell-mode comp run jobs vcs
                   ;; The jobs panel, and the pastes and images standing in the prompt
                   jobs-panel pills secret settings away
-                  ;; Focus, progress/pointer VT state, askpass FIFO, egress gate, per-tool deltas & debug telemetry
+                  ;; Focus, progress/pointer VT state, askpass FIFO, egress gate & debug telemetry
                   focused? progress-state pointer? askpass ephemeral-secrets
-                  egress-gate egress-allowed tool-delta-job active-diff-file
+                  egress-gate egress-allowed
                   last-tps last-frame-ms
                   ;; /resume panel, cross-directory resume prompt, and /tree panel
                   resume-panel dir-prompt tree-panel held-model usage-panel user-job outcome)
@@ -108,9 +108,7 @@
   (comp               ts-comp               ts-comp-set!)         ;; #f | (text . index); index -1: dismissed
   (run                ts-run                ts-run-set!)          ;; #f | #(start-ms up down stream-ms stream-chars stream-start changes)
   (jobs               ts-jobs               ts-jobs-set!)         ;; (checked-ms . running)
-  (vcs                ts-vcs                ts-vcs-set!)          ;; 'unknown | #f | 'jj | 'git
-  (snap               ts-snap               ts-snap-set!)         ;; #f | #(job kind changes)
-  (patch-job          ts-patch-job          ts-patch-job-set!)    ;; #f | (job . file)
+  (vcs                ts-vcs                ts-vcs-set!)          ;; 'unknown | #f | #(root git-dir objects-dir)
   (jobs-panel         ts-jobs-panel         ts-jobs-panel-set!)   ;; #f | #(index tall?)
   (pills              ts-pills              ts-pills-set!)        ;; the pastes and images standing in the prompt, newest first
   (secret             ts-secret             ts-secret-set!)       ;; #f | #(name why request-path typed scroll) while you are asked
@@ -123,8 +121,6 @@
   (ephemeral-secrets  ts-ephemeral-secrets  ts-ephemeral-secrets-set!) ;; (("password" . val) ...) for active cmd only
   (egress-gate        ts-egress-gate        ts-egress-gate-set!)  ;; #f | #(findings results edit-st mode)
   (egress-allowed     ts-egress-allowed     ts-egress-allowed-set!) ;; list of raw secret strings allowed this session
-  (tool-delta-job     ts-tool-delta-job     ts-tool-delta-job-set!) ;; #f | (sj . tool-item)
-  (active-diff-file   ts-active-diff-file   ts-active-diff-file-set!) ;; #f | file-change for Alt+P / Alt+E
   (last-tps           ts-last-tps           ts-last-tps-set!)       ;; #f | flonum tok/s of last completed run
   (last-frame-ms      ts-last-frame-ms      ts-last-frame-ms-set!)  ;; flonum render duration in ms
   (resume-panel       ts-resume-panel       ts-resume-panel-set!)   ;; #f | resume-panel-state
@@ -150,9 +146,9 @@
                   80 #("⣾" "⣽" "⣻" "⢿" "⡿" "⣟" "⣯" "⣷") 0 0 "Thinking..." (now-ms)
                   "" #f "" #f
                   #f 0 0 #f #t #f
-                  #f #f #f (cons 0 0) 'unknown #f #f
+                  #f #f #f (cons 0 0) 'unknown
                   #f '() #f #f #f
-                  #t 'clear #f #f '() #f '() #f #f
+                  #t 'clear #f #f '() #f '()
                   #f 0.0
                   #f #f #f #f #f #f #f))
 
@@ -297,7 +293,7 @@
     ;; changed, else what `draw` gives (rows, or rows and handle offsets/pairs).
     ;; Each handle entry in `hs` is either an integer row-offset (using `kind`) or (offset . handle-kind).
     (define (part! it part kind key draw)
-      (let* ((key (cons width (cons *style* (cons *palette-name* (cons *diff-inline-limit* (cons *debug-view?* key))))))
+      (let* ((key (cons width (cons *style* (cons *palette-name* (cons *debug-view?* key)))))
              (hit (let scan ((o old))
                     (cond ((null? o) #f)
                           ((and (eq? (vector-ref (car o) 0) it) (eq? (vector-ref (car o) 1) part))
@@ -323,16 +319,10 @@
                     (else 'compact))))
         (part! it 'tool 'tool
                (list mode (vector-ref it 5) (vector-ref it 6) (vector-ref it 9) (vector-ref it 10)
-                     (and (> (vector-length it) 13) (vector-ref it 13))
                      (and (eq? (vector-ref it 5) 'pending) (quotient now 1000)))
                (lambda ()
                  (receive (rs hs) (tool-item-rows it mode width now)
                    (values rs (map (lambda (off) (if (= off 0) '(0 . tool) (cons off 'tool-all))) hs)))))))
-    (define (file-part! file #!optional (indent ""))
-      (let ((open? (tui-file-open? ts file))
-            (force? (flipped? flips 'file-force file)))
-        (part! file 'file 'file (list open? force? (change-patch file) indent)
-               (lambda () (file-rows file open? force? width indent)))))
     ;; A part that stands by itself, after a blank row.
     (define (alone! it part key draw)
       (row! "")
@@ -376,16 +366,6 @@
               (when *debug-view?*
                 (close-block!)
                 (part! it 'run-stats #f '() (lambda () (list (render-run-stats-row it width))))))
-             ((changes)
-              (close-block!)
-              (let ((files (vector-ref it 3)))
-                (when (pair? files)
-                  (let ((open? (tui-changes-open? ts it)))
-                    (row! "")
-                    (set! handles (cons (cons n (cons 'changes it)) handles))
-                    (row! (changes-head-row files open? width))
-                    (when open?
-                      (for-each (lambda (f) (file-part! f "  ")) files))))))
              ((assistant)
               (let ((text (vector-ref it 1))
                     (th (vector-ref it 2)))
@@ -428,7 +408,7 @@
     (set! *row-handles* handles)
     (list->vector (reverse rows))))
 
-;; A click on a burst, Σ diff header, file, large-diff offer, command or thought acts on it.
+;; A click on a burst, command, or thought acts on it.
 (define (tui-click-row! ts row #!optional (col 0))
   (let ((h (assv row *row-handles*)))
     (and h
@@ -436,77 +416,31 @@
                 (kind (car f))
                 (target (cdr f))
                 (same? (lambda (x) (and (eq? (car x) kind) (eq? (cdr x) target)))))
-           (cond
-             ((and (eq? kind 'block) (eq? target 'thoughts-only))
-              (tui-set-show-thoughts! ts #t)
-              (handle-exceptions _ #f (save-user-setting! "showThoughts" *show-thoughts?*))
-              #t)
-             ((eq? kind 'file-offer)
-              (ts-active-diff-file-set! ts target)
-              (let* ((cv (ts-content-vec ts))
-                     (plain (if (and (>= row 0) (< row (vector-length cv)))
-                                (strip-terminal-sequences (vector-ref cv row))
-                                ""))
-                     (p-pos (str-index-of plain "[p] $PAGER"))
-                     (e-pos (str-index-of plain "[e] $EDITOR")))
-                (cond
-                  ((and p-pos (>= col p-pos) (< col (+ p-pos 10)))
-                   (tui-open-diff-in-pager! ts target))
-                  ((and e-pos (>= col e-pos) (< col (+ e-pos 11)))
-                   (tui-open-file-in-editor! ts target))
-                  (else
-                   (ts-flips-set! ts (cons (cons 'file-force target) (ts-flips ts)))
-                   (ts-follow-end?-set! ts #t)
-                   (ts-dirty?-set! ts #t))))
-              #t)
-             (else
-              (let* ((was-flipped? (flipped? (ts-flips ts) kind target))
-                     (was-open? (cond
-                                  ((eq? kind 'changes) (tui-changes-open? ts target))
-                                  ((eq? kind 'file)    (tui-file-open? ts target))
-                                  (else was-flipped?)))
-                     (opening? (not was-open?)))
-                (when (eq? kind 'file)
-                  (change-patch-set! target #f)
-                  (when opening?
-                    (ts-active-diff-file-set! ts target)))
-                (ts-flips-set! ts (if was-flipped?
-                                      (filter (lambda (x) (not (same? x))) (ts-flips ts))
-                                      (cons f (ts-flips ts))))
-                ;; Opening Σ or a changed file auto-scrolls to the bottom so expanded files/diffs stay in view.
-                (ts-follow-end?-set! ts (and opening? (memq kind '(changes file)) #t))
-                (ts-dirty?-set! ts #t)
-                #t)))))))
+           (if (and (eq? kind 'block) (eq? target 'thoughts-only))
+               (begin
+                 (tui-set-show-thoughts! ts #t)
+                 (handle-exceptions _ #f (save-user-setting! "showThoughts" *show-thoughts?*))
+                 #t)
+               (let ((was-flipped? (flipped? (ts-flips ts) kind target)))
+                 (ts-flips-set! ts (if was-flipped?
+                                       (filter (lambda (x) (not (same? x))) (ts-flips ts))
+                                       (cons f (ts-flips ts))))
+                 (ts-follow-end?-set! ts #f)
+                 (ts-dirty?-set! ts #t)
+                 #t))))))
 
-;; Ctrl+O, Ctrl+T, and Ctrl+P reset only their own overrides.
+;; Ctrl+O and Ctrl+T reset only their own overrides.
 ;; Clear selection so shrinking the transcript never leaves stale row coordinates.
 (define (tui-set-detail! ts level)
   (set! *detail* (modulo (+ level 3) 3))
   (tui-clear-selection! ts)
-  (ts-flips-set! ts (filter (lambda (f) (memq (car f) '(changes file file-force thought))) (ts-flips ts)))
+  (ts-flips-set! ts (filter (lambda (f) (eq? (car f) 'thought)) (ts-flips ts)))
   (ts-dirty?-set! ts #t))
 
 (define (tui-set-show-thoughts! ts on?)
   (set! *show-thoughts?* on?)
   (tui-clear-selection! ts)
   (ts-flips-set! ts (filter (lambda (f) (not (eq? (car f) 'thought))) (ts-flips ts)))
-  (ts-dirty?-set! ts #t))
-
-(define (tui-set-diff-detail! ts level)
-  (set! *diff-detail* (modulo (+ level 3) 3))
-  (tui-clear-selection! ts)
-  (ts-flips-set! ts (filter (lambda (f) (not (memq (car f) '(changes file)))) (ts-flips ts)))
-  (when (> *diff-detail* 0)
-    (ts-follow-end?-set! ts #t))
-  (when (= *diff-detail* 2)
-    (let ((last-ch (let loop ((xs (ts-items ts)) (found #f))
-                     (if (null? xs) found
-                         (loop (cdr xs)
-                               (if (and (eq? (vector-ref (car xs) 0) 'changes)
-                                        (pair? (vector-ref (car xs) 3)))
-                                   (car xs) found))))))
-      (when last-ch
-        (ts-active-diff-file-set! ts (car (vector-ref last-ch 3))))))
   (ts-dirty?-set! ts #t))
 
 ;; The directory collar works in, by its last name: ~ for home, / for the root.
@@ -1243,10 +1177,6 @@
            (tui-edit-prompt-externally! ts))
           ((eq? key 'alt-o)
            (tui-page-last-command! ts))
-          ((eq? key 'alt-p)
-           (tui-open-diff-in-pager! ts (ts-active-diff-file ts)))
-          ((eq? key 'alt-e)
-           (tui-open-file-in-editor! ts (ts-active-diff-file ts)))
           ((eq? key 'alt-n)
            (tui-cycle-model! ts))
           ((eq? key 'ctrl-v)
@@ -1279,11 +1209,6 @@
            (tui-set-show-thoughts! ts (not *show-thoughts?*))
            (handle-exceptions _ #f (save-user-setting! "showThoughts" *show-thoughts?*))
            (tui-flash! ts (if *show-thoughts?* "thoughts · shown" "thoughts · hidden") 1200))
-          ((eq? key 'ctrl-p)
-           ;; 3 stages: collapsed (0, default), files (1), expanded (2); persisted in config.sexp
-           (tui-set-diff-detail! ts (+ *diff-detail* 1))
-           (handle-exceptions _ #f (save-user-setting! "diffView" (list-ref *diff-detail-names* *diff-detail*)))
-           (tui-flash! ts (string-append "diffs · " (list-ref *diff-detail-names* *diff-detail*)) 1200))
           ((eq? key 'page-up)
            (tui-scroll-by! ts (- (max 1 (- (tui-viewport-height ts) 4)))))
           ((eq? key 'page-down)
@@ -1388,7 +1313,6 @@
     (when (and (ts-usage-panel ts) (usage-pending? (ts-usage-panel ts))) (add-deadline! (+ now 100)))
     (when (images-pending?) (add-deadline! (+ now 50)))
     (when (ts-away ts) (add-deadline! (+ now 100)))
-    (when (or (ts-snap ts) (ts-patch-job ts) (ts-tool-delta-job ts)) (add-deadline! (+ now 50)))
     (when (or (mp-slider-moving? (ts-model-panel ts))
               (tp-slider-moving? (ts-thinking-panel ts)))
       (add-deadline! (+ now 40)))
@@ -1587,8 +1511,6 @@
             (ts-tool-job-set! ts #f)
             (session-ingest-name! ss)
             (tui-jobs-look-now! ts)
-            (let ((changes (vector-ref (ts-run ts) 6)))
-              (when (string? (vector-ref changes 1)) (tui-snap-start! ts 'after changes it)))
             (tui-start-next-tool! ts)))))
     ;; A command you ran yourself (! or !!), beside whatever the model does
     (when (ts-user-job ts)
@@ -1597,7 +1519,6 @@
              (done? (shell-job-pump! sj)))
         (tui-pump-shown-output! ts sj it done? now)
         (when done? (tui-finish-user-job! ts))))
-    (tui-changes-tick! ts)
     (tui-asks-tick! ts now)
     (when (ts-jobs-panel ts) (ts-dirty?-set! ts #t))
     (when (and (ts-run ts) (eq? (ts-phase ts) 'idle))
@@ -1698,9 +1619,6 @@
                   (add-poll-fd! (sj-fd (car (ts-tool-job ts)))))
                 (when (ts-user-job ts)
                   (add-poll-fd! (sj-fd (vector-ref (ts-user-job ts) 0))))
-                (when (ts-snap ts) (add-poll-fd! (sj-fd (vector-ref (ts-snap ts) 0))))
-                (when (ts-tool-delta-job ts) (add-poll-fd! (sj-fd (car (ts-tool-delta-job ts)))))
-                (when (ts-patch-job ts) (add-poll-fd! (sj-fd (car (ts-patch-job ts)))))
                 ;; Active OAuth callback listener fd
                 (when (ts-login-session ts)
                   (add-poll-fd! (ls-listen-fd (ts-login-session ts))))
