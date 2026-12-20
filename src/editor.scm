@@ -750,8 +750,9 @@
 
 (define (tui-send-user! ts ss text)
   (tui-take-up-edit! ts ss)
-  (tui-append-item! ts (vector 'user (str-trim (tui-pills-expand ts text 'display)) #f))
-  (session-append-user! ss (tui-pills-expand ts text 'model) #t (tui-take-images! ts ss text)))
+  (let ((snap (tui-capture-snapshot! ts)))
+    (tui-append-item! ts (vector 'user (str-trim (tui-pills-expand ts text 'display)) #f))
+    (session-append-user! ss (tui-pills-expand ts text 'model) #t (tui-take-images! ts ss text) #t snap)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The prompt in your editor
@@ -847,6 +848,16 @@
 (define (tui-snap-dir ts)
   (let ((ss (ts-session ts)))
     (make-pathname (if ss (ss-dir ss) (collar-state-dir)) "snap")))
+
+(define (tui-ensure-vcs! ts)
+  (when (eq? (ts-vcs ts) 'unknown)
+    (ts-vcs-set! ts (handle-exceptions _ #f (vcs-detect (current-directory)))))
+  (ts-vcs ts))
+
+(define (tui-capture-snapshot! ts)
+  (let ((vcs (tui-ensure-vcs! ts)))
+    (and (vector? vcs)
+         (handle-exceptions _ #f (vcs-capture-snapshot vcs (tui-snap-dir ts))))))
 
 ;; The newest command you ran with ! that starts with what is typed, for Tab.
 (define (tui-shell-history-match ts typed)

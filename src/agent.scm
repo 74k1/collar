@@ -184,7 +184,7 @@
 ;;; ---------------------------------------------------------------------------
 
 (define-record-type tree-node
-  (make-tree-node id parent kind label text err? snapshot? proto ts items)
+  (make-tree-node id parent kind label text err? snapshot? proto ts items vcs-tree)
   tree-node?
   (id        tn-id)
   (parent    tn-parent)
@@ -195,7 +195,8 @@
   (snapshot? tn-snapshot?)
   (proto     tn-proto)
   (ts        tn-ts)
-  (items     tn-items))
+  (items     tn-items)
+  (vcs-tree  tn-vcs-tree))
 
 (define-record-type session-state
   (make-session-state dir transcript-path proto model provider base-url api-key
@@ -644,7 +645,8 @@
      ("proto" . ,(symbol->string (tn-proto n)))
      ("ts" . ,(tn-ts n))
      ("items" . ,(tn-items n)))
-   (if (string? (tn-text n)) `(("text" . ,(tn-text n))) '())))
+   (if (string? (tn-text n)) `(("text" . ,(tn-text n))) '())
+   (if (vcs-id? (tn-vcs-tree n)) `(("tree" . ,(tn-vcs-tree n))) '())))
 
 (define (json->tree-node obj default-proto)
   (and (json-object? obj)
@@ -657,7 +659,8 @@
               (snap? (eq? (json-alist-ref obj "snapshot" #f) #t))
               (proto-s (json-alist-ref obj "proto" #f))
               (ts (json-alist-ref obj "ts" 0))
-              (items (json-alist-ref obj "items" #f)))
+              (items (json-alist-ref obj "items" #f))
+              (wt (json-alist-ref obj "tree" #f)))
          (and (integer? id) (> id 0)
               (integer? parent) (>= parent 0)
               (string? kind-s) (member kind-s '("user" "tool" "assistant" "edit"))
@@ -670,7 +673,8 @@
                                   (string->symbol proto-s)
                                   default-proto)
                               (if (number? ts) (inexact->exact (truncate ts)) 0)
-                              items)))))
+                              items
+                              (and (vcs-id? wt) wt))))))
 
 ;; Collect ancestor chain from root (or nearest snapshot when stop-at-snapshot? is #t) down to head-id.
 ;; Returns list of tree-nodes in root->leaf order, or #f on broken/cyclic chain.
@@ -736,7 +740,7 @@
                  (content (and (json-object? it) (json-alist-ref it "content" #f))))
             (define (emit! kind label text err? step-items next-i)
               (let ((node (make-tree-node next-id parent kind label text err? #f proto now
-                                          (list->vector step-items))))
+                                          (list->vector step-items) #f)))
                 (loop next-i next-id (+ next-id 1) (cons node acc))))
             (cond
               ;; Anthropic / Claude Code
@@ -850,17 +854,31 @@
   (handle-exceptions _ #f
     (file-append! (session-tree-path ss) line #o600)))
 
-(define (session-tree-push! ss kind label text err? snapshot? items-vec)
+(define (session-tree-push! ss kind label text err? snapshot? items-vec #!optional (vcs-tree #f))
   (let* ((id (ss-tree-next-id ss))
          (parent (ss-tree-head ss))
          (node (make-tree-node id parent kind (or label "") (and (string? text) text)
                                (and err? #t) (and snapshot? #t)
-                               (ss-proto ss) (now-epoch) items-vec)))
+                               (ss-proto ss) (now-epoch) items-vec
+                               (and (vcs-id? vcs-tree) vcs-tree))))
     (ss-tree-nodes-set! ss (append (ss-tree-nodes ss) (list node)))
     (ss-tree-head-set! ss id)
     (ss-tree-next-id-set! ss (+ id 1))
     (session-tree-append! ss (tree-line (tree-node->json node) (ss-moved? ss)))
     id))
+
+;; Nearest Git tree snapshot for `node`: for a 'user node, its own pre-turn snapshot;
+;; for any other node, the newest snapshot along its ancestor chain (inclusive).
+(define (session-tree-node-snapshot nodes node)
+  (and node
+       (if (eq? (tn-kind node) 'user)
+           (tn-vcs-tree node)
+           (let ((chain (tree-chain nodes (tn-id node) #f)))
+             (and chain
+                  (let loop ((rs (reverse chain)))
+                    (cond ((null? rs) #f)
+                          ((tn-vcs-tree (car rs)) => identity)
+                          (else (loop (cdr rs))))))))))
 
 ;; tree.jsonl text replayed: #(nodes head moved? whole?), or #f if a complete line
 ;; is neither a node nor a head line, or there is no node. A last line without its
@@ -941,7 +959,9 @@
 
 ;; Rewind / switch branch inside the current session to `target-id` (0 = empty root).
 ;; Keeps all existing branches intact in tree.jsonl and updates flat transcript.json.
-(define (session-tree-checkout! ss target-id)
+;; `moved?` is #t when files on disk did not move with the branch (tells the model on next turn),
+;; and #f when the working tree was restored to match `target-id`.
+(define (session-tree-checkout! ss target-id #!optional (moved? #t))
   (session-tree-sync! ss)
   (let* ((nodes (ss-tree-nodes ss))
          (target (and (> target-id 0) (tree-node-find nodes target-id)))
@@ -961,13 +981,13 @@
            (ss-tree-pending-set! ss #f)
            (ss-tree-edited?-set! ss #f)
            (ss-tree-head-set! ss target-id)
-           (ss-moved?-set! ss #t)
-           (session-log-event! (ss-dir ss) "move" `(("node" . ,target-id)))
+           (ss-moved?-set! ss moved?)
+           (session-log-event! (ss-dir ss) "move" `(("node" . ,target-id) ("files_restored" . ,(not moved?))))
            (ss-context-tokens-set! ss 0)
            (session-write-transcript! ss)
            (if (not (eq? adapted items))
                (session-tree-push! ss 'edit (string-append "converted for " (ss-model ss)) #f #f #t adapted)
-               (session-tree-append! ss (tree-head-line target-id #t)))
+               (session-tree-append! ss (tree-head-line target-id moved?)))
            #t))))
 
 ;; Reconcile HTTP 400 rollback on an edited transcript with both transcript.json and tree.jsonl.
@@ -1237,7 +1257,7 @@
 (define moved-text
   "[harness] The conversation was moved to another point in its history. Files on disk were not changed with it, so they can differ from what the conversation shows.")
 
-(define (session-append-user! ss text #!optional (names? #t) (images '()) (record-tree? #t))
+(define (session-append-user! ss text #!optional (names? #t) (images '()) (record-tree? #t) (vcs-tree #f))
   (when (and names? (string=? (ss-name ss) ""))
     (let ((ls (str-split-lines (str-trim text))))
       (when (pair? ls) (ss-name-set! ss (truncate-to-width (car ls) 60 "")))))
@@ -1261,7 +1281,7 @@
     (session-write-transcript! ss)
     (when record-tree?
       (ss-moved?-set! ss #f)
-      (session-tree-push! ss 'user (tree-one-line text 160) text #f #f (vector item)))))
+      (session-tree-push! ss 'user (tree-one-line text 160) text #f #f (vector item) vcs-tree))))
 
 (define (session-append-assistant! ss text thinking tool-calls #!optional (thinking-blocks '()))
   (ss-prev-items-vec-set! ss (vector))      ; an answer came: the provider took the transcript as it is
@@ -1329,7 +1349,7 @@
 ;; Append tool results + per-turn [harness] meter line. The line also says how many of
 ;; the session's background jobs run and which have ended since it last said so.
 ;; results: list of (cons call-id result-string)
-(define (session-append-tool-results! ss results edit-note)
+(define (session-append-tool-results! ss results edit-note #!optional (vcs-tree #f))
   (let* ((meter (string-append (session-meter-line ss) (jobs-meter-note (ss-dir ss))))
          (note (if (string? edit-note) (string-append "\n[harness warning] " edit-note) ""))
          (last-idx (- (length results) 1))
@@ -1395,9 +1415,9 @@
       (ss-tree-pending-set! ss #f)
       (ss-tree-edited?-set! ss #f)
       (if edited?
-          (session-tree-push! ss 'tool (tree-format-cmds cmds) #f err? #t (ss-items-vec ss))
+          (session-tree-push! ss 'tool (tree-format-cmds cmds) #f err? #t (ss-items-vec ss) vcs-tree)
           (session-tree-push! ss 'tool (tree-format-cmds cmds) #f err? #f
-                              (list->vector (append asst-items new-items)))))))
+                              (list->vector (append asst-items new-items)) vcs-tree)))))
 
 (define (session-record-usage! ss res)
   (let* ((usage-vec (cdr (assoc 'usage res)))

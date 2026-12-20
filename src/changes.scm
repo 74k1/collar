@@ -138,3 +138,103 @@
             ((char=? (string-ref s i) #\nul)
              (loop (+ i 1) (+ i 1) (cons (substring s start i) acc)))
             (else (loop (+ i 1) start acc)))))))
+
+;; Run a short overlay shell command synchronously, returning (cons ok? output).
+(define (vcs-run-cmd cmd #!optional (timeout-s 5))
+  (let ((sj (shell-job-start! "vcs" "sh" cmd timeout-s '())))
+    (let loop ()
+      (if (shell-job-pump! sj)
+          (cons (and (eqv? (sj-exit-code sj) 0)
+                     (not (sj-timed-out? sj))
+                     (<= (sj-total-bytes sj) *shell-max-mem-bytes*))
+                (shell-job-output-string sj))
+          (begin (sleep-ms 5) (loop))))))
+
+;; Snapshot the working tree via the read-only Git overlay; returns tree SHA or #f.
+(define (vcs-capture-snapshot vcs snap-dir)
+  (and (vector? vcs)
+       (let ((res (vcs-run-cmd (vcs-snapshot-command vcs snap-dir) 5)))
+         (and (car res)
+              (let ((id (str-trim (cdr res))))
+                (and (vcs-id? id) id))))))
+
+;; Reject empty, absolute, NUL-bearing, traversal, or VCS metadata paths before touching disk.
+(define (vcs-safe-rel-path? p)
+  (and (string? p)
+       (> (string-length p) 0)
+       (not (char=? (string-ref p 0) #\/))
+       (not (str-contains? p "\x00"))
+       (not (any (lambda (seg) (or (string=? seg "") (string=? seg ".") (string=? seg "..")
+                                   (string=? seg ".git") (string=? seg ".jj")))
+                 (string-split p "/" #t)))))
+
+;; Remove empty parent directories strictly below `root` after deleting `rel-path`.
+(define (vcs-prune-empty-parents! root rel-path)
+  (let ((norm-root (normalize-pathname root)))
+    (let loop ((dir (pathname-directory (make-pathname norm-root rel-path))))
+      (when (and dir
+                 (not (string=? (normalize-pathname dir) norm-root))
+                 (str-prefix? (string-append norm-root "/") (string-append (normalize-pathname dir) "/")))
+        (when (handle-exceptions _ #f (begin (delete-directory dir) #t))
+          (loop (pathname-directory dir)))))))
+
+;; Parse `git diff --no-renames --name-status -z cur target` into (cons to-delete to-checkout),
+;; or #f if any path fails safety validation.
+(define (vcs-parse-restore-diff out)
+  (let loop ((fields (vcs-split-nul out)) (del '()) (chk '()))
+    (cond
+      ((null? fields) (cons (reverse del) (reverse chk)))
+      ((string=? (car fields) "") (loop (cdr fields) del chk))
+      ((null? (cdr fields)) #f)
+      (else
+       (let ((st (car fields))
+             (path (cadr fields)))
+         (if (not (vcs-safe-rel-path? path))
+             #f
+             (if (char=? (string-ref st 0) #\D)
+                 (loop (cddr fields) (cons path del) chk)
+                 (loop (cddr fields) del (cons path chk)))))))))
+
+;; Restore the working tree from `cur-tree` to `target-tree` using only the read-only overlay.
+;; Touches only paths that differ between the two trees: never touches .git/, .jj/, or gitignored files.
+;; Returns (cons deleted-count restored-count), or #f on error.
+(define (vcs-restore-tree! vcs snap-dir cur-tree target-tree)
+  (and (vector? vcs)
+       (vcs-id? cur-tree)
+       (vcs-id? target-tree)
+       (if (string=? cur-tree target-tree)
+           (cons 0 0)
+           (let* ((diff-cmd (string-append
+                             (vcs-overlay-prelude vcs snap-dir)
+                             "git --no-pager diff --no-ext-diff --no-renames --name-status -z "
+                             cur-tree " " target-tree " 2>/dev/null"))
+                  (dres (vcs-run-cmd diff-cmd 10))
+                  (parsed (and (car dres) (vcs-parse-restore-diff (cdr dres)))))
+             (and parsed
+                  (let* ((root (vcs-root vcs))
+                         (to-del (car parsed))
+                         (to-chk (cdr parsed)))
+                    (for-each (lambda (rel)
+                                (let ((full (make-pathname root rel)))
+                                  (handle-exceptions _ #f (delete-file* full))
+                                  (vcs-prune-empty-parents! root rel)))
+                              to-del)
+                    (if (null? to-chk)
+                        (cons (length to-del) 0)
+                        (let ((rt (vcs-run-cmd
+                                   (string-append (vcs-overlay-prelude vcs snap-dir)
+                                                  "git read-tree " target-tree " 2>/dev/null")
+                                   10)))
+                          (and (car rt)
+                               (let batch ((xs to-chk))
+                                 (if (null? xs)
+                                     (cons (length to-del) (length to-chk))
+                                     (let* ((chunk (if (> (length xs) 128) (take xs 128) xs))
+                                            (rest  (if (> (length xs) 128) (drop xs 128) '()))
+                                            (cmd (string-append
+                                                  (vcs-overlay-prelude vcs snap-dir)
+                                                  "git checkout-index -f -- "
+                                                  (str-join (map shell-word chunk) " ")
+                                                  " 2>/dev/null"))
+                                            (cr (vcs-run-cmd cmd 10)))
+                                       (and (car cr) (batch rest))))))))))))))

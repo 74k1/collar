@@ -653,8 +653,22 @@ user prompt rewinds before it and loads its text into the editor; previous
 branches stay in
 .Pa tree.jsonl ) ;
 Ctrl+F forks from the selected turn into a new standalone session.
-Files on disk do not move with the conversation; the next prompt tells the
-model so.
+Inside a Git or Jujutsu working copy, each turn records a read-only Git overlay
+snapshot in
+.Pa $COLLAR_SESSION/snap
+(never touching
+.Pa .git ,
+.Pa .jj ,
+or GPG).
+When a turn has a saved snapshot, Enter offers
+.Cm Conversation only
+(default; files on disk unchanged, next prompt notifies the model) or
+.Cm Conversation and files
+(snapshots the current working tree first as a recoverable branch tip, then
+restores only the paths that changed, leaving
+.Pa .git ,
+.Pa .jj ,
+and gitignored files untouched).
 .It /name Op Ar text
 Name this session, or print its id and name.
 .It /clear , /new

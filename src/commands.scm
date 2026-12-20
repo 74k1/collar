@@ -520,7 +520,8 @@
                             (map (lambda (tc) (cons (vector-ref tc 0) "[cancelled before execution]"))
                                  (ts-pending-tcs ts))))
            (edit (session-check-transcript-edit! ss)))
-      (session-append-tool-results! ss results (and (string? edit) edit))))
+      (session-append-tool-results! ss results (and (string? edit) edit)
+                                    (and (not discard?) (tui-capture-snapshot! ts)))))
   (ts-tool-job-set! ts #f)
   ;; Leaving, or another session: your command stops too, or its output would land there.
   (when (and discard? (ts-user-job ts)) (tui-cancel-user-job! ts))

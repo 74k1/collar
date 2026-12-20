@@ -714,7 +714,8 @@
 (define (tui-finish-tool-batch! ts results edit-st steer?)
   (let ((ss (ts-session ts)))
     (when (pair? results)
-      (session-append-tool-results! ss results (and (string? edit-st) edit-st)))
+      (session-append-tool-results! ss results (and (string? edit-st) edit-st)
+                                    (tui-capture-snapshot! ts)))
     (ts-reverted-once?-set! ts #f)
     (if steer?
         (tui-deliver-steering! ts)

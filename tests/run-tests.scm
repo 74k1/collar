@@ -3827,7 +3827,79 @@
                                 (str-index-of p-tools "Keep me."))))
             (check-true "system-prompt injects into --no-tools prompt"
                         (str-contains? p-notools "Check every syscall.")))))
-      (handle-exceptions _ #f (delete-file mem)))))
+      (handle-exceptions _ #f (delete-file mem)))
+
+    ;; 18i. /tree working-tree snapshots & reversible file restore (zero .git/.jj mutation)
+    (check-equal "vcs-safe-rel-path? rejects traversal, absolute, and VCS metadata paths"
+                 (map vcs-safe-rel-path?
+                      '("a/b.txt" "file with spaces.scm" "" "/etc/passwd" "../escape" "a/../b" ".git/config" ".jj/op"))
+                 '(#t #t #f #f #f #f #f #f))
+    (check-equal "vcs-parse-restore-diff fails closed on unsafe path"
+                 (vcs-parse-restore-diff "M\x00../evil\x00") #f)
+    (when (find-in-path "git")
+      (let* ((cwd (current-directory))
+             (repo (make-pathname tmp "tree-restore-repo")))
+        (mkdir-p-mode! repo #o700)
+        (change-directory repo)
+        (let ((r (vcs-run-cmd "git init -q ." 10)))
+          (check-equal "init isolated git repo for /tree restore" (car r) #t))
+        ;; Create initial files + gitignored file
+        (write-file-atomic! ".gitignore" "ignored.log\n" #o644)
+        (write-file-atomic! "keep.txt" "v1\n" #o644)
+        (write-file-atomic! "gone-later.txt" "original\n" #o644)
+        (write-file-atomic! "ignored.log" "must-survive\n" #o644)
+        (let* ((cfg (load-config '()))
+               (ts (tui-state-new cfg 80 24 #f))
+               (ss (tui-ensure-session! ts)))
+          ;; Turn 1: user sends prompt -> snapshots v1 on user node
+          (tui-send-user! ts ss "first prompt")
+          (let ((n1 (car (ss-tree-nodes ss))))
+            (check-true "user node records Git tree snapshot" (vcs-id? (tn-vcs-tree n1)))
+            ;; Simulate tool modifying keep.txt, deleting gone-later.txt, adding nested/new.txt
+            (write-file-atomic! "keep.txt" "v2\n" #o644)
+            (delete-file "gone-later.txt")
+            (mkdir-p-mode! "nested/sub" #o700)
+            (write-file-atomic! "nested/sub/added.txt" "created\n" #o644)
+            (write-file-atomic! "ignored.log" "edited-ignored\n" #o644)
+            (session-append-assistant! ss "" "" (list (vector "c1" "bash" '(("command" . "edit")) "{\"command\":\"edit\"}")))
+            (session-append-tool-results! ss '(("c1" . "ok")) #f (tui-capture-snapshot! ts))
+            (session-append-assistant! ss "done" "" '())
+            ;; User makes a manual edit after the turn (tests pre-rewind safety branch)
+            (write-file-atomic! "keep.txt" "manual-edit\n" #o644)
+            ;; Open /tree and press Enter on user node n1 -> opens 2-row rewind dock (default idx 0)
+            (tui-open-tree-panel! ts)
+            (tui-tree-apply! ts n1 #f)
+            (check-true "Enter on snapshotted turn opens 2-row rewind dock"
+                        (and (vector? (ts-tree-prompt ts)) (= (vector-ref (ts-tree-prompt ts) 2) 0)))
+            (let ((dock-txt (str-join (map strip-terminal-sequences (tree-prompt-render ts 80)) "\n")))
+              (check-true "rewind dock offers Conversation only and Conversation and files"
+                          (and (str-contains? dock-txt "Conversation only")
+                               (str-contains? dock-txt "Conversation and files"))))
+            ;; Choose Conversation and files (Down + Enter)
+            (tui-handle-key! ts 'down)
+            (tui-handle-key! ts 'enter)
+            (check-equal "rewind dock closes after Enter" (ts-tree-prompt ts) #f)
+            (check-equal "keep.txt restored to v1" (read-file-string "keep.txt") "v1\n")
+            (check-equal "deleted file gone-later.txt restored" (read-file-string "gone-later.txt") "original\n")
+            (check-true "added file nested/sub/added.txt removed" (not (file-exists? "nested/sub/added.txt")))
+            (check-true "empty parent directory nested/ pruned" (not (directory-exists? "nested")))
+            (check-equal "gitignored file is untouched by restore" (read-file-string "ignored.log") "edited-ignored\n")
+            (check-equal "files restored clears ss-moved? flag" (ss-moved? ss) #f)
+            (check-equal "rewinding to user prompt prefills editor" (ed-text (ts-editor ts)) "first prompt")
+            ;; Safety snapshot node was saved before rewind, so we can undo the rewind completely!
+            (let ((safety (find (lambda (n) (string=? (tn-label n) "working tree before rewind"))
+                                (ss-tree-nodes ss))))
+              (check-true "pre-rewind working tree saved as a recoverable branch node"
+                          (and safety (vcs-id? (tn-vcs-tree safety))))
+              (when safety
+                (tui-tree-checkout! ts safety (tn-vcs-tree safety))
+                (check-equal "jumping back to safety node restores manual-edit"
+                             (read-file-string "keep.txt") "manual-edit\n")
+                (check-equal "jumping back restores nested/sub/added.txt"
+                             (read-file-string "nested/sub/added.txt") "created\n")
+                (check-true "jumping back re-deletes gone-later.txt"
+                            (not (file-exists? "gone-later.txt")))))))
+        (change-directory cwd)))))
 
 (printf "\nTests completed: ~A passed, ~A failed\n" *tests-passed* *tests-failed*)
 (exit (if (= *tests-failed* 0) 0 1))

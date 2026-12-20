@@ -41,8 +41,8 @@
                   focused? progress-state pointer? askpass ephemeral-secrets
                   egress-gate egress-allowed
                   last-tps last-frame-ms
-                  ;; /resume panel, cross-directory resume prompt, and /tree panel
-                  resume-panel dir-prompt tree-panel held-model usage-panel user-job outcome)
+                  ;; /resume panel, cross-directory resume prompt, /tree panel & rewind prompt
+                  resume-panel dir-prompt tree-panel tree-prompt held-model usage-panel user-job outcome)
   tui-state?
   (cfg                ts-cfg)
   (cols               ts-cols               ts-cols-set!)
@@ -126,6 +126,7 @@
   (resume-panel       ts-resume-panel       ts-resume-panel-set!)   ;; #f | resume-panel-state
   (dir-prompt         ts-dir-prompt         ts-dir-prompt-set!)     ;; #f | #(dir cwd exists? index)
   (tree-panel         ts-tree-panel         ts-tree-panel-set!)     ;; #f | tree-panel-state
+  (tree-prompt        ts-tree-prompt        ts-tree-prompt-set!)    ;; #f | #(node target-tree index)
   (held-model         ts-held-model         ts-held-model-set!)     ;; #f | (prov id thinking save?) chosen during a turn
   (usage-panel        ts-usage-panel        ts-usage-panel-set!)    ;; #f | (#(provider job rows) ...) while /usage is open
   (user-job           ts-user-job           ts-user-job-set!)       ;; #f | #(sj tool-item queue): your ! or !! command
@@ -150,7 +151,7 @@
                   #f '() #f #f #f
                   #t 'clear #f #f '() #f '()
                   #f 0.0
-                  #f #f #f #f #f #f #f))
+                  #f #f #f #f #f #f #f #f))
 
 ;; Notes: a few words at the bottom right of the transcript, on no ground of their own,
 ;; that go away by themselves. The newest is the lowest. flash-msg holds them as
@@ -564,6 +565,8 @@
      (values (dir-prompt-render ts cols) #f #f))
     ((ts-resume-panel ts)
      (values (rp-render (ts-resume-panel ts) cols (max 8 (- rows 2))) #f #f))
+    ((ts-tree-prompt ts)
+     (values (tree-prompt-render ts cols) #f #f))
     ((ts-tree-panel ts)
      (values (trp-render (ts-tree-panel ts) cols (max 8 (- rows 2))) #f #f))
     ((ts-picker ts)
@@ -1120,6 +1123,8 @@
      (tui-handle-dir-prompt-key! ts key))
     ((ts-resume-panel ts)
      (tui-handle-resume-panel-key! ts key))
+    ((ts-tree-prompt ts)
+     (tui-handle-tree-prompt-key! ts key))
     ((ts-tree-panel ts)
      (tui-handle-tree-panel-key! ts key))
     ((ts-picker ts)

@@ -873,6 +873,101 @@
       (list "" (truncate-to-width (string-append " " (dim help)) width "…")))
      width)))
 
+;; Complete a /tree checkout in place; when `restore-tree` is a Git tree SHA, first saves
+;; the current working tree as a branch tip (if different) and restores only the diff.
+(define (tui-tree-checkout! ts node restore-tree)
+  (let* ((ss (ts-session ts))
+         (ed (ts-editor ts))
+         (is-user? (eq? (tn-kind node) 'user))
+         (target-id (if is-user? (tn-parent node) (tn-id node)))
+         (prefill (and is-user? (or (tn-text node) (tn-label node)))))
+    (if (and (not restore-tree) (not is-user?) (= target-id (ss-tree-head ss)))
+        (ts-dirty?-set! ts #t)
+        (let ((restored-counts #f)
+              (restore-failed? #f))
+          (when restore-tree
+            (let* ((vcs (tui-ensure-vcs! ts))
+                   (sdir (tui-snap-dir ts))
+                   (cur-tree (and (vector? vcs) (tui-capture-snapshot! ts))))
+              (if (not cur-tree)
+                  (begin
+                    (set! restore-failed? #t)
+                    (tui-append-item! ts (vector 'notice "Could not snapshot current working tree; files left unchanged." #t)))
+                  (begin
+                    ;; Preserve pre-rewind disk state on current head if it differs from head's snapshot.
+                    (let* ((head-node (and (> (ss-tree-head ss) 0)
+                                           (tree-node-find (ss-tree-nodes ss) (ss-tree-head ss))))
+                           (head-snap (and head-node (session-tree-node-snapshot (ss-tree-nodes ss) head-node))))
+                      (when (not (equal? cur-tree head-snap))
+                        (session-tree-push! ss 'edit "working tree before rewind" #f #f #t
+                                            (ss-items-vec ss) cur-tree)))
+                    (let ((rc (handle-exceptions _ #f (vcs-restore-tree! vcs sdir cur-tree restore-tree))))
+                      (if (not rc)
+                          (begin
+                            (set! restore-failed? #t)
+                            (tui-append-item! ts (vector 'notice "Could not restore working tree snapshot; conversation unchanged." #t)))
+                          (begin
+                            (set! restored-counts rc)
+                            (ts-branch-set! ts (fast-git-branch)))))))))
+          (unless restore-failed?
+            (if (not (handle-exceptions _ #f (session-tree-checkout! ss target-id (not restore-tree))))
+                (tui-append-item! ts (vector 'notice "Could not switch to that turn." #t))
+                (begin
+                  (ts-flips-set! ts '())
+                  (ts-items-set! ts (transcript->display-items (ss-items-vec ss) (ss-shell-name ss)))
+                  (tui-clear-selection! ts)
+                  (ts-follow-end?-set! ts #t)
+                  (when prefill
+                    (ed-text-set! ed prefill)
+                    (ed-cursor-set! ed (string-length prefill))
+                    (tui-absorb-shell-prefix! ts))
+                  (cond
+                    (restored-counts
+                     (let ((total (+ (car restored-counts) (cdr restored-counts))))
+                       (tui-flash! ts
+                                   (if (= total 0)
+                                       "tree · files already matched"
+                                       (string-append "tree · restored " (number->string total)
+                                                      (if (= total 1) " file" " files")))
+                                   1800)))
+                    (prefill (tui-flash! ts "tree · rewound to prompt" 1600))
+                    (else (tui-flash! ts "tree · branched" 1600))))))))))
+
+(define (tree-prompt-render ts width)
+  (let* ((tp (ts-tree-prompt ts))
+         (idx (vector-ref tp 2))
+         (dim (lambda (s) (theme-fg 'dim s)))
+         (acc (lambda (s) (theme-fg 'accent s)))
+         (row0 (string-append " " (if (= idx 0) (acc "› ") "  ")
+                              (if (= idx 0) (acc "Conversation only") (theme-fg 'text "Conversation only"))
+                              (dim " (files on disk unchanged)")))
+         (row1 (string-append " " (if (= idx 1) (acc "› ") "  ")
+                              (if (= idx 1) (acc "Conversation and files") (theme-fg 'text "Conversation and files"))
+                              (dim " (restore snapshot; current files saved first)"))))
+    (wrap-panel-chrome
+     (map (lambda (l) (truncate-to-width l width "…"))
+          (list ""
+                (string-append " " (theme-fg 'strong (theme-bold "Rewind to turn")))
+                ""
+                row0
+                row1))
+     width)))
+
+(define (tui-handle-tree-prompt-key! ts key)
+  (let* ((tp (ts-tree-prompt ts))
+         (node (vector-ref tp 0))
+         (target-tree (vector-ref tp 1))
+         (idx (vector-ref tp 2)))
+    (cond
+      ((or (eq? key 'esc) (eq? key 'ctrl-c))
+       (ts-tree-prompt-set! ts #f))
+      ((or (eq? key 'up) (eq? key 'down) (eq? key 'tab))
+       (vector-set! tp 2 (if (= idx 0) 1 0)))
+      ((eq? key 'enter)
+       (ts-tree-prompt-set! ts #f)
+       (tui-tree-checkout! ts node (and (= idx 1) target-tree))))
+    (ts-dirty?-set! ts #t)))
+
 (define (tui-tree-apply! ts node fork?)
   (let* ((ss (ts-session ts))
          (ed (ts-editor ts))
@@ -891,22 +986,12 @@
                   (ed-cursor-set! ed (string-length prefill))
                   (tui-absorb-shell-prefix! ts))
                 (tui-flash! ts (string-append "forked · " (session-id new-ss)) 1800))))
-        (if (and (not is-user?) (= target-id (ss-tree-head ss)))
-            (ts-dirty?-set! ts #t)
-            (if (not (handle-exceptions _ #f (session-tree-checkout! ss target-id)))
-                (tui-append-item! ts (vector 'notice "Could not switch to that turn." #t))
-                (begin
-                  (ts-flips-set! ts '())
-                  (ts-items-set! ts (transcript->display-items (ss-items-vec ss) (ss-shell-name ss)))
-                  (tui-clear-selection! ts)
-                  (ts-follow-end?-set! ts #t)
-                  (if prefill
-                      (begin
-                        (ed-text-set! ed prefill)
-                        (ed-cursor-set! ed (string-length prefill))
-                        (tui-absorb-shell-prefix! ts)
-                        (tui-flash! ts "tree · rewound to prompt" 1600))
-                      (tui-flash! ts "tree · branched" 1600))))))))
+        (let ((snap (session-tree-node-snapshot (ss-tree-nodes ss) node)))
+          (if (and snap (vector? (tui-ensure-vcs! ts)))
+              (begin
+                (ts-tree-prompt-set! ts (vector node snap 0))
+                (ts-dirty?-set! ts #t))
+              (tui-tree-checkout! ts node #f))))))
 
 (define (tui-handle-tree-panel-key! ts key)
   (let* ((tp (ts-tree-panel ts))
@@ -971,7 +1056,7 @@
 (define (tui-any-panel-open? ts)
   (or (ts-picker ts) (ts-model-panel ts) (ts-thinking-panel ts)
       (ts-jobs-panel ts) (ts-settings ts)
-      (ts-resume-panel ts) (ts-dir-prompt ts) (ts-tree-panel ts) (ts-usage-panel ts)))
+      (ts-resume-panel ts) (ts-dir-prompt ts) (ts-tree-panel ts) (ts-tree-prompt ts) (ts-usage-panel ts)))
 
 (define (tui-close-panels! ts)
   (when (ts-model-panel ts)
@@ -984,6 +1069,7 @@
   (ts-resume-panel-set! ts #f)
   (ts-dir-prompt-set! ts #f)
   (ts-tree-panel-set! ts #f)
+  (ts-tree-prompt-set! ts #f)
   (when (ts-usage-panel ts)
     (usage-abort! (ts-usage-panel ts))
     (ts-usage-panel-set! ts #f)))

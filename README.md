@@ -108,7 +108,7 @@ A first word with a second `/`, or one that names a file or directory that exist
 `/etc/nixos/configuration.nix is broken` goes to the model. Words in the prompt that name a
 file or directory that exists are drawn in purple.
 
-**Snapshots.** Collar snapshots the working tree via a strictly read-only Git object-store overlay inside `$COLLAR_SESSION/snap/` — it never invokes `jj`, never mutates `.git` or `.jj`, and never triggers GPG signing.
+**Snapshots and `/tree` file restore.** Inside a Git or Jujutsu working copy, collar snapshots the working tree per turn via a strictly read-only Git object-store overlay inside `$COLLAR_SESSION/snap/` — it never invokes `jj`, never mutates `.git` or `.jj`, and never triggers GPG signing. Pressing `Enter` on a turn in `/tree` offers **Conversation only** (default) or **Conversation and files** (saves your current working copy first as a recoverable branch tip, then restores only changed non-ignored paths).
 
 **Images.** `Ctrl+V` attaches the image on the clipboard; a pasted or dropped path of an
 image file attaches the file. Either leaves `[Image #1]` in the prompt and a row above it
