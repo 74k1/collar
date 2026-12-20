@@ -60,7 +60,7 @@
                     secrets-loaded? json? resume
                     budget ephemeral? no-tools? leash egress-gate
                     bell notify progress? kitty-keys? secret-vals base16 model-named?
-                    default-thinking default-memory)
+                    default-thinking default-memory system-prompt)
   collar-config?
   (name                 cfg-name                 cfg-name-set!)
   (shell                cfg-shell                cfg-shell-set!)
@@ -98,7 +98,9 @@
   ;; This is the level configuration names for a model that has no level of its own yet.
   (default-thinking     cfg-default-thinking     cfg-default-thinking-set!)
   ;; Optional seed file copied once into memory.md when it does not exist yet.
-  (default-memory       cfg-default-memory       cfg-default-memory-set!))
+  (default-memory       cfg-default-memory       cfg-default-memory-set!)
+  ;; Optional read-only operator system prompt file, read lazily on each LLM turn.
+  (system-prompt        cfg-system-prompt        cfg-system-prompt-set!))
 
 (define (xdg-dir env-var fallback-rel)
   (let ((v (get-environment-variable env-var)))
@@ -144,6 +146,7 @@
          (top `((name . ,string?) (shell . ,string?) (default-provider . ,string?)
                 (default-model . ,string?) (base-url . ,string?)
                 (default-thinking . ,valid-thinking-level?) (default-memory . ,string?)
+                (system-prompt . ,string?)
                 (base16 . ,list?) (settings . ,list?)
                 (providers . ,list?) (secret-env . ,list?)))
          (settings
@@ -217,6 +220,8 @@
         (when (valid-thinking-level? v) (cfg-default-thinking-set! cfg v)))
       (let ((v (sexp-ref body 'default-memory #f)))
         (when (and (string? v) (> (string-length v) 0)) (cfg-default-memory-set! cfg v)))
+      (let ((v (sexp-ref body 'system-prompt #f)))
+        (when (and (string? v) (> (string-length v) 0)) (cfg-system-prompt-set! cfg v)))
       (let ((b16 (sexp-ref body 'base16 #f)))
         (when (and (list? b16) (pair? b16))
           (cfg-base16-set! cfg b16)
@@ -438,7 +443,7 @@
               #t #t #f 120
               '() '() #f #f #f #f #f
               #f #f #f "off" "ask"
-              "unfocused" "unfocused" #t #t '() #f #f #f #f)))
+              "unfocused" "unfocused" #t #t '() #f #f #f #f #f)))
     ;; 1. Nix declared defaults
     (let ((decl (get-environment-variable "COLLAR_DECLARED_CONFIG")))
       (when (and decl (> (string-length decl) 0))
@@ -861,6 +866,19 @@
                               (mkdir-p-mode! (collar-state-dir) #o700)
                               (write-file-exclusive! mem body #o600))))))))))
 
+(define *system-prompt-cap* 32768)
+
+(define (load-system-prompt-section path)
+  (if (or (not path) (not (string? path)) (= (string-length path) 0))
+      ""
+      (let ((raw (handle-exceptions _ #f (file-head-regular path (+ *system-prompt-cap* 1)))))
+        (if (or (not raw) (= (string-length (str-trim raw)) 0))
+            ""
+            (let ((body (if (> (string-length raw) *system-prompt-cap*)
+                            (string-append (utf8-truncate-prefix raw *system-prompt-cap*) "\n[truncated]")
+                            (str-trim-right raw))))
+              (string-append "\n\n" body))))))
+
 (define (load-memory-md-section)
   (if (memory-disabled?)
       ""
@@ -883,11 +901,13 @@
     ((anthropic claude-code)  "an image block")
     (else                     "an image_url part")))
 
-(define (build-system-prompt shell-name transcript-path proto #!optional (no-tools? #f) (seed-path #f))
+(define (build-system-prompt shell-name transcript-path proto
+                             #!optional (no-tools? #f) (seed-path #f) (sys-path #f))
   (when seed-path (seed-memory-if-missing! seed-path))
   (if no-tools?
       (string-append
        "You are a coding assistant. Answer the prompt directly."
+       (load-system-prompt-section sys-path)
        (load-memory-md-section)
        (load-agents-md-section))
       (string-append
@@ -904,5 +924,6 @@
        "`collar --help` lists local commands. In the fullscreen interface, use `collar secret NAME` to request credentials without putting them in the conversation (later commands receive $NAME), and `sudo -A` or `collar askpass` when a command needs a password.\n"
        "Once per session, use `collar name <a few words>` to give it a short task label, unless the user named it.\n"
        "Reply without a tool call to return control to the user."
+       (load-system-prompt-section sys-path)
        (load-memory-md-section)
        (load-agents-md-section))))

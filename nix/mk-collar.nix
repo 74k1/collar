@@ -25,6 +25,7 @@
   defaultModel ? null,
   defaultThinking ? null,
   defaultMemory ? null,
+  systemPrompt ? null,
   base16 ? null,
   providers ? null,
   secretEnv ? { },
@@ -41,6 +42,9 @@ assert lib.assertMsg (builtins.isString shell && shell != "")
 assert lib.assertMsg
   (defaultMemory == null || lib.isPath defaultMemory || lib.isDerivation defaultMemory || builtins.isString defaultMemory)
   "collar: defaultMemory must be null, a path, a derivation, or a string";
+assert lib.assertMsg
+  (systemPrompt == null || lib.isPath systemPrompt || lib.isDerivation systemPrompt || builtins.isString systemPrompt)
+  "collar: systemPrompt must be null, a path, a derivation, or a string";
 
 let
   runtimePath = what: path:
@@ -84,6 +88,11 @@ let
     else if lib.isPath defaultMemory || lib.isDerivation defaultMemory then "${defaultMemory}"
     else "${writeText "${name}-default-memory.md" defaultMemory}";
 
+  systemPromptPath =
+    if systemPrompt == null then null
+    else if lib.isPath systemPrompt || lib.isDerivation systemPrompt then "${systemPrompt}"
+    else "${writeText "${name}-system-prompt.md" systemPrompt}";
+
   configSexp = writeText "${name}-config.sexp" ''
     (collar-config-v1
       (name . ${escapeStr name})
@@ -92,6 +101,7 @@ let
       (default-model . ${toSexp defaultModel})
       (default-thinking . ${toSexp defaultThinking})
       (default-memory . ${toSexp defaultMemoryPath})
+      (system-prompt . ${toSexp systemPromptPath})
       (base16 . ${toSexp base16})
       (settings . ${toSexp settings})
       (providers . ${toSexp checkedProviders})

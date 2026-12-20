@@ -1096,6 +1096,17 @@ reports unknown top-level and settings keys, invalid values and unreadable
 configuration forms in the transcript, or on standard error with a prompt.
 The same checks apply to
 .Ev COLLAR_DECLARED_CONFIG .
+Top-level
+.Li system-prompt
+(or
+.Li systemPrompt
+in
+.Li mkCollar )
+names an optional read-only instructions file read lazily on each model turn
+(up to 32 KiB), placed before
+.Pa memory.md
+and
+.Pa AGENTS.md .
 .It Pa ~/.config/collar/AGENTS.md
 Personal instructions, followed by project instructions from
 .Pa AGENTS.md

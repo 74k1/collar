@@ -4028,7 +4028,21 @@
         (handle-exceptions _ #f (delete-file mem))
         (let ((p (build-system-prompt "sh" "/t.json" 'anthropic #f seed-f)))
           (check-true "build-system-prompt seeds memory.md and injects it on turn 1"
-                      (and (file-exists? mem) (str-contains? p "Keep me.")))))
+                      (and (file-exists? mem) (str-contains? p "Keep me."))))
+        ;; system-prompt: read-only operator instructions, ordered before memory.md
+        (let ((sys-f (make-pathname tmp "sys-prompt.md")))
+          (write-file-atomic! sys-f "# Engineering\n\nCheck every syscall.\n" #o444)
+          (check-equal "config-problems accepts system-prompt key"
+                       (config-problems `(collar-config-v1 (system-prompt . ,sys-f)))
+                       '())
+          (let ((p-tools (build-system-prompt "sh" "/t.json" 'anthropic #f #f sys-f))
+                (p-notools (build-system-prompt "sh" "/t.json" 'anthropic #t #f sys-f)))
+            (check-true "system-prompt injects into normal prompt before memory.md"
+                        (and (str-contains? p-tools "Check every syscall.")
+                             (< (str-index-of p-tools "Check every syscall.")
+                                (str-index-of p-tools "Keep me."))))
+            (check-true "system-prompt injects into --no-tools prompt"
+                        (str-contains? p-notools "Check every syscall.")))))
       (handle-exceptions _ #f (delete-file mem)))))
 
 (printf "\nTests completed: ~A passed, ~A failed\n" *tests-passed* *tests-failed*)

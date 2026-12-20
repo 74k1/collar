@@ -1554,7 +1554,8 @@
                 1)
               (let* ((sys-prompt (build-system-prompt (ss-shell-name ss) (ss-transcript-path ss)
                                                       (ss-proto ss) (cfg-no-tools? cfg)
-                                                      (cfg-default-memory cfg)))
+                                                      (cfg-default-memory cfg)
+                                                      (cfg-system-prompt cfg)))
                      (req (prov-build-request (ss-proto ss) (ss-model ss) sys-prompt
                                               (ss-items-vec ss) (ss-shell-name ss)
                                               provider: (ss-provider ss)

@@ -49,6 +49,9 @@
             # Optional Base16 theme (e.g. Stylix `config.lib.stylix.colors.withHashtag`):
             # base16 = { base00 = "#07060b"; ... base0F = "#b967ff"; };
 
+            # Optional immutable operator instructions (stored read-only in /nix/store):
+            systemPrompt = ./system.md;
+
             # Optional seed copied once to ~/.local/state/collar/memory.md on a fresh machine.
             # Supports <!-- if:nixos --> / <!-- if:not-nixos --> / <!-- else --> / <!-- endif -->.
             defaultMemory = ./memory.md;

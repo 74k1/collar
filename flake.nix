@@ -25,6 +25,7 @@
           collar = self.lib.mkCollar {
             inherit pkgs;
             aliases = [ "cl" "lsh" ];
+            systemPrompt = ./templates/collar/system.md;
             defaultMemory = ./templates/collar/memory.md;
             extraShellPackages = [ pkgs.difftastic ];
           };
@@ -73,6 +74,7 @@
             name = "fh";
             aliases = [ "f" ];
             shell = "nu";
+            systemPrompt = "Be brief.\n";
             defaultMemory = "<!-- if:nixos -->\nNixOS\n<!-- endif -->\nHello\n";
             extraShellPackages = [ pkgs.nushell ];
             settings = {
