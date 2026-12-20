@@ -3718,6 +3718,14 @@
   (let ((a (auth-get name)))
     (and a (string? (sexp-ref a 'key #f)) #t)))
 
+(define (provider-key-label name pc)
+  (let ((nonempty (lambda (k) (let ((v (sexp-ref pc k #f))) (and (string? v) (> (string-length v) 0) v)))))
+    (cond ((nonempty "apiKey")         "key")
+          ((nonempty "apiKeyFile")     "key file")
+          ((nonempty "apiKeyEnv")      => identity)
+          ((provider-stored-key? name) "key")
+          (else                        #f))))
+
 (define (provider-rows cfg)
   (let* ((saved (user-providers))
          (env-key? (lambda (var) (let ((k (cfg-secret-or-env cfg var))) (and k (> (string-length k) 0)))))
@@ -3755,8 +3763,9 @@
             (let ((name (car p)) (pc (cdr p)) (mine? (assoc (car p) saved)))
               (vector name
                       (lambda (cfg)
-                        (string-append (sexp-ref pc "api" "openai-chat") " · " (sexp-ref pc "baseUrl" "")
-                                       (if (provider-stored-key? name) " · key" "")))
+                        (let ((kl (provider-key-label name pc)))
+                          (string-append (sexp-ref pc "api" "openai-chat") " · " (sexp-ref pc "baseUrl" "")
+                                         (if kl (string-append " · " kl) ""))))
                       (lambda (ts dir)
                         (when (and mine? (= dir 0))
                           (set! *provider-form*
@@ -3798,20 +3807,22 @@
   (let* ((f *provider-form*)
          (field (vector-ref f 0))
          (editing (vector-ref f 5))
-         (stored? (and editing (provider-stored-key? editing)))
+         (prev (and editing (let ((p (assoc editing (user-providers)))) (and p (cdr p)))))
+         (key-src (and editing (provider-key-label editing (or prev '()))))
          (key (vector-ref f 4))
          (shown (vector (vector-ref f 1)
                         (if (= field 1) (string-append "‹ " (vector-ref f 2) " ›") (vector-ref f 2))
                         (vector-ref f 3)
                         (cond ((> (string-length key) 0) (str-repeat "•" (string-length key)))
                               ((= field 3) "")
-                              (stored? "stored")
+                              ((equal? key-src "key") "stored")
+                              (key-src key-src)
                               (else "none"))))
          (help (vector "The name /models and --provider use"
                        "Left and Right choose the API the server speaks"
                        "The URL the API paths go under, such as https://host/v1"
-                       (if stored?
-                           "Stored in auth.sexp, not config.sexp. Empty keeps the stored key"
+                       (if key-src
+                           "Stored in auth.sexp, not config.sexp. Empty keeps the current key"
                            "Stored in auth.sexp, not config.sexp. Empty: no key, as for a local server")))
          (row (lambda (i label)
                 (let ((on? (= i field)))
@@ -3862,8 +3873,11 @@
          (renamed? (and old (not (string=? old name))))
          (ups (user-providers))
          (prev (if old (cdr (or (assoc old ups) (cons old '()))) '()))
+         (drop-keys (if (> (string-length key) 0)
+                        '("api" "baseUrl" "apiKey" "apiKeyFile" "apiKeyEnv")
+                        '("api" "baseUrl")))
          (entry (cons name (append `(("api" . ,(vector-ref f 2)) ("baseUrl" . ,(vector-ref f 3)))
-                                   (filter (lambda (kv) (not (member (car kv) '("api" "baseUrl")))) prev))))
+                                   (filter (lambda (kv) (not (member (car kv) drop-keys))) prev))))
          (next (if (and old (assoc old ups))
                    (map (lambda (p) (if (equal? (car p) old) entry p)) ups)
                    (append ups (list entry)))))
@@ -3874,6 +3888,13 @@
             ((and renamed? (provider-stored-key? old)) (auth-save! name (auth-get old))))
       (when (and renamed? (auth-get old)) (auth-delete! old))
       (cfg-providers-set! cfg (layered-providers))
+      (when (and renamed? (equal? (cfg-provider cfg) old))
+        (cfg-provider-set! cfg name))
+      (when (and (ts-session ts)
+                 (eq? (ts-phase ts) 'idle)
+                 (or (equal? (cfg-provider cfg) name)
+                     (equal? (ss-provider (ts-session ts)) (or old name))))
+        (session-refresh-endpoint! (ts-session ts) cfg))
       (set! *provider-form* #f))))
 
 (define (provider-delete! ts name)

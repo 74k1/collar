@@ -2108,6 +2108,36 @@
     (check-true "a rename moves the entry" (and (assoc "box" (user-providers)) (not (assoc "local" (user-providers)))))
     (check-equal "a rename moves the key" (sexp-ref (auth-get "box") 'key #f) "sk-local")
     (check-true "a rename leaves no key under the old name" (not (auth-get "local")))
+    ;; editing a provider that had apiKeyFile/apiKeyEnv replaces them when a new key is saved,
+    ;; and refreshes an active session immediately
+    (let ((kf (make-pathname *test-tmp* "old-box.key")))
+      (write-file-atomic! kf "sk-old-file\n" #o600)
+      (set-environment-variable! "TEST_BOX_ENV_KEY" "sk-old-env")
+      (save-user-providers!
+       (list `("box" ("api" . "openai-chat") ("baseUrl" . "http://127.0.0.1:8080/v1")
+               ("apiKeyFile" . ,kf) ("apiKeyEnv" . "TEST_BOX_ENV_KEY") ("models" "m1"))))
+      (cfg-providers-set! cfg (layered-providers))
+      (cfg-provider-set! cfg "box")
+      (let ((ss (tui-ensure-session! ts)))
+        (session-refresh-endpoint! ss cfg)
+        (check-equal "before edit, active session uses apiKeyFile" (ss-api-key ss) "sk-old-file")
+        (go! "box")
+        (press! 'enter)
+        (for-each press! '(enter enter enter))
+        (type! "sk-new-auth")
+        (press! 'enter)
+        (let ((saved-box (cdr (assoc "box" (user-providers)))))
+          (check-equal "saving a new key drops apiKeyFile and apiKeyEnv while keeping models"
+                       (list (sexp-ref saved-box "apiKeyFile" #f)
+                             (sexp-ref saved-box "apiKeyEnv" #f)
+                             (sexp-ref saved-box "models" #f))
+                       '(#f #f ("m1"))))
+        (check-equal "active session refreshes to the new auth.sexp key immediately"
+                     (ss-api-key ss) "sk-new-auth"))
+      (ts-session-set! ts #f)
+      (cfg-provider-set! cfg #f)
+      (unset-environment-variable! "TEST_BOX_ENV_KEY")
+      (delete-file kf))
     ;; delete takes two presses of Delete
     (go! "box")
     (press! 'delete)
