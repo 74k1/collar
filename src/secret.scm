@@ -214,7 +214,7 @@
                                      ;; On Linux, read() on a FIFO opened O_RDONLY|O_NONBLOCK with zero writers returns 0 (EOF) immediately!
                                      ;; Keep polling until we receive the status prefix byte or deadline expires.
                                      (if got-any?
-                                         (let ((payload (apply string-append (reverse chunks))))
+                                         (let ((payload (string-concat-rev chunks)))
                                            (cleanup! rfd)
                                            (if (and (> (string-length payload) 0)
                                                     (char=? (string-ref payload 0) #\1))
@@ -233,7 +233,7 @@
                                          (begin (sys-poll fds evs revs 1 100) (wait chunks got-any?))))
                                     (else
                                      (let* ((acc (cons c chunks))
-                                            (all (apply string-append (reverse acc))))
+                                            (all (string-concat-rev acc)))
                                        ;; Protocol: "1<secret>\n" or "0\n"
                                        (if (str-contains? all "\n")
                                            (let* ((nl (str-index-of all "\n"))

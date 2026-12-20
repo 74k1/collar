@@ -685,12 +685,12 @@
                      (string-append "header = \"Authorization: Bearer " (curl-escape-cfg-val api-key) "\"\n")
                      ""))))
              (extra-hdr-str
-              (apply string-append
-                     (map (lambda (kv)
-                            (string-append "header = \""
-                                           (curl-escape-cfg-val (car kv)) ": "
-                                           (curl-escape-cfg-val (cdr kv)) "\"\n"))
-                          extra-headers)))
+              (string-concat
+               (map (lambda (kv)
+                      (string-append "header = \""
+                                     (curl-escape-cfg-val (car kv)) ": "
+                                     (curl-escape-cfg-val (cdr kv)) "\"\n"))
+                    extra-headers)))
              (cfg-text
               (string-append
                "url = \"" (curl-escape-cfg-val url) "\"\n"
@@ -1221,7 +1221,7 @@
   (let* ((status (ps-http-status ps))
          (reason (ps-stop-reason ps))
          (cs (ps-claude-state ps))
-         (text (apply string-append (reverse (ps-text-acc ps))))
+         (text (string-concat-rev (ps-text-acc ps)))
          (raw (str-join (reverse (ps-raw-acc ps)) "\n"))
          (err (cond
                 ((and cs (cs-error cs))
@@ -1257,8 +1257,8 @@
                             (and (string? data) (> (string-length data) 0)
                                  `(("type" . "redacted_thinking") ("data" . ,data)))))
                          ((eq? (vector-ref v 0) 'thinking)
-                          (let ((txt (apply string-append (reverse (vector-ref v 1))))
-                                (sig (apply string-append (reverse (vector-ref v 2)))))
+                          (let ((txt (string-concat-rev (vector-ref v 1)))
+                                (sig (string-concat-rev (vector-ref v 2))))
                             (and (> (string-length sig) 0)
                                  `(("type" . "thinking")
                                    ("thinking" . ,txt)
@@ -1272,7 +1272,7 @@
                                       s
                                       (string-append "call_" (number->string (car entry))))))
                             (name (vector-ref v 1))
-                            (raw (apply string-append (reverse (vector-ref v 2))))
+                            (raw (string-concat-rev (vector-ref v 2)))
                             (parsed (let ((p (json-parse-safe raw)))
                                       (if (and p (json-object? p)) p '()))))
                        (vector id name parsed raw)))
@@ -1281,7 +1281,7 @@
       (status          . ,status)
       (error           . ,err)
       (text            . ,text)
-      (thinking        . ,(apply string-append (reverse (ps-thinking-acc ps))))
+      (thinking        . ,(string-concat-rev (ps-thinking-acc ps)))
       (thinking-blocks . ,tblocks)
       (tool-calls      . ,tcs)
       (usage           . ,(vector (ps-in-tok ps) (ps-cached-tok ps) (ps-out-tok ps))))))
@@ -1441,7 +1441,7 @@
                    (sz (string->number sz-str 16)))
               (cond
                 ((not sz) #f)
-                ((= sz 0) (apply string-append (reverse acc)))
+                ((= sz 0) (string-concat-rev acc))
                 ((> (+ eol 2 sz 2) len) #f)
                 (else (loop (+ eol 2 sz 2)
                             (cons (substring raw (+ eol 2) (+ eol 2 sz)) acc))))))))))
@@ -1496,7 +1496,7 @@
                 (chunked?
                  (let cloop ((chunks (if (> (string-length body0) 0) (list body0) '()))
                              (tot (string-length body0)))
-                   (let* ((joined (apply string-append (reverse chunks)))
+                   (let* ((joined (string-concat-rev chunks))
                           (dec (decode-chunked-body joined)))
                      (cond
                        (dec (vector method path hdrs dec))
@@ -1510,11 +1510,11 @@
                  (let body-loop ((chunks (if (> (string-length body0) 0) (list body0) '()))
                                  (tot (string-length body0)))
                    (if (>= tot clen)
-                       (let ((full (apply string-append (reverse chunks))))
+                       (let ((full (string-concat-rev chunks)))
                          (vector method path hdrs (substring full 0 clen)))
                        (let ((ch (read-chunk)))
                          (if (or (not ch) (eq? ch 'eof))
-                             (vector method path hdrs (apply string-append (reverse chunks)))
+                             (vector method path hdrs (string-concat-rev chunks))
                              (body-loop (cons ch chunks) (+ tot (string-length ch)))))))))))))))
 
 ;; Parse HTTP/1.1 response status + headers from curl -i output, skipping any 1xx interim headers.
@@ -1598,9 +1598,9 @@
                                      hdrs))
                    (head-str (string-append
                               status-line "\r\n"
-                              (apply string-append
-                                     (map (lambda (kv) (string-append (car kv) ": " (cdr kv) "\r\n"))
-                                          fwd-hdrs))
+                              (string-concat
+                               (map (lambda (kv) (string-append (car kv) ": " (cdr kv) "\r\n"))
+                                    fwd-hdrs))
                               (if no-body? "" "transfer-encoding: chunked\r\n")
                               "connection: close\r\n\r\n")))
               (vector-set! st 6 no-body?)
@@ -1725,12 +1725,12 @@
                                                      (cfg-str (string-append
                                                                "url = \"" (curl-escape-cfg-val (string-append origin up-path)) "\"\n"
                                                                "header = \"Expect:\"\n"
-                                                               (apply string-append
-                                                                      (map (lambda (kv)
-                                                                             (string-append "header = \""
-                                                                                            (curl-escape-cfg-val (car kv)) ": "
-                                                                                            (curl-escape-cfg-val (cdr kv)) "\"\n"))
-                                                                           fwd-hdrs)))))
+                                                               (string-concat
+                                                                (map (lambda (kv)
+                                                                       (string-append "header = \""
+                                                                                      (curl-escape-cfg-val (car kv)) ": "
+                                                                                      (curl-escape-cfg-val (cdr kv)) "\"\n"))
+                                                                     fwd-hdrs)))))
                                                 (write-file-atomic! cfg-p cfg-str #o600)
                                                 (when (> (string-length rewritten) 0)
                                                   (write-file-atomic! req-p rewritten #o600))

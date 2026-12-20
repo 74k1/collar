@@ -67,7 +67,7 @@
         (else
          (let loop ((j i) (acc (if (> i 0) (list (substring s 0 i)) '())))
            (if (>= j len)
-               (apply string-append (reverse acc))
+               (string-concat-rev acc)
                (let* ((c (string-ref s j))
                       (b (char->integer c)))
                  (if (safe-byte? b)
@@ -430,11 +430,11 @@
   (let* ((rw (visible-width right-str))
          (sw (visible-width sep))
          (wide (lambda (segs)
-                 (+ (apply + (map (lambda (s) (visible-width (vector-ref s 1))) segs))
+                 (+ (list-sum (map (lambda (s) (visible-width (vector-ref s 1))) segs))
                     (* sw (max 0 (- (length segs) 1)))
                     2 rw)))
          (kept (let loop ((segs left))
-                 (let ((worst (if (null? segs) 0 (apply max (map (lambda (s) (vector-ref s 0)) segs))))
+                 (let ((worst (if (null? segs) 0 (list-max (map (lambda (s) (vector-ref s 0)) segs) 0)))
                        (over (- (wide segs) width)))
                    (if (or (<= over 0) (= worst 0))
                        segs
@@ -505,7 +505,7 @@
          (pfx-w (visible-width head-prefix)))
     (let loop ((ts tab-labels) (i 0) (col pfx-w) (parts (list head-prefix)) (act-col 0) (act-w 0))
       (if (null? ts)
-          (let* ((row1 (truncate-to-width (apply string-append (reverse parts)) width "…"))
+          (let* ((row1 (truncate-to-width (string-concat-rev parts) width "…"))
                  (under (if (> act-w 0)
                             (string-append (make-string act-col #\space)
                                            (theme-fg 'accent (str-repeat "─" act-w)))
@@ -588,9 +588,9 @@
 (define (display-safe-text s)
   (let ((len (string-length s)))
     (let loop ((i 0) (line '()) (acc '()))
-      (define (line-so-far) (apply string-append (reverse line)))
+      (define (line-so-far) (string-concat-rev line))
       (if (>= i len)
-          (apply string-append (reverse (cons (line-so-far) acc)))
+          (string-concat-rev (cons (line-so-far) acc))
           (let ((b (char->integer (string-ref s i))))
             (cond
               ((= b 10) (loop (+ i 1) '() (cons "\n" (cons (line-so-far) acc))))
@@ -711,7 +711,7 @@
     (let loop ((i 0) (start 0) (acc '()))
       (cond
         ((>= i len)
-         (apply string-append ground (reverse (cons "\x1b[0m" (cons (substring line start len) acc)))))
+         (string-append ground (string-concat-rev (cons "\x1b[0m" (cons (substring line start len) acc)))))
         ((= (char->integer (string-ref line i)) 27)
          (let* ((end (min len (or (ansi-seq-end line i) (+ i 1))))
                 (seq (substring line i end)))
@@ -998,7 +998,7 @@
   (let* ((with (lambda (st) (length (filter (lambda (it) (eq? (vector-ref it 5) st)) tools))))
          (failed (with 'error))
          (skipped (with 'skipped))
-         (ms (apply + (map (lambda (it) (or (vector-ref it 9) 0)) tools)))
+         (ms (list-sum (map (lambda (it) (or (vector-ref it 9) 0)) tools)))
          (count (lambda (n unit) (theme-fg 'muted (string-append (number->string n) " " unit (if (= n 1) "" "s")))))
          (left (string-append
                 (gutter (if open? 'open 'shut))
@@ -1089,7 +1089,7 @@
          (start (max 0 (min (- idx (quotient max-vis 2)) (max 0 (- cnt max-vis)))))
          (end (min cnt (+ start max-vis)))
          (vis (take (drop shown start) (max 0 (- end start))))
-         (lbl-w (min (max 12 (if (null? vis) 12 (apply max (map (lambda (c) (visible-width (vector-ref c 1))) vis))))
+         (lbl-w (min (max 12 (if (null? vis) 12 (list-max (map (lambda (c) (visible-width (vector-ref c 1))) vis) 12)))
                      (max 10 (quotient inner 2))))
          (q (pk-query pk))
          (qline (string-append " " (acc "┃ ")
@@ -1335,9 +1335,9 @@
          (vis (take (drop shown start) (max 0 (- end start))))
          (key (lambda (m) (model-key (me-provider m) (me-id m))))
          (vis-models (filter vector? vis))
-         (id-w (min (max 12 (if (null? vis-models) 12 (apply max (map (lambda (m) (visible-width (me-id m))) vis-models))))
+         (id-w (min (max 12 (if (null? vis-models) 12 (list-max (map (lambda (m) (visible-width (me-id m))) vis-models) 12)))
                     (max 10 (quotient inner 2))))
-         (prov-w (if (null? vis-models) 4 (apply max (map (lambda (m) (visible-width (me-provider m))) vis-models))))
+         (prov-w (if (null? vis-models) 4 (list-max (map (lambda (m) (visible-width (me-provider m))) vis-models) 4)))
          (grouped? (eq? (mp-sort-by mp) 'provider))
          (now-s (now-epoch))
          (ago (lambda (m)
@@ -1637,7 +1637,7 @@
            (old (filter-map (lambda (l) (let ((v (json-parse-safe l))) (and (string? v) v))) lines)))
       (when (and body (> (string-length body) 262144))
         (handle-exceptions _ #f
-          (write-file-atomic! path (apply string-append (map (lambda (s) (string-append (json->string s) "\n")) old))
+          (write-file-atomic! path (string-concat (map (lambda (s) (string-append (json->string s) "\n")) old))
                               #o600)))
       (ed-history-set! ed (let ((all (append (ed-history ed) (reverse old))))
                             (take all (min 100 (length all))))))))
@@ -1745,27 +1745,29 @@
                (rows '())
                (cur-row 0)
                (cur-col 0))
-          (let loop ((i 0) (row-str "") (row-w 0) (row-idx 0) (placed? #f))
+          (let loop ((i 0) (row-acc '()) (row-w 0) (row-idx 0) (placed? #f))
             (cond
               ((>= i len)
                (let* ((need-cur? (and (not placed?) (= cur len)))
-                      (final-row (if (and need-cur? (not show-hw-cursor?))
-                                     (string-append row-str "\x1b[7m \x1b[27m")
-                                     row-str)))
+                      (final-row (string-concat-rev
+                                  (if (and need-cur? (not show-hw-cursor?))
+                                      (cons "\x1b[7m \x1b[27m" row-acc)
+                                      row-acc))))
                  (when need-cur?
                    (set! cur-row row-idx)
                    (set! cur-col row-w))
                  (set! rows (reverse (cons final-row rows)))))
               ((char=? (string-ref text i) #\newline)
                (let* ((at-cur? (= i cur))
-                      (final-row (if (and at-cur? (not show-hw-cursor?))
-                                     (string-append row-str "\x1b[7m \x1b[27m")
-                                     row-str)))
+                      (final-row (string-concat-rev
+                                  (if (and at-cur? (not show-hw-cursor?))
+                                      (cons "\x1b[7m \x1b[27m" row-acc)
+                                      row-acc))))
                  (when at-cur?
                    (set! cur-row row-idx)
                    (set! cur-col row-w))
                  (set! rows (cons final-row rows))
-                 (loop (+ i 1) "" 0 (+ row-idx 1) (or placed? at-cur?))))
+                 (loop (+ i 1) '() 0 (+ row-idx 1) (or placed? at-cur?))))
               (else
                (receive (cp next) (utf8-decode-at text i)
                  (let* ((label (and pill-label (pill-char? cp) (pill-label (substring text i next))))
@@ -1780,16 +1782,16 @@
                                   ch)))
                    (if (and (> (+ row-w cw) inner) (> row-w 0))
                        (begin
-                         (set! rows (cons row-str rows))
+                         (set! rows (cons (string-concat-rev row-acc) rows))
                          (when at-cur?
                            (set! cur-row (+ row-idx 1))
                            (set! cur-col 0))
-                         (loop next disp cw (+ row-idx 1) (or placed? at-cur?)))
+                         (loop next (list disp) cw (+ row-idx 1) (or placed? at-cur?)))
                        (begin
                          (when at-cur?
                            (set! cur-row row-idx)
                            (set! cur-col row-w))
-                         (loop next (string-append row-str disp) (+ row-w cw) row-idx (or placed? at-cur?)))))))))
+                         (loop next (cons disp row-acc) (+ row-w cw) row-idx (or placed? at-cur?)))))))))
           (let* ((tot (length rows))
                  (st (max 0 (min (ed-scroll-top ed) (max 0 (- tot max-vis)))))
                  (st2 (cond ((< cur-row st) cur-row)
@@ -1828,7 +1830,7 @@
                   flash-msg flash-until-ms
                   ctrl-c-ms
                   ;; Agent runtime state
-                  session last-dir phase stream pending-tcs tool-job tool-results reverted-once?
+                  session last-dir phase stream stream-sync pending-tcs tool-job tool-results reverted-once?
                   ;; Spinner state
                   sp-interval sp-frames sp-frame-idx sp-next-ms sp-label turn-start-ms
                   ;; Input decoder state
@@ -1885,6 +1887,7 @@
   (last-dir           ts-last-dir           ts-last-dir-set!)
   (phase              ts-phase              ts-phase-set!) ;; 'idle | 'streaming | 'tool
   (stream             ts-stream             ts-stream-set!)
+  (stream-sync        ts-stream-sync        ts-stream-sync-set!)  ;; #f | #(asst text-dirty? think-dirty? next-ms)
   (pending-tcs        ts-pending-tcs        ts-pending-tcs-set!)
   (tool-job           ts-tool-job           ts-tool-job-set!)
   (tool-results       ts-tool-results       ts-tool-results-set!)
@@ -1947,7 +1950,7 @@
                   '() '()
                   #f 0
                   #f
-                  #f #f 'idle #f '() #f '() #f
+                  #f #f 'idle #f #f '() #f '() #f
                   80 #("⣾" "⣽" "⣻" "⢿" "⡿" "⣟" "⣯" "⣷") 0 0 "Thinking..." (now-ms)
                   "" #f "" #f
                   #f 0 0 #f #t #f
@@ -1966,7 +1969,7 @@
          (live (filter (lambda (n) (> (vector-ref n 0) now)) all)))
     (unless (= (length live) (length all)) (ts-dirty?-set! ts #t))
     (ts-flash-msg-set! ts (and (pair? live) live))
-    (ts-flash-until-ms-set! ts (and (pair? live) (apply min (map (lambda (n) (vector-ref n 0)) live))))))
+    (ts-flash-until-ms-set! ts (and (pair? live) (list-min (map (lambda (n) (vector-ref n 0)) live))))))
 
 (define (tui-flash! ts msg #!optional (dur-ms 1600) (bad? #f))
   (ts-flash-msg-set! ts (cons (vector (+ (now-ms) dur-ms) msg bad?)
@@ -2264,7 +2267,7 @@
          (label-of (lambda (m)
                      (let ((nm (meta-str m "name")))
                        (terminal-label (if (string=? nm "") (meta-str m "id") nm)))))
-         (lbl-w (min (max 14 (if (null? vis) 14 (apply max (map (lambda (e) (visible-width (label-of (cdr e)))) vis))))
+         (lbl-w (min (max 14 (if (null? vis) 14 (list-max (map (lambda (e) (visible-width (label-of (cdr e)))) vis) 14)))
                      (max 12 (quotient inner 2))))
          (rows
           (if (= cnt 0)
@@ -2955,7 +2958,7 @@
          (vis (max 1 (min n max-rows)))
          (start (max 0 (min (- idx (quotient vis 2)) (- n vis))))
          (label (lambda (e) (if (string=? (cadr e) "") (car e) (string-append (car e) " " (cadr e)))))
-         (name-w (apply max (map (lambda (e) (string-length (label e))) matches))))
+         (name-w (list-max (map (lambda (e) (string-length (label e))) matches) 0)))
     (let loop ((es (take (drop matches start) vis)) (i start) (acc '()))
       (if (null? es)
           (reverse acc)
@@ -3360,7 +3363,7 @@
   (let ((len (string-length text)))
     (let loop ((i 0) (from 0) (acc '()))
       (if (>= i len)
-          (if (null? acc) text (apply string-append (reverse (cons (substring text from len) acc))))
+          (if (null? acc) text (string-concat-rev (cons (substring text from len) acc)))
           (receive (cp next) (utf8-decode-at text i)
             (let ((e (and (pill-char? cp) (tui-pill ts (substring text i next)))))
               (if (not e)
@@ -3628,7 +3631,7 @@
          (idx (max 0 (min (cdr st) (- n 1))))
          (cur (and (> n 0) (list-ref shown idx)))
          (dim (lambda (s) (theme-fg 'dim s)))
-         (label-w (apply max 0 (map (lambda (tr) (string-length (vector-ref (cdr tr) 0))) shown)))
+         (label-w (list-max (map (lambda (tr) (string-length (vector-ref (cdr tr) 0))) shown) 0))
          (desc (cond ((not cur) "")
                      ((and *provider-delete* (equal? *provider-delete* (vector-ref (cdr cur) 0)))
                       (string-append "Delete again deletes " *provider-delete* " and its stored key"))
@@ -4682,6 +4685,7 @@
           (model-used! (ss-provider ss) (ss-model ss))
           ;; Add streaming assistant placeholder item
           (let* ((asst (vector 'assistant "" "" (ts-sp-label ts)))
+                 (sync (vector asst #f #f 0))
                  (sys-p (build-system-prompt (ss-shell-name ss) (ss-transcript-path ss) (ss-proto ss)))
                  (req (prov-build-request (ss-proto ss) (ss-model ss) sys-p
                                           (ss-items-vec ss) (ss-shell-name ss)
@@ -4699,17 +4703,16 @@
                          extra-headers: (ss-extra-headers ss)
                          on-text: (lambda (d)
                                     (tui-run-delta! ts d)
-                                    (vector-set! asst 1 (string-append (vector-ref asst 1) d))
-                                    (ts-dirty?-set! ts #t))
+                                    (vector-set! sync 1 #t))
                          on-thinking: (lambda (d)
                                         (tui-run-delta! ts d)
-                                        (vector-set! asst 2 (string-append (vector-ref asst 2) d))
-                                        (ts-dirty?-set! ts #t))))))
+                                        (vector-set! sync 2 #t))))))
               (when ps
                 (vector-set! (ts-run ts) 5 (now-ms))
                 (tui-append-item! ts asst)
                 (tui-pin-changes-at-end! ts)
                 (ts-stream-set! ts ps)
+                (ts-stream-sync-set! ts sync)
                 (ts-phase-set! ts 'streaming))))))))
 
 (define (tui-deliver-steering! ts)
@@ -4786,8 +4789,10 @@
 
 (define (tui-cancel-active! ts #!optional (discard? #f))
   (when (ts-stream ts)
+    (tui-flush-stream! ts (ts-stream ts) (now-ms) #t)
     (prov-abort! (ts-stream ts))
-    (ts-stream-set! ts #f))
+    (ts-stream-set! ts #f)
+    (ts-stream-sync-set! ts #f))
   (when (ts-askpass ts)
     (tui-askpass-answer! (ts-askpass ts) #f "")
     (ts-askpass-set! ts #f))
@@ -6884,11 +6889,49 @@
       (add-deadline! (+ now 100)))
     (when (ts-login-session ts)
       (add-deadline! (+ now 200)))
+    (when (ts-stream-sync ts)
+      (let ((sync (ts-stream-sync ts)))
+        (when (or (vector-ref sync 1) (vector-ref sync 2))
+          (add-deadline! (vector-ref sync 3)))))
     (when (ts-tool-job ts)
-      (add-deadline! (min (+ now 100) (sj-deadline-ms (car (ts-tool-job ts))))))
+      (let ((sj (car (ts-tool-job ts))))
+        (add-deadline! (min (+ now 100) (sj-deadline-ms sj)))
+        (unless (= (sj-total-bytes sj) (sj-shown-bytes sj))
+          (add-deadline! (+ (sj-shown-ms sj) 60)))))
     (when (ts-user-job ts)
-      (add-deadline! (min (+ now 100) (sj-deadline-ms (vector-ref (ts-user-job ts) 0)))))
+      (let ((sj (vector-ref (ts-user-job ts) 0)))
+        (add-deadline! (min (+ now 100) (sj-deadline-ms sj)))
+        (unless (= (sj-total-bytes sj) (sj-shown-bytes sj))
+          (add-deadline! (+ (sj-shown-ms sj) 60)))))
     (if best (max 5 best) -1)))
+
+;; Materialize streamed deltas from prov-stream accumulators at ~30 Hz (and on EOF),
+;; avoiding O(N^2) string-append and per-token Markdown re-renders.
+(define (tui-flush-stream! ts ps now force?)
+  (let ((sync (ts-stream-sync ts)))
+    (when (and sync
+               (or (vector-ref sync 1) (vector-ref sync 2))
+               (or force? (>= now (vector-ref sync 3))))
+      (let ((asst (vector-ref sync 0)))
+        (when (vector-ref sync 1)
+          (vector-set! asst 1 (string-concat-rev (ps-text-acc ps)))
+          (vector-set! sync 1 #f))
+        (when (vector-ref sync 2)
+          (vector-set! asst 2 (string-concat-rev (ps-thinking-acc ps)))
+          (vector-set! sync 2 #f))
+        (vector-set! sync 3 (+ now 33))
+        (ts-dirty?-set! ts #t)))))
+
+;; Format live shell output only when new bytes arrived (throttled ~16 Hz) or on exit,
+;; so quiet/long-running commands keep *row-cache* warm across spinner ticks.
+(define (tui-pump-shown-output! ts sj it done? now)
+  (when (or done?
+            (and (not (= (sj-total-bytes sj) (sj-shown-bytes sj)))
+                 (>= now (+ (sj-shown-ms sj) 60))))
+    (vector-set! it 6 (tui-shown-output ts sj))
+    (sj-shown-bytes-set! sj (sj-total-bytes sj))
+    (sj-shown-ms-set! sj now)
+    (ts-dirty?-set! ts #t)))
 
 (define (tui-tick-async! ts)
   (let ((now (now-ms)))
@@ -6963,11 +7006,14 @@
             (tui-flash! ts (string-append "logged in · " (ls-provider ls)) 2200)))))
     ;; Active LLM stream
     (when (and (eq? (ts-phase ts) 'streaming) (ts-stream ts))
-      (let ((ps (ts-stream ts)))
-        (when (prov-pump! ps)
+      (let* ((ps (ts-stream ts))
+             (done? (prov-pump! ps)))
+        (tui-flush-stream! ts ps now done?)
+        (when done?
           (let* ((res (prov-stream-result ps))
                  (ss (ts-session ts)))
             (ts-stream-set! ts #f)
+            (ts-stream-sync-set! ts #f)
             (session-record-usage! ss res)
             (cond
               ;; HTTP 400 rollback on edited transcript
@@ -7019,8 +7065,7 @@
       (let* ((sj (car (ts-tool-job ts)))
              (it (cdr (ts-tool-job ts)))
              (done? (shell-job-pump! sj)))
-        (vector-set! it 6 (tui-shown-output ts sj))
-        (ts-dirty?-set! ts #t)
+        (tui-pump-shown-output! ts sj it done? now)
         (when done?
           (let* ((ss (ts-session ts))
                  (code (or (sj-exit-code sj) 0))
@@ -7043,8 +7088,7 @@
       (let* ((sj (vector-ref (ts-user-job ts) 0))
              (it (vector-ref (ts-user-job ts) 1))
              (done? (shell-job-pump! sj)))
-        (vector-set! it 6 (tui-shown-output ts sj))
-        (ts-dirty?-set! ts #t)
+        (tui-pump-shown-output! ts sj it done? now)
         (when done? (tui-finish-user-job! ts))))
     (tui-changes-tick! ts)
     (tui-asks-tick! ts now)

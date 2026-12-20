@@ -68,8 +68,23 @@
 (define (append-map fn lst)
   (let loop ((xs lst) (acc '()))
     (if (null? xs)
-        (apply append (reverse acc))
-        (loop (cdr xs) (cons (fn (car xs)) acc)))))
+        (reverse acc)
+        (let push ((ys (fn (car xs))) (a acc))
+          (if (null? ys)
+              (loop (cdr xs) a)
+              (push (cdr ys) (cons (car ys) a)))))))
+
+(define (list-sum lst)
+  (let loop ((xs lst) (acc 0))
+    (if (null? xs) acc (loop (cdr xs) (+ acc (car xs))))))
+
+(define (list-max lst default)
+  (let loop ((xs lst) (best default))
+    (if (null? xs) best (loop (cdr xs) (if (> (car xs) best) (car xs) best)))))
+
+(define (list-min lst)
+  (let loop ((xs (cdr lst)) (best (car lst)))
+    (if (null? xs) best (loop (cdr xs) (if (< (car xs) best) (car xs) best)))))
 
 (define (make-list n val)
   (let loop ((k n) (acc '()))
@@ -159,7 +174,7 @@
       ""
       (let loop ((xs (cdr lst)) (acc (list (car lst))))
         (if (null? xs)
-            (apply string-append (reverse acc))
+            (string-concat-rev acc)
             (loop (cdr xs) (cons (car xs) (cons sep acc)))))))
 
 (define (str-prefix? prefix str)
@@ -218,7 +233,9 @@
         (let loop ((pos 0) (acc '()))
           (let ((idx (str-index-of str from pos)))
             (if (not idx)
-                (apply string-append (reverse (cons (substring str pos) acc)))
+                (if (null? acc)
+                    str
+                    (string-concat-rev (cons (substring str pos) acc)))
                 (loop (+ idx flen)
                       (cons to (cons (substring str pos idx) acc)))))))))
 
@@ -265,8 +282,14 @@
 (define (str-repeat s n)
   (if (<= n 0)
       ""
-      (let loop ((k n) (acc '()))
-        (if (= k 0) (apply string-append acc) (loop (- k 1) (cons s acc))))))
+      (let ((slen (string-length s)))
+        (if (= slen 0)
+            ""
+            (let* ((total (* slen n))
+                   (out (make-string total)))
+              (do ((k 0 (+ k 1)) (pos 0 (+ pos slen)))
+                  ((= k n) out)
+                (string-copy-into! out pos total s slen)))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; UTF-8 decoding & encoding (strings in CHICKEN 5 are raw UTF-8 byte strings)
@@ -376,7 +399,7 @@
   (let ((len (string-length str)))
     (let loop ((i 0) (acc '()))
       (if (>= i len)
-          (apply string-append (reverse acc))
+          (string-concat-rev acc)
           (let ((end (ansi-seq-end str i)))
             (if end
                 (loop end acc)
@@ -398,7 +421,7 @@
                 (let ((clean (strip-terminal-sequences s)))
                   (let loop ((j 0) (out '()))
                     (if (>= j (string-length clean))
-                        (apply string-append (reverse out))
+                        (string-concat-rev out)
                         (receive (cp next) (utf8-decode-at clean j)
                           (loop next (cons (if (or (< cp 32) (<= 127 cp 159))
                                                " "
@@ -423,7 +446,7 @@
             (end-col (+ start-col max-cols)))
         (let loop ((i 0) (col 0) (active "") (started? #f) (acc '()))
           (if (>= i len)
-              (let ((body (apply string-append (reverse acc))))
+              (let ((body (string-concat-rev acc)))
                 (if (and started? (not (string=? active "")))
                     (string-append body "\x1b[0m")
                     body))
@@ -443,12 +466,12 @@
                           ((and (= cw 0) (not started?))
                            (loop next col active started? acc))
                           ((>= col end-col)
-                           (let ((body (apply string-append (reverse acc))))
+                           (let ((body (string-concat-rev acc)))
                              (if (and started? (not (string=? active "")))
                                  (string-append body "\x1b[0m")
                                  body)))
                           ((and strict? (> (+ col cw) end-col))
-                           (let ((body (apply string-append (reverse acc))))
+                           (let ((body (string-concat-rev acc)))
                              (if (and started? (not (string=? active "")))
                                  (string-append body "\x1b[0m")
                                  body)))
@@ -779,7 +802,7 @@
         (let ((c (string-ref str p)))
           (cond
             ((char=? c #\")
-             (values (apply string-append (reverse acc)) (+ p 1)))
+             (values (string-concat-rev acc) (+ p 1)))
             ((char=? c #\\)
              (when (>= (+ p 1) len) (error "json-parse: unterminated escape"))
              (let ((e (string-ref str (+ p 1))))

@@ -142,7 +142,7 @@
                                    "q=2,m=" (if (< j n) "1" "0") ";" (substring b64 i j) "\x1b\\")))
         (if (< j n)
             (loop j (cons chunk acc))
-            (apply string-append (reverse (cons chunk acc))))))))
+            (string-concat-rev (cons chunk acc)))))))
 
 ;; Image `id` placed as a box of cols x rows for placeholder cells to show. The same
 ;; image and placement number replace the box an earlier size had.

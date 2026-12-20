@@ -1288,7 +1288,7 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
   (let loop ((acc '()))
     (let ((s (read-string 65536 (current-input-port))))
       (if (or (eof-object? s) (string=? s ""))
-          (apply string-append (reverse acc))
+          (string-concat-rev acc)
           (loop (cons s acc))))))
 
 (define (tty-enter-raw!)
@@ -1669,6 +1669,51 @@ static const char *COLLAR_DEFAULT_BASH_fn(void) { return COLLAR_DEFAULT_BASH; }
       for (long i = 0; i < len; i++) { h ^= p[i]; h *= 0x01000193u; }
       C_return(h);")
    str (string-length str)))
+
+;; Copy `len` bytes from `src` into `dst` starting at `dst-off`.
+;; Bounds are checked in C before memcpy.
+(define string-copy-into!
+  (foreign-lambda* void ((scheme-object dst) (long dst_off) (long dst_len)
+                         (scheme-object src) (long src_len))
+    "if (src_len > 0 && dst_off >= 0 && dst_off + src_len <= dst_len) {
+       memcpy((char *)C_c_string(dst) + dst_off, C_c_string(src), (size_t)src_len);
+     }"))
+
+;; Concatenate a list of strings in O(N) time with one exact allocation.
+;; Avoids CHICKEN's `(apply string-append ...)` which pushes every element onto
+;; the temporary stack and triggers severe GC thrashing on long lists.
+(define (string-concat lst)
+  (cond
+    ((null? lst) "")
+    ((null? (cdr lst)) (car lst))
+    (else
+     (let* ((total (let sum ((xs lst) (n 0))
+                     (if (null? xs) n (sum (cdr xs) (+ n (string-length (car xs)))))))
+            (out (make-string total)))
+       (let fill ((xs lst) (pos 0))
+         (if (null? xs)
+             out
+             (let* ((s (car xs)) (slen (string-length s)))
+               (when (> slen 0)
+                 (string-copy-into! out pos total s slen))
+               (fill (cdr xs) (+ pos slen)))))))))
+
+;; Concatenate a reversed accumulator list of strings without allocating `(reverse lst)`.
+(define (string-concat-rev rlst)
+  (cond
+    ((null? rlst) "")
+    ((null? (cdr rlst)) (car rlst))
+    (else
+     (let* ((total (let sum ((xs rlst) (n 0))
+                     (if (null? xs) n (sum (cdr xs) (+ n (string-length (car xs)))))))
+            (out (make-string total)))
+       (let fill ((xs rlst) (pos total))
+         (if (null? xs)
+             out
+             (let* ((s (car xs)) (slen (string-length s)) (next (- pos slen)))
+               (when (> slen 0)
+                 (string-copy-into! out next total s slen))
+               (fill (cdr xs) next))))))))
 
 ;; Where `sub` begins in `str` at or after `start`, or -1. The caller bounds `start`.
 (define string-search-from

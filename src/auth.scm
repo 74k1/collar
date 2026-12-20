@@ -106,12 +106,12 @@
          (cfg-path (make-pathname dir (string-append tag ".cfg")))
          (body-path (and body (make-pathname dir (string-append tag ".body"))))
          (curl-bin (or (get-environment-variable "COLLAR_CURL") (sys-default-curl)))
-         (hdr-lines (apply string-append
-                           (map (lambda (kv)
-                                  (string-append "header = \""
-                                                 (auth-curl-esc (car kv)) ": "
-                                                 (auth-curl-esc (cdr kv)) "\"\n"))
-                                headers)))
+         (hdr-lines (string-concat
+                     (map (lambda (kv)
+                            (string-append "header = \""
+                                           (auth-curl-esc (car kv)) ": "
+                                           (auth-curl-esc (cdr kv)) "\"\n"))
+                          headers)))
          (cfg-text (string-append
                     "url = \"" (auth-curl-esc url) "\"\n"
                     hdr-lines
@@ -142,7 +142,7 @@
                          ((not c)
                           (fd-close! fd)
                           (proc-reap! pid)
-                          (let* ((raw (apply string-append (reverse chunks)))
+                          (let* ((raw (string-concat-rev chunks))
                                  (marker "\n__COLLAR_STATUS__:")
                                  (idx (str-last-index-of raw marker)))
                             (if idx
@@ -211,7 +211,7 @@
                       ((not c)
                        (fd-close! fd)
                        (proc-reap! pid)
-                       (let* ((raw (str-trim (apply string-append (reverse chunks))))
+                       (let* ((raw (str-trim (string-concat-rev chunks)))
                               (obj (json-parse-safe raw)))
                          (cond
                            ((not (and obj (json-object? obj)))
@@ -1062,12 +1062,12 @@
          (tag (string-append "cat-" prov "-" (number->string (sys-getpid)) "-" (number->string (now-ms))))
          (cfg-path (make-pathname dir (string-append tag ".cfg")))
          (curl-bin (or (get-environment-variable "COLLAR_CURL") (sys-default-curl)))
-         (hdr-lines (apply string-append
-                           (map (lambda (kv)
-                                  (string-append "header = \""
-                                                 (auth-curl-esc (car kv)) ": "
-                                                 (auth-curl-esc (cdr kv)) "\"\n"))
-                                headers)))
+         (hdr-lines (string-concat
+                     (map (lambda (kv)
+                            (string-append "header = \""
+                                           (auth-curl-esc (car kv)) ": "
+                                           (auth-curl-esc (cdr kv)) "\"\n"))
+                          headers)))
          (cfg-text (string-append "url = \"" (auth-curl-esc url) "\"\n" hdr-lines)))
     (mkdir-p-mode! dir #o700)
     (write-file-atomic! cfg-path cfg-text #o600)
@@ -1369,7 +1369,7 @@
                    (when (and (cj-cfg-path cj) (file-exists? (cj-cfg-path cj)))
                      (handle-exceptions _ #f (delete-file (cj-cfg-path cj))))
                    (cj-done?-set! cj #t)
-                   (apply string-append (reverse (cj-chunks cj))))
+                   (string-concat-rev (cj-chunks cj)))
                   ((string=? c "") #f)
                   ((>= (length (cj-chunks cj)) 4096)          ; 64 MB at most
                    (catalog-job-abort! cj)

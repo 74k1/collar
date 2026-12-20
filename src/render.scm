@@ -50,11 +50,14 @@
   (vector (quotient hex 65536) (modulo (quotient hex 256) 256) (modulo hex 256)))
 
 (define (base16-ints->palette hexes)
-  (apply append
-         (map (lambda (roles hex)
-                (let ((rgb (hex24->rgb hex)))
-                  (map (lambda (role) (cons role rgb)) roles)))
-              *palette-roles* hexes)))
+  (let loop ((rs *palette-roles*) (hs hexes) (acc '()))
+    (if (or (null? rs) (null? hs))
+        (reverse acc)
+        (let ((rgb (hex24->rgb (car hs))))
+          (let push ((roles (car rs)) (a acc))
+            (if (null? roles)
+                (loop (cdr rs) (cdr hs) a)
+                (push (cdr roles) (cons (cons (car roles) rgb) a))))))))
 
 (define (base16-hex->int s)
   (and (string? s)
@@ -177,7 +180,7 @@
                    (else #f)))
         (block (lambda (code) (string-append "\x1b[" code "m█"))))
     (string-append
-     (apply string-append
+     (string-concat
             (cond (pal (map (lambda (role)
                               (let ((c (cdr (assq role pal))))
                                 (block (string-append "38;2;" (number->string (vector-ref c 0)) ";"
@@ -282,18 +285,21 @@
   (if (or (not (string? bg-code)) (string=? bg-code ""))
       line
       (let ((len (string-length line)))
-        (let loop ((i 0) (acc (list bg-code)))
+        (let loop ((i 0) (start 0) (acc (list bg-code)))
           (if (>= i len)
-              (apply string-append (reverse acc))
-              (let ((esc-end (ansi-seq-end line i)))
-                (if esc-end
-                    (let ((seq (substring line i esc-end)))
-                      (if (or (string=? seq "\x1b[0m")
-                              (string=? seq "\x1b[m")
-                              (string=? seq "\x1b[49m"))
-                          (loop esc-end (cons bg-code (cons seq acc)))
-                          (loop esc-end (cons seq acc))))
-                    (loop (+ i 1) (cons (string (string-ref line i)) acc)))))))))
+              (string-concat-rev (if (< start len) (cons (substring line start len) acc) acc))
+              (if (= (char->integer (string-ref line i)) 27)
+                  (let ((esc-end (ansi-seq-end line i)))
+                    (if esc-end
+                        (let ((seq (substring line i esc-end)))
+                          (if (or (string=? seq "\x1b[0m")
+                                  (string=? seq "\x1b[m")
+                                  (string=? seq "\x1b[49m"))
+                              (let ((acc1 (if (< start i) (cons (substring line start i) acc) acc)))
+                                (loop esc-end esc-end (cons bg-code (cons seq acc1))))
+                              (loop esc-end start acc)))
+                        (loop (+ i 1) start acc)))
+                  (loop (+ i 1) start acc)))))))
 
 ;; Reset foreground only (\x1b[39m) so outer bold / background stays intact.
 (define (theme-fg slot text)
@@ -459,7 +465,7 @@
                       (let ((s "Smarter"))
                         (let loop ((i 0) (acc '()))
                           (if (= i (string-length s))
-                              (apply string-append (reverse acc))
+                              (string-concat-rev acc)
                               (loop (+ i 1)
                                     (cons (paint (rainbow (+ (- track 7) i)) (+ (- track 7) i) (string (string-ref s i))) acc)))))
                       (theme-fg 'dim "Smarter")))
@@ -468,10 +474,10 @@
          (rail
           (let loop ((col 0) (acc '()) (rest '()))
             (if (= col track)
-                (apply string-append
-                       (reverse (if (null? rest)
-                                    acc
-                                    (cons (theme-fg 'dim (apply string-append (reverse rest))) acc))))
+                (string-concat-rev
+                 (if (null? rest)
+                     acc
+                     (cons (theme-fg 'dim (string-concat-rev rest)) acc)))
                 (let ((is-stop? (if (memv col stops) #t #f))
                       (is-last? (= col (- track 1))))
                   (cond
@@ -505,7 +511,7 @@
                 (if effect
                     (let loop ((i 0) (acc '()))
                       (if (= i llen)
-                          (apply string-append (reverse acc))
+                          (string-concat-rev acc)
                           (let* ((ch (string (string-ref active-level i)))
                                  (rgb (if (string=? effect "max")
                                           (rainbow (+ start i) 0.72)
@@ -562,7 +568,7 @@
                                   seg))
                     acc))))
       (if (= i n)
-          (apply string-append (reverse (flush bi acc)))
+          (string-concat-rev (flush bi acc))
           (receive (_ next) (utf8-decode-at s bi)
             (let ((c (string-ref cls i)))
               (if (char=? c cur)
@@ -570,7 +576,7 @@
                   (loop (+ i 1) next bi c (flush bi acc)))))))))
 
 (define (mark-width rows)
-  (apply max (map (lambda (r) (string-length (cdr r))) rows)))
+  (list-max (map (lambda (r) (string-length (cdr r))) rows) 0))
 
 (define (render-startup-header name width)
   (if (and *startup-header-cache* (= (car *startup-header-cache*) width))
@@ -629,30 +635,32 @@
 ;; Mark runs of spaces between visible text and line starts for cc-wrap-prose.
 (define (cc-mark-spaces line)
   (let ((len (string-length line)))
-    (let loop ((i 0) (seen-vis? #f) (acc (list CC-LINE)))
+    (let loop ((i 0) (start 0) (seen-vis? #f) (acc (list CC-LINE)))
+      (define (flush end a)
+        (if (< start end) (cons (substring line start end) a) a))
       (if (>= i len)
-          (apply string-append (reverse acc))
-          (let ((esc-end (ansi-seq-end line i)))
-            (if esc-end
-                (loop esc-end seen-vis? (cons (substring line i esc-end) acc))
-                (let ((c (string-ref line i)))
-                  (cond
-                    ((char=? c #\space)
-                     (let scan ((j i))
-                       (if (and (< j len) (char=? (string-ref line j) #\space))
-                           (scan (+ j 1))
-                           (let ((has-next? (and (< j len)
-                                                 (not (char=? (string-ref line j) #\newline))
-                                                 (not (char=? (string-ref line j) #\return)))))
-                             (loop j seen-vis?
-                                   (cons (substring line i j)
-                                         (if (and seen-vis? has-next?)
-                                             (cons CC-SPACE acc)
-                                             acc)))))))
-                    ((char=? c #\newline)
-                     (loop (+ i 1) #f (cons CC-LINE (cons "\n" acc))))
-                    (else
-                     (loop (+ i 1) #t (cons (string c) acc)))))))))))
+          (string-concat-rev (flush len acc))
+          (let ((b (char->integer (string-ref line i))))
+            (cond
+              ((= b 27)
+               (let ((esc-end (ansi-seq-end line i)))
+                 (if esc-end
+                     (loop esc-end start seen-vis? acc)
+                     (loop (+ i 1) start #t acc))))
+              ((= b 32)
+               (let scan ((j (+ i 1)))
+                 (if (and (< j len) (= (char->integer (string-ref line j)) 32))
+                     (scan (+ j 1))
+                     (let ((has-next? (and (< j len)
+                                           (not (char=? (string-ref line j) #\newline))
+                                           (not (char=? (string-ref line j) #\return)))))
+                       (if (and seen-vis? has-next?)
+                           (loop j i seen-vis? (cons CC-SPACE (flush i acc)))
+                           (loop j start seen-vis? acc))))))
+              ((= b 10)
+               (loop (+ i 1) (+ i 1) #f (cons CC-LINE (cons "\n" (flush i acc)))))
+              (else
+               (loop (+ i 1) start #t acc))))))))
 
 ;; Does row end with CC-SPACE followed only by ANSI sequences / spaces?
 (define (cc-wrapped-end? row)
@@ -676,28 +684,41 @@
                              (string-append (if (cc-wrapped-end? prev) CC-WRAP CC-WORD) clean))))
             (loop (cdr rows) row (cons marked acc)))))))
 
-;; Hard-wrap code line keeping every character and carrying active SGR.
+;; Hard-wrap code line in O(N) using byte-range slices, keeping every character
+;; and carrying active SGR across wrapped rows.
 (define (cc-hard-wrap line width)
   (if (or (<= width 0) (<= (visible-width line) width))
       (list line)
       (let ((len (string-length line)))
-        (let loop ((i 0) (row "") (cells 0) (active "") (rows '()))
+        (let loop ((i 0) (seg-start 0) (prefix "") (cells 0) (active "") (rows '()))
           (if (>= i len)
-              (reverse (cons row rows))
-              (let ((esc-end (ansi-seq-end line i)))
-                (if esc-end
-                    (let* ((seq (substring line i esc-end))
-                           (next-active (if (ansi-sgr? seq)
-                                            (if (string=? seq "\x1b[39m") "" (sgr-accumulate active seq))
-                                            active)))
-                      (loop esc-end (string-append row seq) cells next-active rows))
-                    (receive (cp next) (utf8-decode-at line i)
-                      (let ((ch (substring line i next))
-                            (w (char-wcwidth cp)))
-                        (if (and (> (+ cells w) width) (> cells 0))
-                            (let ((closed (if (string=? active "") row (string-append row "\x1b[0m"))))
-                              (loop next (string-append active ch) w active (cons closed rows)))
-                            (loop next (string-append row ch) (+ cells w) active rows)))))))))))
+              (let ((tail (if (< seg-start len) (substring line seg-start len) "")))
+                (reverse (cons (if (string=? prefix "") tail (string-append prefix tail)) rows)))
+              (let ((b (char->integer (string-ref line i))))
+                (cond
+                  ((= b 27)
+                   (let* ((esc-end (or (ansi-seq-end line i) (+ i 1)))
+                          (seq (substring line i esc-end))
+                          (next-active (if (ansi-sgr? seq)
+                                           (if (string=? seq "\x1b[39m") "" (sgr-accumulate active seq))
+                                           active)))
+                     (loop esc-end seg-start prefix cells next-active rows)))
+                  ((and (>= b 32) (< b 127))
+                   (if (and (> (+ cells 1) width) (> cells 0))
+                       (let ((closed (string-append prefix
+                                                    (substring line seg-start i)
+                                                    (if (string=? active "") "" "\x1b[0m"))))
+                         (loop (+ i 1) i active 1 active (cons closed rows)))
+                       (loop (+ i 1) seg-start prefix (+ cells 1) active rows)))
+                  (else
+                   (receive (cp next) (utf8-decode-at line i)
+                     (let ((w (char-wcwidth cp)))
+                       (if (and (> (+ cells w) width) (> cells 0))
+                           (let ((closed (string-append prefix
+                                                        (substring line seg-start i)
+                                                        (if (string=? active "") "" "\x1b[0m"))))
+                             (loop next i active w active (cons closed rows)))
+                           (loop next seg-start prefix (+ cells w) active rows))))))))))))
 
 ;; Insert CC-MARK after leading `col` margin spaces (or at start when col=0).
 (define (cc-mark-margin line col)
@@ -774,14 +795,16 @@
 (define (tbl-escape-md-cell s)
   (let* ((t (str-trim (str-replace-all (str-replace-all s "\r\n" " ") "\n" " ")))
          (len (string-length t)))
-    (let loop ((i 0) (acc '()))
+    (let loop ((i 0) (start 0) (acc '()))
       (if (>= i len)
-          (apply string-append (reverse acc))
-          (let ((c (string-ref t i)))
-            (if (and (char=? c #\|)
-                     (not (and (> i 0) (char=? (string-ref t (- i 1)) #\\))))
-                (loop (+ i 1) (cons "\\|" acc))
-                (loop (+ i 1) (cons (string c) acc))))))))
+          (if (null? acc)
+              t
+              (string-concat-rev (if (< start len) (cons (substring t start len) acc) acc)))
+          (if (and (char=? (string-ref t i) #\|)
+                   (not (and (> i 0) (char=? (string-ref t (- i 1)) #\\))))
+              (loop (+ i 1) (+ i 1)
+                    (cons "\\|" (if (< start i) (cons (substring t start i) acc) acc)))
+              (loop (+ i 1) start acc))))))
 
 (define (tbl-unescape-pipe s)
   (str-replace-all s "\\|" "|"))
@@ -1057,16 +1080,19 @@
 ;; after any nested SGR sequence so highlighting survives inner color resets.
 (define (apply-selection-highlight text)
   (let ((len (string-length text)))
-    (let loop ((i 0) (acc (list "\x1b[7m")))
+    (let loop ((i 0) (start 0) (acc (list "\x1b[7m")))
       (if (>= i len)
-          (apply string-append (reverse (cons "\x1b[27m" acc)))
-          (let ((esc-end (ansi-seq-end text i)))
-            (if esc-end
-                (let ((seq (substring text i esc-end)))
-                  (if (ansi-sgr? seq)
-                      (loop esc-end (cons "\x1b[7m" (cons seq acc)))
-                      (loop esc-end (cons seq acc))))
-                (loop (+ i 1) (cons (string (string-ref text i)) acc))))))))
+          (string-concat-rev (cons "\x1b[27m" (if (< start len) (cons (substring text start len) acc) acc)))
+          (if (= (char->integer (string-ref text i)) 27)
+              (let ((esc-end (ansi-seq-end text i)))
+                (if esc-end
+                    (let ((seq (substring text i esc-end)))
+                      (if (ansi-sgr? seq)
+                          (let ((acc1 (if (< start i) (cons (substring text start i) acc) acc)))
+                            (loop esc-end esc-end (cons "\x1b[7m" (cons seq acc1))))
+                          (loop esc-end start acc)))
+                    (loop (+ i 1) start acc)))
+              (loop (+ i 1) start acc))))))
 
 (define (highlight-line-range line start-col end-col)
   (let* ((lw (visible-width line))
@@ -1234,9 +1260,9 @@
                                                      acc)))))))))))
                     ;; Rejoin wrapped prose & hard-wrapped code lines
                     (result
-                     (let loop ((xs collapsed) (first? #t) (out ""))
+                     (let loop ((xs collapsed) (first? #t) (acc '()))
                        (if (null? xs)
-                           out
+                           (string-concat-rev acc)
                            (let* ((row (car xs))
                                   (next-join? (and (pair? (cdr xs)) (vector-ref (cadr xs) 1)))
                                   (raw-txt (vector-ref row 0))
@@ -1245,18 +1271,25 @@
                                   (wrap? (vector-ref row 2))
                                   (word? (vector-ref row 3)))
                              (cond
-                               (first? (loop (cdr xs) #f txt))
+                               (first? (loop (cdr xs) #f (list txt)))
                                ((or wrap? word?)
-                                (let ((t2 (str-trim-left txt))
-                                      (o2 (str-trim-right out)))
-                                  (loop (cdr xs) #f
-                                        (string-append o2
-                                                       (if (and wrap? (> (string-length o2) 0) (> (string-length t2) 0))
-                                                           " " "")
-                                                       t2))))
+                                (let* ((t2 (str-trim-left txt))
+                                       (acc1 (let trim-acc ((a acc))
+                                               (if (null? a)
+                                                   '()
+                                                   (let ((h (str-trim-right (car a))))
+                                                     (if (string=? h "")
+                                                         (trim-acc (cdr a))
+                                                         (cons h (cdr a)))))))
+                                       (acc2 (if (and wrap? (pair? acc1) (> (string-length t2) 0))
+                                                 (cons t2 (cons " " acc1))
+                                                 (cons t2 acc1))))
+                                  (loop (cdr xs) #f acc2)))
                                (else
                                 (loop (cdr xs) #f
-                                      (string-append out (if join? "" "\n") txt)))))))))
+                                      (if join?
+                                          (cons txt acc)
+                                          (cons txt (cons "\n" acc)))))))))))
                (if (> (string-length result) 0) result #f))))))))
 
 ;;; ---------------------------------------------------------------------------
@@ -1328,7 +1361,9 @@
       (let ((len (string-length line)))
         (let loop ((i 0) (from 0) (acc '()))
           (cond ((>= i len)
-                 (apply string-append (reverse (cons (substring line from len) acc))))
+                 (if (null? acc)
+                     line
+                     (string-concat-rev (cons (substring line from len) acc))))
                 ((and (char=? (string-ref line i) #\h) (md-scan-bare-url line i))
                  => (lambda (end)
                       (let ((url (substring line i end)))
@@ -1337,43 +1372,48 @@
 
 (define (render-inline-md text)
   (let ((len (string-length text)))
-    (let loop ((i 0) (acc '()))
+    (let loop ((i 0) (start 0) (acc '()))
+      (define (flush end a)
+        (if (< start end) (cons (substring text start end) a) a))
       (if (>= i len)
-          (apply string-append (reverse acc))
+          (if (null? acc)
+              text
+              (string-concat-rev (flush len acc)))
           (let ((c (string-ref text i)))
             (cond
               ;; Escaped character
               ((and (char=? c #\\) (< (+ i 1) len))
-               (loop (+ i 2) (cons (string (string-ref text (+ i 1))) acc)))
+               (loop (+ i 2) (+ i 2)
+                     (cons (substring text (+ i 1) (+ i 2)) (flush i acc))))
               ;; Inline code `...`
               ((char=? c #\`)
                (let ((close (str-index-of text "`" (+ i 1))))
                  (if close
-                     (loop (+ close 1)
-                           (cons (theme-fg 'literal (substring text (+ i 1) close)) acc))
-                     (loop (+ i 1) (cons "`" acc)))))
+                     (loop (+ close 1) (+ close 1)
+                           (cons (theme-fg 'literal (substring text (+ i 1) close)) (flush i acc)))
+                     (loop (+ i 1) start acc))))
               ;; Bold **...**
               ((and (char=? c #\*) (< (+ i 1) len) (char=? (string-ref text (+ i 1)) #\*))
                (let ((close (str-index-of text "**" (+ i 2))))
                  (if (and close (> close (+ i 2)))
-                     (loop (+ close 2)
-                           (cons (theme-bold (render-inline-md (substring text (+ i 2) close))) acc))
-                     (loop (+ i 2) (cons "**" acc)))))
+                     (loop (+ close 2) (+ close 2)
+                           (cons (theme-bold (render-inline-md (substring text (+ i 2) close))) (flush i acc)))
+                     (loop (+ i 2) start acc))))
               ;; Strikethrough ~~...~~
               ((and (char=? c #\~) (< (+ i 1) len) (char=? (string-ref text (+ i 1)) #\~))
                (let ((close (str-index-of text "~~" (+ i 2))))
                  (if (and close (> close (+ i 2)))
-                     (loop (+ close 2)
-                           (cons (theme-strike (render-inline-md (substring text (+ i 2) close))) acc))
-                     (loop (+ i 2) (cons "~~" acc)))))
+                     (loop (+ close 2) (+ close 2)
+                           (cons (theme-strike (render-inline-md (substring text (+ i 2) close))) (flush i acc)))
+                     (loop (+ i 2) start acc))))
               ;; Italic *...*
               ((char=? c #\*)
                (let ((close (str-index-of text "*" (+ i 1))))
                  (if (and close (> close (+ i 1))
                           (not (char=? (string-ref text (+ i 1)) #\space)))
-                     (loop (+ close 1)
-                           (cons (theme-italic (render-inline-md (substring text (+ i 1) close))) acc))
-                     (loop (+ i 1) (cons "*" acc)))))
+                     (loop (+ close 1) (+ close 1)
+                           (cons (theme-italic (render-inline-md (substring text (+ i 1) close))) (flush i acc)))
+                     (loop (+ i 1) start acc))))
               ;; Link [label](url) with OSC-8 hyperlink
               ((char=? c #\[)
                (let ((rb (str-index-of text "](" (+ i 1))))
@@ -1382,22 +1422,23 @@
                        (if rp
                            (let ((lbl (substring text (+ i 1) rb))
                                  (url (substring text (+ rb 2) rp)))
-                             (loop (+ rp 1)
+                             (loop (+ rp 1) (+ rp 1)
                                    (cons (string-append
                                           (osc8-link url (theme-fg 'accent (theme-underline lbl)))
                                           (theme-fg 'dim " (")
                                           (osc8-link url (theme-fg 'teal url))
                                           (theme-fg 'dim ")"))
-                                         acc)))
-                           (loop (+ i 1) (cons "[" acc))))
-                     (loop (+ i 1) (cons "[" acc)))))
+                                         (flush i acc))))
+                           (loop (+ i 1) start acc)))
+                     (loop (+ i 1) start acc))))
               ;; Bare http:// or https:// URL with OSC-8 hyperlink
               ((and (char=? c #\h) (md-scan-bare-url text i))
                => (lambda (end)
                     (let ((url (substring text i end)))
-                      (loop end (cons (osc8-link url (theme-fg 'teal (theme-underline url))) acc)))))
+                      (loop end end
+                            (cons (osc8-link url (theme-fg 'teal (theme-underline url))) (flush i acc))))))
               (else
-               (loop (+ i 1) (cons (string c) acc)))))))))
+               (loop (+ i 1) start acc))))))))
 
 ;; Split a Markdown pipe-table row respecting escaped `\|`.
 (define (md-split-table-row line)
@@ -1543,7 +1584,7 @@
                                  (cdr wrapped-rows)))
                (emit-row-lines
                 (lambda (wr)
-                  (let ((h (apply max (map length wr))))
+                  (let ((h (list-max (map length wr) 0)))
                     (let loop ((k 0) (acc '()))
                       (if (= k h)
                           (reverse acc)

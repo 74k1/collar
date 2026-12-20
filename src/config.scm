@@ -761,7 +761,7 @@
         ""
         (let loop ((ps paths) (used 0) (parts '()))
           (if (or (null? ps) (>= used *agents-md-total-cap*))
-              (apply string-append (reverse parts))
+              (string-concat-rev parts)
               (let* ((p (car ps))
                      (raw (handle-exceptions _ #f (read-file-string p))))
                 (if (or (not raw) (= (string-length (str-trim raw)) 0))

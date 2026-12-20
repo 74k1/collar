@@ -9,7 +9,7 @@ BUILD_DIR ?= build
 COLLAR_DEFAULT_CURL ?= curl
 COLLAR_DEFAULT_BASH ?= bash
 
-CSC_FLAGS := -O3 -d0 -no-trace -explicit-use -heap-size 4M -nursery 256K -I src \
+CSC_FLAGS := -O3 -d0 -no-trace -explicit-use -heap-size 4M -nursery 1M -I src \
 	-C -Isrc \
 	-C -DCOLLAR_DEFAULT_CURL=\"$(COLLAR_DEFAULT_CURL)\" \
 	-C -DCOLLAR_DEFAULT_BASH=\"$(COLLAR_DEFAULT_BASH)\"

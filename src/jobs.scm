@@ -129,7 +129,7 @@
     (and (mkdir-p-mode! dir #o700)
          (begin
            (jobs-forget-old! (now-epoch))
-           (let claim ((id (+ 1 (apply max 0 (job-ids)))) (tries 0))
+           (let claim ((id (+ 1 (list-max (job-ids) 0))) (tries 0))
              (cond
                ((> tries 64) #f)
                ((not (mkdir-new! (make-pathname dir (number->string id)))) (claim (+ id 1) (+ tries 1)))

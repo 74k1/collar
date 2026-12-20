@@ -31,7 +31,8 @@
 
 (define-record-type shell-job
   (make-shell-job call-id command timeout-s pid fd start-ms deadline-ms
-                  chunks total-bytes exit-code timed-out? done?)
+                  chunks total-bytes exit-code timed-out? done?
+                  shown-bytes shown-ms)
   shell-job?
   (call-id        sj-call-id)
   (command        sj-command)
@@ -44,7 +45,9 @@
   (total-bytes    sj-total-bytes    sj-total-bytes-set!)
   (exit-code      sj-exit-code      sj-exit-code-set!)
   (timed-out?     sj-timed-out?     sj-timed-out?-set!)
-  (done?          sj-done?          sj-done?-set!))
+  (done?          sj-done?          sj-done?-set!)
+  (shown-bytes    sj-shown-bytes    sj-shown-bytes-set!)
+  (shown-ms       sj-shown-ms       sj-shown-ms-set!))
 
 (define (shell-job-start! call-id shell-name command timeout-s env-alist #!optional (sandbox-spec #f))
   (let* ((clamped-s (max 1 (min 86400 (if (and (integer? timeout-s) (> timeout-s 0)) timeout-s 120))))
@@ -54,11 +57,11 @@
     (if (not proc)
         (make-shell-job call-id command clamped-s -1 -1 now now
                         (list (string-append "collar: failed to exec " shell-name))
-                        0 127 #f #t)
+                        0 127 #f #t -1 0)
         (make-shell-job call-id command clamped-s
                         (vector-ref proc 0) (vector-ref proc 1)
                         now (+ now (* clamped-s 1000))
-                        '() 0 #f #f #f))))
+                        '() 0 #f #f #f -1 0))))
 
 ;; What a call asks the shell to run. A model can send anything: what is not a string
 ;; runs nothing.
@@ -76,7 +79,7 @@
         default-s)))
 
 (define (shell-job-output-string sj)
-  (apply string-append (reverse (sj-chunks sj))))
+  (string-concat-rev (sj-chunks sj)))
 
 ;; Pump non-blocking stdout/stderr and enforce deadline. Returns #t when finished.
 (define (shell-job-pump! sj)
@@ -878,7 +881,7 @@
         (let ((nodes (vector-ref parsed 0)))
           (ss-tree-nodes-set! ss nodes)
           (ss-tree-head-set! ss (vector-ref parsed 1))
-          (ss-tree-next-id-set! ss (+ 1 (apply max 0 (map tn-id nodes))))
+          (ss-tree-next-id-set! ss (+ 1 (list-max (map tn-id nodes) 0)))
           (ss-moved?-set! ss (vector-ref parsed 2))
           (unless (vector-ref parsed 3) (session-tree-rewrite! ss))
           (unless (equal? recon (ss-items-vec ss))

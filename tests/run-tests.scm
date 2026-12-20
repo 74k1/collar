@@ -3762,7 +3762,49 @@
       (let ((sj (shell-job-start! "ll" "sh" "printf RAN" 5 '() (vector 1 tmp session (jobs-dir)))))
         (let w ((n 0)) (unless (or (shell-job-pump! sj) (> n 200)) (sleep-ms 15) (w (+ n 1))))
         (check-true "without Landlock, a leashed command does not run"
-                    (not (str-contains? (shell-job-output-string sj) "RAN")))))))
+                    (not (str-contains? (shell-job-output-string sj) "RAN")))))
+
+    ;; 18f. GC / large-list safety, O(N) string/markdown transforms & tool output caching (Issue #4)
+    (let* ((n 40000)
+           (chunks (make-list n "a"))
+           (joined (string-concat chunks))
+           (rjoined (string-concat-rev chunks)))
+      (check-equal "string-concat joins 40k chunks without apply/GC hang" (string-length joined) n)
+      (check-equal "string-concat-rev joins 40k chunks without apply/GC hang" (string-length rjoined) n)
+      (check-equal "string-concat-rev preserves order" (string-concat-rev '("c" "b" "a")) "abc")
+      ;; JSON string with 40k escaped newlines parses cleanly without apply/GC hang
+      (let* ((big-json (string-append "\"" (str-repeat "\\n" n) "\""))
+             (parsed (json-parse-safe big-json)))
+        (check-equal "json-parse handles 40k escape chunks cleanly" (and (string? parsed) (string-length parsed)) n))
+      ;; Streaming accumulator with 40k deltas finalizes cleanly
+      (let ((ps (make-prov-stream 'openai-chat -1 -1 #f #f -1 '() "" '() '() '() '() 200 "stop" 0 0 0 #f #f #t)))
+        (ps-text-acc-set! ps chunks)
+        (ps-thinking-acc-set! ps chunks)
+        (let ((res (prov-stream-result ps)))
+          (check-equal "prov-stream-result joins 40k text chunks cleanly"
+                       (string-length (cdr (assoc 'text res))) n)
+          (check-equal "prov-stream-result joins 40k thinking chunks cleanly"
+                       (string-length (cdr (assoc 'thinking res))) n)))
+      ;; O(N) render helpers preserve exact semantics
+      (check-equal "render-inline-md handles plain, bold, code, italic, escapes"
+                   (strip-terminal-sequences (render-inline-md "hi **bold** `code` *it* \\*esc\\*"))
+                   "hi bold code it *esc*")
+      (check-equal "cc-hard-wrap splits long ANSI line keeping color"
+                   (map strip-terminal-sequences (cc-hard-wrap (theme-fg 'literal "abcdefghij") 4))
+                   '("abcd" "efgh" "ij"))
+      (check-equal "apply-row-bg restores bg after reset"
+                   (apply-row-bg "a\x1b[0mb" "\x1b[48;2;1;2;3m")
+                   "\x1b[48;2;1;2;3ma\x1b[0m\x1b[48;2;1;2;3mb")
+      ;; tui-pump-shown-output! preserves string identity when no new bytes arrived
+      (let* ((ts (tui-state-new (load-config '()) 80 24 #f))
+             (sj (make-shell-job "c1" "echo hi" 10 -1 -1 0 10000 '("hi\n") 3 #f #f #f -1 0))
+             (it (make-tool-item "c1" "bash" "echo hi" 10 'pending "" #f 0)))
+        (tui-pump-shown-output! ts sj it #f 100)
+        (let ((s1 (vector-ref it 6)))
+          (check-equal "tui-pump-shown-output! populates initial output" s1 "hi\n")
+          (tui-pump-shown-output! ts sj it #f 200)
+          (check-true "tui-pump-shown-output! keeps exact string identity when bytes unchanged"
+                      (eq? (vector-ref it 6) s1)))))))
 
 (printf "\nTests completed: ~A passed, ~A failed\n" *tests-passed* *tests-failed*)
 (exit (if (= *tests-failed* 0) 0 1))
