@@ -73,7 +73,7 @@ Thoughts appear dimmed inline with `⬩` and commands appear as compact one-line
 | a dim `┃ text` | a note from collar itself |
 | a spinner, a label, `(12s · ↑14.2K ↓40 · ~85 tok/s)` | that it is working: for how long, on how many tokens, how fast |
 | a few words at the bottom right | that a key or the mouse did something (`copied`); they go away by themselves |
-| the last line | path, context, cost (and optional `/ $budget`), running jobs, model and thinking level |
+| the last line | path, session name, context, cost (and optional `/ $budget`), running jobs, model and thinking level |
 | the terminal title | `directory: session name` after a mark: `?` waits for you, `◦` works; until a key or you come back, `✓` done, `▪` stopped, `×` failed |
 
 | key | does |

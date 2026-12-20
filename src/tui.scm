@@ -5677,12 +5677,14 @@
     (string-append mark (terminal-label (tui-project-name)) ": "
                    (truncate-to-width (terminal-label name) 80 "…"))))
 
-;; Left: path, context, cost and jobs. Right: shell, model and thinking level.
+;; Left: path, session name, context, cost and jobs. Right: shell, model and thinking level.
 (define (tui-render-footer ts width)
   (let* ((dim (lambda (s) (theme-fg 'dim s)))
          (dir (terminal-label (shorten-home (current-directory))))
          (loc (if (ts-branch ts) (string-append dir " (" (ts-branch ts) ")") dir))
          (ss (ts-session ts))
+         (sname (and ss (not (string=? (ss-name ss) ""))
+                     (truncate-to-width (terminal-label (ss-name ss)) 32 "…")))
          (mp (if ss (cons (ss-model ss) (ss-provider ss)) (cfg-display-model-provider (ts-cfg ts))))
          (model-id (car mp))
          (meter
@@ -5721,12 +5723,13 @@
                             (list (vector 2 (string-append (fmt-fixed (ts-last-tps ts) 1) " tok/s")
                                           (lambda (s) (theme-fg 'teal s))))
                             '())
-                        (list (vector 3 (string-append (number->string (ts-cols ts)) "×" (number->string (ts-rows ts))
+                        (list (vector 4 (string-append (number->string (ts-cols ts)) "×" (number->string (ts-rows ts))
                                                        " · " (fmt-fixed (ts-last-frame-ms ts) 1) "ms")
                                       dim)))
                        '()))
          ;; what still runs is never the part that gives way, and says which key shows it
          (left (append (list (vector 0 loc dim))
+                       (if sname (list (vector 3 sname dim)) '())
                        meter
                        dbg-segs
                        (if (> nj 0)

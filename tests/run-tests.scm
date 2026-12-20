@@ -2534,9 +2534,17 @@
       (check-true "the first prompt sets the terminal title" (str-suffix? ": review config" (tui-title ts)))
       (tui-handle-slash! ts "/name review changes")
       (check-true "renaming moves the session to Named" (json-alist-ref (session-read-meta dir) "named" #f))
-      (check-true "the name is in the title, not the footer"
-                  (and (str-suffix? ": review changes" (tui-title ts))
-                       (not (str-contains? (tui-render-footer ts 200) "review changes"))))
+      (let* ((wide-f (strip-terminal-sequences (tui-render-footer ts 200)))
+             (narrow-f (strip-terminal-sequences (tui-render-footer ts 30)))
+             (dir-lbl (shorten-home (current-directory))))
+        (check-true "the name appears in both title and footer right after the path"
+                    (and (str-suffix? ": review changes" (tui-title ts))
+                         (str-contains? wide-f "review changes")
+                         (let ((i-dir (str-index-of wide-f dir-lbl))
+                               (i-nam (str-index-of wide-f "review changes")))
+                           (and i-dir i-nam (< i-dir i-nam)))))
+        (check-true "the footer session name drops cleanly on narrow terminals"
+                    (not (str-contains? narrow-f "review changes"))))
       (tui-handle-slash! ts "/clear")
       (check-equal "clear restores the startup title" (tui-title ts) initial)
       (check-equal "exit after clear points to the saved transcript without its contents" (tui-exit-note ts)
