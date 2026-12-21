@@ -2334,8 +2334,8 @@
     (set! *show-thoughts?* #t)
     (let ((rows (plain)))
       (check-true "thoughts render dimmed inline with ›" (and (member " › first thought" rows) #t))
-      (check-true "compact commands render 1-line · $ cmd with zero output"
-                  (and (member " · $ make test" rows)
+      (check-true "compact commands render 1-line $ cmd with zero output"
+                  (and (member " $ make test" rows)
                        (not (member "   1" rows)))))
     ;; Click compact command -> expands output rail
     (let ((c1-row (row-with (plain) "make test")))
@@ -2381,9 +2381,9 @@
       (check-true "a command that just started is counted under collapsed mode"
                   (str-prefix? " + 1 command" (car (reverse (plain)))))
       (vector-set! c3 8 (- (now-ms) 2500))
-      (check-true "once it has run for a second it shows · $ cmd with timer"
+      (check-true "once it has run for a second it shows $ cmd with timer"
                   (let ((rows (reverse (plain))))
-                    (and (str-prefix? " · $ sleep 9" (car rows)) (str-suffix? "2s / 2m" (car rows))))))
+                    (and (str-prefix? " $ sleep 9" (car rows)) (str-suffix? "2s / 2m" (car rows))))))
     (tui-flash! ts "copied" 5000)
     (tui-flash! ts "spinner · dots" 5000)
     (check-equal "notes stack, the newest first"
@@ -2761,8 +2761,10 @@
 
   ;;; 17. Failures, and rows that are drawn once
   (let ((bad (make-tool-item "c" "bash" "make" 120 'error "boom\n" #t #f)))
-    (check-true "a failure is marked !"
-                (str-prefix? " ! $ make" (strip-terminal-sequences (cadr (tool-rows bad 'compact))))))
+    (check-true "a failure is a red $"
+                (let ((row (cadr (tool-rows bad 'compact))))
+                  (and (str-prefix? (string-append " " (theme-fg 'error "$")) row)
+                       (str-prefix? " $ make" (strip-terminal-sequences row))))))
   (let* ((cfg (load-config '()))
          (ts (tui-state-new cfg 80 24 #f)))
     (tui-append-item! ts (vector 'user "one" #f))

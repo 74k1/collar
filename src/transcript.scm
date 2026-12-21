@@ -22,10 +22,10 @@
   (case kind
     ((you)      (string-append " " (theme-fg colour "┃") " "))
     ((queued)   (string-append " " (theme-fg 'dim "┃") " "))
-    ((ok)       (string-append " " (theme-fg 'success "·") " "))
-    ((err)      (string-append " " (theme-fg 'error "!") " "))
-    ((run)      (string-append " " (theme-fg 'accent "·") " "))
-    ((skip)     (string-append " " (theme-fg 'dim "·") " "))
+    ((ok)       (string-append " " (theme-fg 'success "$") " "))
+    ((err)      (string-append " " (theme-fg 'error "$") " "))
+    ((run)      (string-append " " (theme-fg 'accent "$") " "))
+    ((skip)     (string-append " " (theme-fg 'dim "$") " "))
     ((thought)  (string-append " " (theme-fg 'dim "›") " "))
     ((shared)   (string-append " " (theme-fg 'success "!") " "))
     ((private)  (string-append (theme-fg 'change "!!") " "))
@@ -261,7 +261,7 @@
      (and count-row (if tail? 0 (length wrapped))))))
 
 ;; Wrapped full command header when expanded and the 1-line compact header had to cut it.
-;; Wraps directly from row 0 (with the gutter & `$ `) onto continuation rail lines, so the
+;; Wraps directly from row 0 (after the gutter) onto continuation rail lines, so the
 ;; command is never duplicated.
 (define (tool-expanded-head-rows item width now)
   (let* ((cmd (str-replace-all (vector-ref item 3) "\t" "   "))
@@ -275,11 +275,8 @@
                              (err? 'err)
                              (else 'ok))))
          (rail (gutter 'body))
-         (dollar (if mine "" (theme-fg 'dim "$ ")))
-         (dollar-w (if mine 0 2))
-         (cont-pad (make-string dollar-w #\space))
          (cmd-col (cond (err? 'strong) ((eq? st 'skipped) 'dim) (else 'tool-title)))
-         (inner (max 4 (- width (gutter-width) dollar-w 1)))
+         (inner (max 4 (- width (gutter-width) 1)))
          (note (tool-row-note item err? now))
          (note-w (visible-width note))
          (wrapped-all
@@ -289,8 +286,8 @@
                                 (str-split-lines cmd))))
             (if (null? ls) (list "") ls)))
          (prefixed
-          (cons (string-append mark dollar (car wrapped-all))
-                (map (lambda (r) (string-append rail cont-pad r)) (cdr wrapped-all)))))
+          (cons (string-append mark (car wrapped-all))
+                (map (lambda (r) (string-append rail r)) (cdr wrapped-all)))))
     (if (zero? note-w)
         (map (lambda (r) (truncate-to-width r width "…")) prefixed)
         (let* ((rev (reverse prefixed))
@@ -309,10 +306,10 @@
                     (cons with-note (cdr prefixed)))))
             (else
              (map (lambda (r) (truncate-to-width r width "…"))
-                  (append prefixed (list (string-append rail cont-pad note))))))))))
+                  (append prefixed (list (string-append rail note))))))))))
 
-;; A command is a row: what it is in the gutter (· or !), `$ `, the command, and
-;; at the right end how it went.
+;; A command is a row: in the gutter a $ in the colour of how it went (or the ! or !!
+;; you typed), the command, and at the right end how it went.
 ;; -> (values row cut?), cut? when the row could not hold the whole command
 (define (tool-head-row item width now)
   (let* ((cmd (vector-ref item 3))
@@ -325,14 +322,12 @@
                              ((eq? st 'skipped) 'skip)
                              (err? 'err)
                              (else 'ok))))
-         (dollar (if mine "" (theme-fg 'dim "$ ")))
-         (dollar-w (if mine 0 2))
          (note (tool-row-note item err? now))
          (note-w (visible-width note))
-         (room (- width (gutter-width) dollar-w 1 (if (> note-w 0) (+ note-w 2) 0)))
+         (room (- width (gutter-width) 1 (if (> note-w 0) (+ note-w 2) 0)))
          (flat (one-line-summary cmd (max 1 room)))
          (cut? (or (str-contains? (str-trim cmd) "\n") (not (string=? flat (one-line-summary cmd 100000)))))
-         (left (string-append mark dollar (theme-fg (cond (err? 'strong) ((eq? st 'skipped) 'dim) (else 'tool-title)) flat)))
+         (left (string-append mark (theme-fg (cond (err? 'strong) ((eq? st 'skipped) 'dim) (else 'tool-title)) flat)))
          (head (cond ((zero? note-w) left)
                      ((< room 1) (string-append mark note))
                      (else (string-append left (make-string (max 2 (- width 1 note-w (visible-width left))) #\space) note)))))

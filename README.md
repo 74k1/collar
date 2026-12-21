@@ -66,7 +66,7 @@ Thoughts appear dimmed inline with `›` and commands appear as compact one-line
 |---|---|
 | `┃ text` | what you said, and where you type |
 | `› thought` | dimmed, italicized reasoning (toggle with `Ctrl+T`, click to fold one) |
-| `· $ cmd` / `! $ cmd` | compact command status (ok or running, failed); click to expand output |
+| `$ cmd` | a command; the colour of the `$` is how it went (ran, running, skipped, failed); click to expand output |
 | `+ 2 thoughts · 6 commands · 1 failed · 4.5s` | joined work summary when commands are collapsed and thoughts hidden |
 | `! command` and its output | what you ran yourself, and the model will see |
 | `!! command` and its output | what you ran yourself, and the model will not |
