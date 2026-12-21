@@ -60,12 +60,12 @@ collar kill $n                                 # the job and everything it start
 
 After [lazydsh](https://github.com/nuskey8/lazydsh): one column, no frames. The first character of a row says what the row is. An empty session shows the mark, a collar in braille, and nothing else; your first message takes its place.
 
-Thoughts appear dimmed inline with `›` and commands appear as compact one-line `$ command` rows (zero output lines by default). Press `Ctrl+O` to cycle commands through `collapsed`, `compact` (default), and `expanded` (with output). Press `Ctrl+T` to toggle thoughts (`shown` / `hidden`). Hidden thoughts are counted on a row at the top of their burst; when commands are collapsed too, the two join into one foldable row. Click any command to expand or fold its output.
+Thoughts appear dimmed inline with `~` and commands appear as compact one-line `$ command` rows (zero output lines by default). Press `Ctrl+O` to cycle commands through `collapsed`, `compact` (default), and `expanded` (with output). Press `Ctrl+T` to toggle thoughts (`shown` / `hidden`). Hidden thoughts are counted on a row at the top of their burst; when commands are collapsed too, the two join into one foldable row. Click any command to expand or fold its output.
 
 | you see | it answers |
 |---|---|
 | `┃ text` | what you said, and where you type |
-| `› thought` | dimmed, italicized reasoning (toggle with `Ctrl+T`, click to fold one) |
+| `~ thought` | dimmed, italicized reasoning (toggle with `Ctrl+T`, click to fold one) |
 | `$ cmd` | a command; the colour of the `$` is how it went (ran, running, skipped, failed); click to expand output |
 | `+ 2 thoughts · 6 commands · 1 failed · 4.5s` | joined work summary when commands are collapsed and thoughts hidden |
 | `! command` and its output | what you ran yourself, and the model will see |

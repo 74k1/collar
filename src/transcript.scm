@@ -26,7 +26,7 @@
     ((err)      (string-append " " (theme-fg 'error "$") " "))
     ((run)      (string-append " " (theme-fg 'accent "$") " "))
     ((skip)     (string-append " " (theme-fg 'dim "$") " "))
-    ((thought)  (string-append " " (theme-fg 'dim "›") " "))
+    ((thought)  (string-append " " (theme-fg 'dim "~") " "))
     ((shared)   (string-append " " (theme-fg 'success "!") " "))
     ((private)  (string-append (theme-fg 'change "!!") " "))
     ((note)     (string-append " " (theme-fg 'dim "┃") " "))
@@ -366,7 +366,7 @@
          (body (render-markdown text inner 0)))
     (cons "" (map (lambda (l) (string-append prefix l)) body))))
 
-;; Thoughts: strictly 2 global states (shown dimmed/italicized in full with ›, or hidden).
+;; Thoughts: strictly 2 global states (shown dimmed/italicized in full with ~, or hidden).
 ;; Clicking an individual thought folds/restores that one thought.
 (define (thought-rows thinking full? width)
   (let ((t (if (string? thinking) (str-trim thinking) "")))

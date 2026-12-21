@@ -98,7 +98,7 @@
                 (lambda (ts dir)
                   (tui-set-show-thoughts! ts (not *show-thoughts?*))
                   (handle-exceptions _ #f (save-user-setting! "showThoughts" *show-thoughts?*)))
-                "Show model reasoning dimmed inline with › (toggled by Ctrl+T)")
+                "Show model reasoning dimmed inline with ~ (toggled by Ctrl+T)")
         (vector "debug view"
                 (lambda (cfg) (if *debug-view?* "on" "off"))
                 (lambda (ts dir)

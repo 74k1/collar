@@ -1216,7 +1216,7 @@
            (handle-exceptions _ #f (save-user-setting! "detail" (list-ref *detail-names* *detail*)))
            (tui-flash! ts (string-append "commands · " (list-ref *detail-names* *detail*)) 1200))
           ((eq? key 'ctrl-t)
-           ;; strictly 2 states: shown (dimmed inline with ›) or hidden; persisted in config.sexp
+           ;; strictly 2 states: shown (dimmed inline with ~) or hidden; persisted in config.sexp
            (tui-set-show-thoughts! ts (not *show-thoughts?*))
            (handle-exceptions _ #f (save-user-setting! "showThoughts" *show-thoughts?*))
            (tui-flash! ts (if *show-thoughts?* "thoughts · shown" "thoughts · hidden") 1200))

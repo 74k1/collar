@@ -1723,9 +1723,9 @@
     (check-equal "and gives the rows back with the first thing said" (vector-length (tui-build-transcript-lines ts 80)) 2)
     (check-true "the answer starts where commands do"
                 (str-prefix? "   answer" (strip-terminal-sequences (car (render-markdown "answer" 60 (gutter-width))))))
-    (check-equal "a thought in full stands under the › mark"
+    (check-equal "a thought in full stands under the ~ mark"
                  (map strip-terminal-sequences (thought-rows "a thought\nand more" #t 60))
-                 '(" › a thought" "   and more"))
+                 '(" ~ a thought" "   and more"))
     (check-equal "manually folding a visible thought leaves no line count"
                  (map strip-terminal-sequences (thought-rows "a thought\nand more" #f 60))
                  '(" + thought"))
@@ -2333,7 +2333,7 @@
     (set! *detail* 1)
     (set! *show-thoughts?* #t)
     (let ((rows (plain)))
-      (check-true "thoughts render dimmed inline with ›" (and (member " › first thought" rows) #t))
+      (check-true "thoughts render dimmed inline with ~" (and (member " ~ first thought" rows) #t))
       (check-true "compact commands render 1-line $ cmd with zero output"
                   (and (member " $ make test" rows)
                        (not (member "   1" rows)))))
@@ -2371,7 +2371,7 @@
                        (string=? (str-trim (list-ref rows th-r)) "+ 2 thoughts")
                        (str-contains? (list-ref rows (+ th-r 1)) "$ make test")))
       (tui-click-row! ts th-r)
-      (check-true "and a click on the count shows them" (and *show-thoughts?* (member " › first thought" (plain)) #t))
+      (check-true "and a click on the count shows them" (and *show-thoughts?* (member " ~ first thought" (plain)) #t))
       (tui-set-show-thoughts! ts #f))
     (tui-set-detail! ts 2)
     (check-true "ctrl+o expanded shows full command output" (and (member "   5" (plain)) #t))
