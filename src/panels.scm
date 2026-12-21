@@ -1251,7 +1251,7 @@
                        (st (job-state j))
                        (head (string-append " " (if (= i idx) (theme-fg 'accent "›") " ") " "
                                             (theme-fg 'strong (pad (number->string (job-id j)) id-w)) "  "
-                                            (theme-fg (cond ((eq? st 'running) 'teal)
+                                            (theme-fg (cond ((eq? st 'running) 'accent)
                                                             ((eqv? (job-rc j) 0) 'dim)
                                                             (else 'error))
                                                       (pad (job-state-string j) state-w))

@@ -107,7 +107,7 @@ the model first, then your command. Backspace at the start of the line leaves th
 `/new`, `/clear`, `/jobs`, `/usage`, `/settings`, `/debug`, `/transcript`, `/help`, `/quit`.
 A first word with a second `/`, or one that names a file or directory that exists, is a path:
 `/etc/nixos/configuration.nix is broken` goes to the model. A word in the prompt that starts
-with `/`, `./`, `../` or `~/` and names a file or directory that exists is drawn in purple:
+with `/`, `./`, `../` or `~/` and names a file or directory that exists uses the accent colour:
 `./red` is, `red` is not. A `/` alone counts only in quotes, so `a / b` is not a path.
 
 **Snapshots and `/tree` file restore.** Inside a Git or Jujutsu working copy, collar snapshots the working tree per turn via a strictly read-only Git object-store overlay inside `$COLLAR_SESSION/snap/` — it never invokes `jj`, never mutates `.git` or `.jj`, and never triggers GPG signing. Pressing `Enter` on a turn in `/tree` offers **Conversation only** (default) or **Conversation and files** (saves your current working copy first as a recoverable branch tip, then restores only changed non-ignored paths).
@@ -139,8 +139,11 @@ has.
 the model asks and stops, and you answer.
 
 **Style & Themes.** Frameless / hairline (`─`) / dotted (`┄`) / recessed prompt & panel chrome, Base16 palettes (plus Stylix-compatible `base16` config in `mkCollar` / `config.sexp` and clean ANSI-16 `terminal` mode), and a btop-style transparent vs. theme background toggle (`themeBackground`).
+Choose a **theme** (including `snqn`, `snqn OLED` and `snqn Light`) and one **accent** in `/settings` → Appearance. The prompt, selections and links use that slot (`base08` to `base0F`, default `base0D`) in each theme. Existing `palette` settings still work.
 
-**Settings & Debug View.** `/settings` is organized into five tabs (`Appearance`, `Transcript`, `Terminal`, `Agent & Safety`, `Providers`) sharing the same underlined tab bar as `/models` and `/resume`, covering spinners/labels, transcript detail, diff limits, `/debug` telemetry (persisted `tok/s`, TTFT, cache %, `HH:MM:SS.mmm` + ms command timings, live frame paint time), optional BEL/OSC 777/9/99 notifications, OSC 9;4 progress bar, Kitty keyboard protocol, session USD cost budget, egress gate, and Landlock leash. `Left`/`Right` step a setting; `Enter` on the palette, spinner or thinking label lists the choices (palettes with their colours, shown live as you move), and `Enter` or `Esc` returns to `/settings`.
+**Code blocks.** In tagged Markdown fences, declarations, writes, literals and comments use fixed theme slots, independent of the interface accent. Reads and keywords stay plain. The renderer uses local patterns, not a language server. Unknown tags give plain text.
+
+**Settings & Debug View.** `/settings` is organized into five tabs (`Appearance`, `Transcript`, `Terminal`, `Agent & Safety`, `Providers`) sharing the same underlined tab bar as `/models` and `/resume`, covering spinners/labels, transcript detail, diff limits, `/debug` telemetry (persisted `tok/s`, TTFT, cache %, `HH:MM:SS.mmm` + ms command timings, live frame paint time), optional BEL/OSC 777/9/99 notifications, OSC 9;4 progress bar, Kitty keyboard protocol, session USD cost budget, egress gate, and Landlock leash. `Left`/`Right` step a setting; `Enter` on the theme, accent, spinner or thinking label lists the choices (live preview for themes and accents), and `Enter` or `Esc` returns to `/settings`.
 
 A model list is refetched at most once every five minutes and only while the picker is
 open; a provider that has no list yet is asked when the picker opens.

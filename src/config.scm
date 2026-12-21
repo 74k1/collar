@@ -151,7 +151,8 @@
                 (providers . ,list?) (secret-env . ,list?)))
          (settings
           `(("thinking" . ,valid-thinking-level?) ("thinkingLevels" . ,list?)
-            ("base16" . ,list?) ("palette" . ,string?) ("themeBackground" . ,boolean?)
+            ("base16" . ,list?) ("palette" . ,string?) ("accent" . ,(apply one-of *accent-slots*))
+            ("themeBackground" . ,boolean?)
             ("panel" . ,(one-of "frameless" "hairline" "dotted" "recessed"))
             ("debugView" . ,boolean?)
             ("detail" . ,(one-of "collapsed" "quiet" "compact" "commands" "expanded" "output"))
@@ -247,6 +248,7 @@
               (apply-base16-alist! b16)))
           (let ((pv (sexp-ref st "palette" #f)))
             (when (string? pv) (set-palette! pv)))
+          (set-accent! (sexp-ref st "accent" #f))
           (let ((bg (assoc "themeBackground" st)))
             (when (and bg (boolean? (cdr bg))) (set! *theme-bg?* (cdr bg))))
           (let ((pn (sexp-ref st "panel" #f)))

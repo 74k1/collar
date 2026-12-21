@@ -23,12 +23,12 @@
 ;; base00 bg        base01 bg-alt    base02 sel/off   base03 dim/thought
 ;; base04 muted     base05 text      base06 strong    base07 bright
 ;; base08 error/max base09 warning   base0A change    base0B success/literal
-;; base0C teal/med  base0D accent/lo base0E purple/xh base0F comment/high
+;; base0C teal/med  base0D definition/lo base0E purple/xh base0F comment/high
 (define *palette-roles*
   '((bg) (bg-alt user-bg) (bg-dim sel-bg thinking-off) (dim thinking thinking-minimal)
     (muted tool-out) (text) (strong tool-title) (bright)
     (error thinking-max) (warning) (change) (success literal)
-    (teal thinking-medium) (accent thinking-low) (purple thinking-xhigh) (comment thinking-high)))
+    (teal thinking-medium) (definition thinking-low) (purple thinking-xhigh) (comment thinking-high)))
 
 (define *velvet-steel-hexes*
   '(#x07060b #x1c1b28 #x323246 #x4c4b69 #x72708e #xbfbdca #xebe9f1 #xf5f3fa
@@ -72,6 +72,12 @@
 (define *palettes*
   `(("default")
     ("terminal")
+    ("snqn"             #x0c0a0d #x18131a #x2c2230 #x887a8f #x918398 #xd8d0dc #xf2ecf5 #xffffff
+                        #xe83a5b #xff8c6d #xfeda6b #x58d49c #x8fbde5 #x7777ff #xa67df1 #xf282bc)
+    ("snqn OLED"        #x000000 #x100d12 #x231b27 #x84768b #x8f8196 #xd1c9d6 #xefe9f2 #xfaf6fc
+                        #xe83a5b #xff8c6d #xfeda6b #x58d49c #x8fbde5 #x7777ff #xa67df1 #xf282bc)
+    ("snqn Light"       #xfffbff #xf9f5fa #xe9dfec #x796c7f #x695b70 #x4c3f52 #x2c2230 #x18131a
+                        #xbf2848 #xb8520c #x906b01 #x006647 #x2c6b9b #x6356ff #x8a57ae #xb53d81)
     ("Velvet & Steel"    . ,*velvet-steel-hexes*)
     ("Leather & Brass"   . ,*leather-brass-hexes*)
     ("Ink & Crimson"     . ,*ink-crimson-hexes*)
@@ -122,6 +128,15 @@
 (define *custom-base16-palette* #f)
 (define *palette-name* "default")
 (define *palette* (base16-ints->palette *velvet-steel-hexes*))
+(define *accent-slots* (drop *base16-slot-names* 8))
+(define *accent-roles* (map cons *accent-slots* (map car (drop *palette-roles* 8))))
+(define *accent* (assoc "base0D" *accent-roles*))
+
+(define (set-accent! name)
+  (let ((entry (assoc name *accent-roles*)))
+    (when entry
+      (set! *accent* entry)
+      (set! *startup-header-cache* #f))))
 
 (define (apply-base16-alist! alist)
   (when (and (list? alist) (pair? alist))
@@ -177,13 +192,16 @@
                                 (block (string-append "38;2;" (number->string (vector-ref c 0)) ";"
                                                       (number->string (vector-ref c 1)) ";"
                                                       (number->string (vector-ref c 2))))))
-                            '(bg dim text error warning change success teal accent purple comment)))
+                            '(bg dim text error warning change success teal definition purple comment)))
                   ((string=? name "terminal") (map (lambda (c) (block (number->string c))) '(30 90 39 31 33 33 32 36 34 35 35)))
                   (else '())))
      "\x1b[39m")))
 
+(define (theme-role slot)
+  (if (eq? slot 'accent) (cdr *accent*) slot))
+
 (define (palette-rgb slot)
-  (let ((p (assq slot *palette*)))
+  (let ((p (assq (theme-role slot) *palette*)))
     (if p (cdr p) #(191 189 202))))
 
 (define (rgb-fg-code rgb)
@@ -203,25 +221,25 @@
 (define (theme-code slot background?)
   (if (string=? *palette-name* "terminal")
       (if background?
-          (let ((bg (case slot
+          (let ((bg (case (theme-role slot)
                       ((bg bg-alt user-bg) 49)
                       ((bg-dim sel-bg) 100)
                       ((error thinking-max) 41)
                       ((success literal) 42)
                       ((warning change thinking-high) 43)
-                      ((accent thinking-low) 44)
+                      ((definition thinking-low) 44)
                       ((purple comment thinking-xhigh) 45)
                       ((teal thinking-medium) 46)
                       (else 49))))
             (string-append "\x1b[" (number->string bg) "m"))
-          (let ((fg (case slot
+          (let ((fg (case (theme-role slot)
                       ((bg text strong tool-title bright) 39)
                       ((bg-alt user-bg bg-dim sel-bg dim muted tool-out
                         thinking thinking-off thinking-minimal) 90)
                       ((error thinking-max) 31)
                       ((success literal) 32)
                       ((warning change thinking-high) 33)
-                      ((accent thinking-low) 34)
+                      ((definition thinking-low) 34)
                       ((purple comment thinking-xhigh) 35)
                       ((teal thinking-medium) 36)
                       (else 39))))
@@ -1389,7 +1407,7 @@
                                    (cons (string-append
                                           (osc8-link url (theme-fg 'accent (theme-underline lbl)))
                                           (theme-fg 'dim " (")
-                                          (osc8-link url (theme-fg 'teal url))
+                                          (osc8-link url (theme-fg 'accent url))
                                           (theme-fg 'dim ")"))
                                          (flush i acc))))
                            (loop (+ i 1) start acc)))
@@ -1399,7 +1417,7 @@
                => (lambda (end)
                     (let ((url (substring text i end)))
                       (loop end end
-                            (cons (osc8-link url (theme-fg 'teal (theme-underline url))) (flush i acc))))))
+                            (cons (osc8-link url (theme-fg 'accent (theme-underline url))) (flush i acc))))))
               (else
                (loop (+ i 1) start acc))))))))
 
@@ -1599,10 +1617,8 @@
 
 (foreign-declare "#include \"syntax.h\"")
 (define syntax-language (foreign-lambda int "syntax_language" nonnull-c-string))
-(define syntax-line! (foreign-lambda int "syntax_line" int int scheme-pointer int scheme-pointer))
+(define syntax-line! (foreign-lambda void "syntax_line" int scheme-pointer scheme-pointer int scheme-pointer))
 
-;; The tags and keywords live in read-only storage. Build the five colour
-;; sequences only for a recognised fence, once per block, in the current theme.
 (define (code-styler lang)
   (let* ((tag (and lang (not (string=? lang "")) (<= (string-length lang) 32)
                    (substring lang 0 (or (str-index-of lang " ") (string-length lang)))))
@@ -1610,11 +1626,11 @@
     (if (< id 0)
         (lambda (s) (theme-fg 'text s))
         (let ((colours (list->vector (map (lambda (slot) (theme-code slot #f))
-                                          '(text dim literal warning purple))))
-              (state 0))
+                                          '(text comment literal definition change muted))))
+              (state (make-string (foreign-value "sizeof(struct syntax_state)" int) #\nul)))
           (lambda (s)
             (let* ((n (string-length s)) (classes (make-string n)) (out (open-output-string)))
-              (set! state (syntax-line! id state s n classes))
+              (syntax-line! id state s n classes)
               (let loop ((start 0))
                 (if (= start n)
                     (get-output-string out)

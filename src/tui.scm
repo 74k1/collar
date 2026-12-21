@@ -296,7 +296,7 @@
     ;; changed, else what `draw` gives (rows, or rows and handle offsets/pairs).
     ;; Each handle entry in `hs` is either an integer row-offset (using `kind`) or (offset . handle-kind).
     (define (part! it part kind key draw)
-      (let* ((key (cons width (cons *palette-name* (cons *debug-view?* key))))
+      (let* ((key (cons width (cons *palette-name* (cons *accent* (cons *debug-view?* key)))))
              (hit (let scan ((o old))
                     (cond ((null? o) #f)
                           ((and (eq? (vector-ref (car o) 0) it) (eq? (vector-ref (car o) 1) part))
@@ -515,7 +515,7 @@
                        (append
                         (if (and (eq? (ts-phase ts) 'idle) (number? (ts-last-tps ts)))
                             (list (vector 2 (string-append (fmt-fixed (ts-last-tps ts) 1) " tok/s")
-                                          (lambda (s) (theme-fg 'teal s))))
+                                          (lambda (s) (theme-fg 'accent s))))
                             '())
                         (list (vector 4 (string-append (number->string (ts-cols ts)) "×" (number->string (ts-rows ts))
                                                        " · " (fmt-fixed (ts-last-frame-ms ts) 1) "ms")
@@ -528,7 +528,7 @@
                        dbg-segs
                        (if (> nj 0)
                            (list (vector 0 (string-append (number->string nj) (if (= nj 1) " job ↓" " jobs ↓"))
-                                         (lambda (s) (theme-fg 'teal s))))
+                                         (lambda (s) (theme-fg 'accent s))))
                            '())))
          (th (or (cfg-thinking (ts-cfg ts)) "off"))
          (sh (cfg-shell (ts-cfg ts)))
@@ -591,13 +591,12 @@
                       ;; each path by what follows the directory they share
                       (let ((dir (let ((s (str-last-index-of (common-prefix (vector-ref steps 2)) "/"))) (if s (+ s 1) 0))))
                         (render-completion-rows (map (lambda (p) (list (substring p dir) "" "")) (vector-ref steps 2))
-                                                (vector-ref steps 3) cols (max 3 (min 8 (quotient rows 3))) 'purple)))
+                                                (vector-ref steps 3) cols (max 3 (min 8 (quotient rows 3))))))
                      (else (render-image-rows ts cols)))))
        (receive (ed-lines cur-r cur-c)
            (editor-render (ts-editor ts) cols
                           (not (eq? (ts-phase ts) 'idle))
                           (cfg-show-hardware-cursor (ts-cfg ts))
-                          (or (cfg-thinking (ts-cfg ts)) "off")
                           (and (ts-login-session ts) #t)
                           (ts-shell-mode ts)
                           (lambda (ch) (tui-pill-label ts ch))

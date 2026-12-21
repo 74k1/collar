@@ -345,7 +345,7 @@
                          (modulo (+ (tui-completion-index ts matches) delta) (length matches))))
   (ts-dirty?-set! ts #t))
 
-(define (render-completion-rows matches idx width max-rows #!optional (name-slot 'text))
+(define (render-completion-rows matches idx width max-rows)
   (let* ((n (length matches))
          (vis (max 1 (min n max-rows)))
          (start (max 0 (min (- idx (quotient vis 2)) (- n vis))))
@@ -361,7 +361,7 @@
                   (cons (truncate-to-width
                          (string-append " " (if sel? (theme-fg 'accent "›") " ")
                                         (make-string (- (gutter-width) 2) #\space)
-                                        (theme-fg (if sel? 'accent name-slot) (car e))
+                                        (theme-fg (if sel? 'accent 'text) (car e))
                                         (if (string=? (cadr e) "") "" (theme-fg 'dim (string-append " " (cadr e))))
                                         pad "   " (theme-fg 'dim (caddr e)))
                          width "…")
@@ -835,6 +835,10 @@
   (tui-show-palette! ts name)
   (handle-exceptions _ #f (save-user-setting! "palette" *palette-name*)))
 
+(define (tui-choose-accent! name)
+  (set-accent! name)
+  (handle-exceptions _ #f (save-user-setting! "accent" name)))
+
 (define (tui-open-spinner-picker! ts)
   (let ((names (spinner-all-names)))
     (tui-open-setting-picker!
@@ -859,7 +863,7 @@
 
 (define (tui-open-palette-picker! ts)
   (tui-open-setting-picker!
-   ts "palette"
+   ts "theme"
    (map (lambda (n) (vector n n (palette-swatches n) #f)) (available-palette-names))
    *palette-name*
    (lambda (name) (tui-choose-palette! ts name))

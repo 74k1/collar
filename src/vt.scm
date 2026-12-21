@@ -191,7 +191,7 @@
                   (string-append (truncate-to-width (terminal-label alt) (quotient inner 2) "…") "  ")
                   ""))
          (note (if note (string-append " (" note ")") ""))
-         (label (theme-fg 'teal (truncate-to-width (terminal-label target)
+         (label (theme-fg 'accent (truncate-to-width (terminal-label target)
                                                    (max 1 (- inner (visible-width alt) (visible-width note)))
                                                    "…"))))
     (truncate-to-width

@@ -273,12 +273,8 @@
 
 ;; Render rail editor rows + cursor screen offset.
 ;; Returns (values rendered-lines-list cursor-row-in-editor cursor-col-in-editor).
-(define (editor-render ed width busy? show-hw-cursor? #!optional (thinking "off") (login-active? #f) (shell-mode #f) (pill-label #f) (path-at? #f))
-  (let* ((rail-col (cond
-                     (busy? 'dim)
-                     ((and (string? thinking) (not (string=? thinking "off")))
-                      (thinking-level-slot thinking))
-                     (else 'accent)))
+(define (editor-render ed width busy? show-hw-cursor? #!optional (login-active? #f) (shell-mode #f) (pill-label #f) (path-at? #f))
+  (let* ((rail-col (if busy? 'dim 'accent))
          ;; In shell mode the gutter is the mark the row will carry: ! or !!
          (prefix (cond ((eq? shell-mode 'private) (gutter 'private))
                        (shell-mode (gutter 'shared))
@@ -331,7 +327,7 @@
                  (let* ((label (and pill-label (pill-char? cp) (pill-label (substring text i next))))
                         (label (and label (truncate-to-width label inner "…")))
                         (ch (cond (label (theme-fg 'accent label))
-                                  ((and path-at? (path-at? i)) (theme-fg 'purple (substring text i next)))
+                                  ((and path-at? (path-at? i)) (theme-fg 'accent (substring text i next)))
                                   (else (substring text i next))))
                         (cw (if label (visible-width label) (max 1 (char-wcwidth cp))))
                         (at-cur? (= i cur))

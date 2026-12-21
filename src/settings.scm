@@ -37,15 +37,25 @@
                               (handle-exceptions _ #f (save-user-setting! key (get cfg)))))
                           desc))))
     (case tab-idx
-      ((0) ;; Appearance (note: spinner is at index 3)
+      ((0) ;; Appearance
        (list
-        (vector "palette"
+        (vector "theme"
                 (lambda (cfg) *palette-name*)
                 (lambda (ts dir)
                   (if (= dir 0)
                       (tui-open-palette-picker! ts)
                       (tui-choose-palette! ts (cycle-in-list (available-palette-names) *palette-name* dir))))
                 "Base16 color palette, custom Stylix base16, or ANSI-16 terminal colors (enter lists them)")
+        (vector "accent"
+                (lambda (cfg) (string-append (car *accent*) " " (theme-fg 'accent "██")))
+                (lambda (ts dir)
+                  (if (= dir 0)
+                      (tui-open-setting-picker!
+                       ts "accent"
+                       (map (lambda (p) (vector (car p) (car p) (theme-fg (cdr p) "██") #f)) *accent-roles*)
+                       (car *accent*) tui-choose-accent! set-accent!)
+                      (tui-choose-accent! (cycle-in-list *accent-slots* (car *accent*) dir))))
+                "One theme color for the prompt and selection. Code colors do not change.")
         (vector "background"
                 (lambda (cfg) (if *theme-bg?* "theme" "transparent"))
                 (lambda (ts dir)

@@ -706,10 +706,10 @@ Tabbed configuration panel
 Tab switches tabs, Up and Down move rows, Left, Right or Enter change a setting,
 and changes are saved to
 .Pa config.sexp .
-Enter on the palette, the spinner or the thinking label lists the choices, the
-palettes with their colours; Up and Down move, the palette shows itself as you
-go, Enter keeps the choice under the cursor and Esc keeps what was.
-Either returns to the panel.
+Enter on the theme, accent, spinner or thinking label lists the choices.
+Up and Down preview the theme or accent.
+Enter saves the choice. Esc restores the previous value.
+Both return to the panel.
 Typing searches the rows of every tab, by name, then by description;
 Esc clears the search.
 Includes Base16 palettes (and custom Stylix
@@ -721,6 +721,28 @@ mode), transparent vs. theme background
 panel chrome, diff renderer and inline limit, debug view, bell/notification/progress/Kitty
 keyboard toggles, cost budget, outbound egress secret gate, and Linux Landlock
 leash mode.
+.Pp
+The theme uses the existing
+.Li palette
+setting. The snqn themes are
+.Dq snqn ,
+.Dq snqn OLED
+and
+.Dq snqn Light .
+The
+.Li accent
+setting selects one slot from
+.Li base08
+through
+.Li base0F
+(default
+.Li base0D )
+for the prompt, links and selections.
+If you change the theme, the slot stays the same.
+For example:
+.Bd -literal -offset indent
+(settings ("palette" . "Catppuccin Mocha") ("accent" . "base0E"))
+.Ed
 .Pp
 .Cm Providers
 lists the built-in providers with their sign-in state, then the custom ones.
@@ -798,10 +820,15 @@ of the model whose levels it takes:
     ("local/other" . "openrouter/qwen/qwen3")))
 .Ed
 .Ss Code blocks
-In fenced Markdown blocks, the language tag selects the colours for
-comments, strings, numbers and keywords.
-The renderer recognises C, C++, Go, Rust, JavaScript, TypeScript, Python,
-shell, Scheme, Lisp, Nix, JSON, YAML, TOML, SQL and Lua.
+In tagged Markdown fences, names in declarations use base0D, write targets
+use base0A, literals use base0B and comments use base0F.
+Keywords and reads stay plain. Punctuation is muted.
+These slots do not depend on the interface accent.
+The renderer uses local patterns, not a parser or language server.
+It recognises C, C++, Java, Go, Rust, JavaScript, TypeScript, Python,
+shell, Haskell, Lua, Nix, Vim script, Tree-sitter queries, Scheme, Racket,
+Common Lisp, Emacs Lisp,
+Clojure, Fennel, Janet, Bass, Yuck, WAT, WAST, JSON, YAML, TOML and SQL.
 An absent or unknown tag gives plain text.
 Copying a block removes the colours and rejoins wrapped lines.
 .Ss Images
@@ -850,7 +877,7 @@ A word in the prompt that starts with
 .Sq ../
 or
 .Sq ~/
-and names a file or directory that exists is drawn in purple.
+and names a file or directory that exists uses the accent colour.
 A
 .Sq /
 alone counts only in quotes, so
