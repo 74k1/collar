@@ -2668,8 +2668,8 @@
                      (mp-selected-row mp) '("openai" . 1))
         (tui-handle-model-panel-key! ts 'right)
         (check-equal "right opens the provider" (rows) '("anthropic" "local" "zeta" "openai" "astra"))
-        (check-true "an open provider shows ▾, a folded one ▸"
-                    (and (row-with "▾ openai") (row-with "▸ anthropic")))
+        (check-true "an open provider shows -, a folded one +, as in the transcript"
+                    (and (row-with "- openai") (row-with "+ anthropic")))
         (tui-handle-model-panel-key! ts 'enter)
         (check-equal "enter folds it again, and does not choose a model"
                      (list (rows) (eq? (ts-model-panel ts) mp)) '(("anthropic" "local" "zeta" "openai") #t))

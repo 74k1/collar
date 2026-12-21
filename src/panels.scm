@@ -357,7 +357,7 @@
                       (loop (cdr ms) (+ i 1)
                             (cons (truncate-to-width
                                    (string-append " " (if sel? (acc "› ") "  ")
-                                                  (dim (if open? "▾ " "▸ "))
+                                                  (dim (if open? "- " "+ "))
                                                   (if sel? (acc (theme-bold p)) (theme-fg 'strong p))
                                                   "  " (dim (number->string (cdar ms))))
                                    width "…")
