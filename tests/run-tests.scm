@@ -3468,7 +3468,10 @@
                          (any (lambda (r) (str-contains? r "└─")) rendered)
                          (any (lambda (r) (str-contains? r "current")) rendered)
                          (any (lambda (r) (str-contains? r "branch")) rendered)
-                         #t)))
+                         #t))
+        (check-true "/tree marks a command with $, as the transcript does"
+                    (and (any (lambda (r) (str-contains? r "$ ")) rendered)
+                         (not (any (lambda (r) (or (str-contains? r "▪") (str-contains? r "×"))) rendered)))))
       ;; Tab cycles All -> Prompts -> Branches -> All
       (tui-handle-key! ts 'tab)
       (check-equal "Tab switches /tree filter to Prompts" (trp-filter (ts-tree-panel ts)) 'prompts)

@@ -834,9 +834,7 @@
                            (lbl (terminal-label (tn-label n)))
                            (glyph (case kind
                                     ((user)      (theme-fg 'accent "┃ "))
-                                    ((tool)      (string-append (theme-fg (if (tn-err? n) 'error 'success)
-                                                                          (if (tn-err? n) "× " "▪ "))
-                                                                (dim "$ ")))
+                                    ((tool)      (theme-fg (if (tn-err? n) 'error 'success) "$ "))
                                     ((edit)      (theme-fg 'change "✎ "))
                                     (else        (dim "· "))))
                            (tag (cond
