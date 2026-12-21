@@ -2190,7 +2190,15 @@
         (check-true "but not on more rows than the screen has for it"
                     (let ((s (panel k 8))) (and (str-contains? s "printf") (not (str-contains? s "twelve")))))
         (check-true "a job not picked keeps to one row"
-                    (let ((s (panel (- k 1) 30))) (and (str-contains? s "printf") (not (str-contains? s "twelve")))))))
+                    (let ((s (panel (- k 1) 30))) (and (str-contains? s "printf") (not (str-contains? s "twelve")))))
+        (ts-jobs-panel-set! ts (vector k #f))
+        (check-true "the commands of all jobs start in one column"
+                    (let ((at (filter-map (lambda (r)
+                                            (let ((i (or (str-index-of r "echo out") (str-index-of r "sleep 30")
+                                                         (str-index-of r "printf"))))
+                                              (and i (visible-width (substring r 0 i)))))
+                                          (map strip-terminal-sequences (jp-render ts 80 30)))))
+                      (and (>= (length at) 2) (apply = at))))))
     (tui-handle-key! ts 'esc)
     (check-equal "esc closes the panel" (ts-jobs-panel ts) #f))
   (let ((f (make-pathname tmp "tail.txt")))
@@ -2364,7 +2372,7 @@
       (vector-set! c3 8 (- (now-ms) 2500))
       (check-true "once it has run for a second it shows · $ cmd with timer"
                   (let ((rows (reverse (plain))))
-                    (and (str-prefix? " · $ sleep 9" (car rows)) (str-suffix? "2s / 120s" (car rows))))))
+                    (and (str-prefix? " · $ sleep 9" (car rows)) (str-suffix? "2s / 2m 0s" (car rows))))))
     (tui-flash! ts "copied" 5000)
     (tui-flash! ts "spinner · dots" 5000)
     (check-equal "notes stack, the newest first"
@@ -2796,6 +2804,14 @@
                       (list 30 30.2 "45" 0 -5 'null "soon" 1e9))
                  '(30 31 45 77 77 77 77 86400))
     (check-equal "a call without a timeout gets the default" (tool-call-timeout '(("command" . "x")) 77) 77)
+    (check-equal "a resumed call's timeout is held the same way"
+                 (map (lambda (it) (vector-ref it 4))
+                      (filter (lambda (it) (eq? (vector-ref it 0) 'tool))
+                              (transcript->display-items
+                               (vector `(("type" . "function_call") ("call_id" . "c1")
+                                         ("arguments" . "{\"command\":\"sleep 9\",\"timeout_s\":2.5}")))
+                               "sh")))
+                 '(3))
     (check-equal "a command that is not a string runs nothing"
                  (map tool-call-command (list '(("command" . "ls")) '(("command" . #("ls"))) '()))
                  '("ls" "" ""))

@@ -259,7 +259,7 @@
                ("log" . ,(job-path (job-id j) "log"))))
             (str-join (list (number->string (job-id j))
                             (job-state-string j)
-                            (age-string (job-seconds j now))
+                            (fmt-duration (job-seconds j now))
                             (str-replace-all (job-command j) "\n" " "))
                       "\t"))))
      js)

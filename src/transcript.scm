@@ -188,7 +188,7 @@
         (let* ((dur (cond
                       ((eq? st 'pending)
                        (let ((el (if start (max 0 (- now start)) 0)))
-                         (string-append (fmt-precise-ms el) " / " (number->string (vector-ref item 4)) "s")))
+                         (string-append (fmt-precise-ms el) " / " (fmt-duration (vector-ref item 4)))))
                       (ran (fmt-precise-ms ran))
                       (else #f)))
                (why (cond
@@ -207,7 +207,7 @@
             ((eq? st 'pending)
              (let ((el (if start (quotient (- now start) 1000) 0)))
                (if (>= el 1)
-                   (theme-fg 'dim (string-append (fmt-duration el) " / " (number->string (vector-ref item 4)) "s"))
+                   (theme-fg 'dim (string-append (fmt-duration el) " / " (fmt-duration (vector-ref item 4))))
                    "")))
             (err?
              (let ((why (cond ((eq? end 'timeout) "timed out")
