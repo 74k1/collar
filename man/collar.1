@@ -25,7 +25,6 @@
 .Op Fl -json
 .Nm
 .Cm bg
-.Op Fl w | Fl -wake
 .Op Fl a | Fl -after
 .Op Fl m Ar note
 .Ar command
@@ -67,7 +66,8 @@ is a harness for a language model.
 It gives the model exactly one tool, a shell; it keeps the conversation in a
 file the model may edit; and after every turn it reports what the run has cost.
 The same core runtime prompt describes this loop in both interfaces; fullscreen
-sessions append interactive notes (image display, credentials, session naming).
+sessions append interactive notes (image display, credentials, session naming,
+background jobs).
 It includes persistent cross-session memory from
 .Pa ~/.local/state/collar/memory.md
 (which the model may also edit) unless
@@ -247,27 +247,31 @@ separated by tabs.
 With
 .Fl -json ,
 one object per line.
-.It Cm bg Oo Fl w | Fl -wake Oc Oo Fl a | Fl -after Oc Oo Fl m Ar note Oc Oo Fl - Oc Ar command
+.It Cm bg Oo Fl a | Fl -after Oc Oo Fl m Ar note Oc Oo Fl - Oc Ar command
 Start
 .Ar command
 in the background and print its number.
-With
-.Fl w
-.Pq or Fl -wake ,
-or
+If
+.Ev COLLAR_WAKE
+is 1, as in the model's shell in the fullscreen interface, or with
 .Fl m Ar note
-.Pq which implies Fl w ,
-the owning interactive session receives the job's exit status, optional
-.Ar note ,
-and redacted log tail directly on exit (immediately when idle, or at the next
-turn boundary when busy, without queueing a chat message), subject to any active
+or
+.Fl a ,
+the job wakes its session when it ends.
+The model receives the exit status, the
+.Ar note
+and the end of the log, with secrets redacted.
+They arrive with the next command result if the model is running commands,
+else in a new turn, subject to any
 .Fl -budget .
 With
 .Fl a
 .Pq or Fl -after ,
-delivery waits until the active run completes.
-Useful for waiting on slow builds or scheduling delayed self-checks
-.Pq e.g., Li collar bg -w -m 'check deploy' 'sleep 180' .
+the wake waits until the current run of the model ends.
+Only the fullscreen interface delivers wakes, and only for jobs that end while
+it runs.
+A job with a note is also a timer:
+.Li collar bg -m 'check the deploy' 'sleep 180' .
 One word is a command line, and the shell runs it.
 Several words are a program and its arguments and are run as they are, as
 after
@@ -286,7 +290,7 @@ itself.
 What it prints goes to
 .Pa log
 in the job's directory.
-.It Cm jobs Op Fl a Op Fl -json
+.It Cm jobs Oo Fl a Oc Op Fl -json
 List jobs, one per line: number, state, how long it ran or has run, and
 command, separated by tabs.
 The state is
@@ -298,11 +302,13 @@ if the job ended without a record.
 Inside a session the list is that session's jobs;
 .Fl a ,
 or running outside a session, lists all.
-.It Cm wait Op Fl t Ar seconds Op Ar n ...
+.It Cm wait Oo Fl t Ar seconds Oc Op Ar n ...
 Return when the jobs named have ended; with none named, the session's jobs.
-There is no notification: waiting is a command, and its timeout is the
-caller's choice.
-.It Cm kill Op Fl s Ar signal Ar n ...
+A message sent to the model while it waits reaches it when the wait ends.
+Where nothing wakes the model, as with
+.Fl p ,
+this is how it collects its jobs.
+.It Cm kill Oo Fl s Ar signal Oc Ar n ...
 Signal a job and everything it started.
 .Ar signal
 is
@@ -996,6 +1002,9 @@ is set),
 .Ev COLLAR_JOBS ,
 .Ev COLLAR_UI
 (1 in the fullscreen interface),
+.Ev COLLAR_WAKE
+(1 in the fullscreen interface; see
+.Cm bg ) ,
 .Ev COLLAR_COST_FILE ,
 .Ev COLLAR_BIN ,
 and (in interactive mode)
@@ -1156,7 +1165,14 @@ its process group;
 .Pa log ,
 what it printed;
 .Pa rc ,
-its exit status, written when it ends.
+its exit status, written when it ends;
+.Pa wake ,
+the
+.Fl m
+note, there if the job wakes its session;
+.Pa wake-after ,
+there with
+.Fl a .
 A job that ended more than a week ago is removed when the next one starts.
 .El
 .Sh EXIT STATUS

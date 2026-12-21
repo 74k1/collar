@@ -11,11 +11,11 @@ CHICKEN Scheme 5, one native binary, no eggs. Formerly `scsh`.
 - gives the model exactly one tool, `shell(command, timeout_s?)`: the shell you started
   collar from, with the environment it has (`--shell <name>` names another)
 - keeps the conversation in `transcript.json`, which the model may edit. So may you.
-- appends one meter line per turn: turn, context, tokens in and out, cost, minutes
+- appends one meter line per turn: turn, context, tokens in and out, cost, minutes, jobs
 - decides nothing else
 
 The same core runtime prompt describes this loop in the terminal and in a pipe (fullscreen
-sessions append interactive notes for image display, credentials, and naming). Put personal
+sessions append interactive notes for image display, credentials, naming, and background jobs). Put personal
 preferences in `~/.config/collar/AGENTS.md` and project instructions in the repository's
 `AGENTS.md`. Set `COLLAR_NO_AGENTS_MD=1` to skip both.
 
@@ -41,7 +41,7 @@ collar sessions                                # id, age, turns, name, cwd; tab-
 collar sessions --json | jq -r 'select(.usd > 1) | .id'
 
 n=$(collar bg make test)                       # start it, get its number, return at once
-collar bg -w -m 'check deploy' 'sleep 180'     # wake this session automatically when it finishes
+collar bg -m 'check deploy' 'sleep 180'        # inside a session: wake it in three minutes
 collar jobs                                    # number, state, time, command
 collar wait -t 600 $n && echo passed           # waiting is a command; so is its timeout
 collar kill $n                                 # the job and everything it started
@@ -52,7 +52,7 @@ collar kill $n                                 # the job and everything it start
 - everything is a file:
   `~/.config/collar/config.sexp`,
   `~/.local/state/collar/sessions/<id>/{transcript,tree,meta}.json`,
-  `~/.local/state/collar/jobs/<n>/{cmd,session,pid,log,rc,wake}`.
+  `~/.local/state/collar/jobs/<n>/{cmd,session,pid,log,rc,wake,wake-after}`.
 
 `man/collar.1` is the reference: `man -l man/collar.1`.
 
@@ -139,25 +139,29 @@ the model asks and stops, and you answer.
 
 **Style & Themes.** Frameless / hairline (`─`) / dotted (`┄`) / recessed prompt & panel chrome, Base16 palettes (plus Stylix-compatible `base16` config in `mkCollar` / `config.sexp` and clean ANSI-16 `terminal` mode), and a btop-style transparent vs. theme background toggle (`themeBackground`).
 
-**Settings & Debug View.** `/settings` is organized into four tabs (`Appearance`, `Transcript`, `Terminal`, `Agent & Safety`) sharing the same underlined tab bar as `/models` and `/resume`, covering spinners/labels, transcript detail, diff limits, `/debug` telemetry (persisted `tok/s`, TTFT, cache %, `HH:MM:SS.mmm` + ms command timings, live frame paint time), optional BEL/OSC 777/9/99 notifications, OSC 9;4 progress bar, Kitty keyboard protocol, session USD cost budget, egress gate, and Landlock leash. `Left`/`Right` step a setting; `Enter` on the palette, spinner or thinking label lists the choices (palettes with their colours, shown live as you move), and `Enter` or `Esc` returns to `/settings`.
+**Settings & Debug View.** `/settings` is organized into five tabs (`Appearance`, `Transcript`, `Terminal`, `Agent & Safety`, `Providers`) sharing the same underlined tab bar as `/models` and `/resume`, covering spinners/labels, transcript detail, diff limits, `/debug` telemetry (persisted `tok/s`, TTFT, cache %, `HH:MM:SS.mmm` + ms command timings, live frame paint time), optional BEL/OSC 777/9/99 notifications, OSC 9;4 progress bar, Kitty keyboard protocol, session USD cost budget, egress gate, and Landlock leash. `Left`/`Right` step a setting; `Enter` on the palette, spinner or thinking label lists the choices (palettes with their colours, shown live as you move), and `Enter` or `Esc` returns to `/settings`.
 
 A model list is refetched at most once every five minutes and only while the picker is
 open; a provider that has no list yet is asked when the picker opens.
 
 ## Background jobs
 
-`collar bg [-w|--wake] [-a|--after] [-m <note>] <command>` starts a command that outlives the call that
+`collar bg [-a|--after] [-m <note>] <command>` starts a command that outlives the call that
 started it, the session and collar itself. One word is a command line for the shell; several
 words are a program and its arguments, run as they are, so `collar bg sh -c 'a && b'` keeps its
-quotes. There is no daemon: a job is a directory and its output is a file. By default nothing is
-pushed to the model (waiting is a command the model runs with a timeout it chooses, and the
-meter reports running/ended jobs). Passing `-w` / `--wake` (or `-m <note>`) opts that job in to
-return its exit status, note, and redacted log tail directly to the owning interactive session on
-exit (immediately if idle, or at the next turn boundary if busy, without queueing a chat message,
-and respecting `--budget`). Pass `-a` / `--after` to defer delivery until the active run finishes.
-This covers both build/CI completion and delayed checks (`collar bg -w -m "check deploy" "sleep 180"`). The last line of
-the screen counts running jobs (`1 job ↓`), `Down` in an empty prompt (or `/jobs`) lists them
-with their `wake` flag and log tail, and leaving collar says what is still running.
+quotes. There is no daemon: a job is a directory and its output is a file.
+
+In fullscreen, a job the model starts wakes it when it ends (its shell has `COLLAR_WAKE=1`), so
+the model replies instead of waiting and you can keep talking to it. The wake carries the exit
+status, the `-m` note and the end of the log, with secrets redacted. It arrives with the next
+command result if the model is running commands, else as a new turn, within `--budget`.
+`-a` / `--after` holds it until the model's run ends. A job you start with `!collar bg` wakes the model only with `-m`
+or `-a`. A note makes a timer: `collar bg -m 'check deploy' 'sleep 180'`. With `-p` nothing wakes
+the model, and `collar wait` is how it collects its jobs.
+
+The last line of the screen counts running jobs (`1 job ↓`), `Down` in an empty prompt (or
+`/jobs`) lists them with their `wake` flag, whole command and log tail, and leaving collar says
+what is still running.
 
 ## Sessions
 

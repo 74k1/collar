@@ -1,16 +1,20 @@
 ;;;; jobs.scm — collar bg | jobs | wait | kill: commands that outlive the call that started them.
 ;;;;
 ;;;; A job is a directory, <state>/jobs/<n>:
-;;;;   cmd      the command, as given
-;;;;   session  the session that started it, if one did
-;;;;   pid      its process group
-;;;;   log      what it printed, stdout and stderr together
-;;;;   rc       its exit status; the file appears when the command ends
+;;;;   cmd         the command, as given
+;;;;   session     the session that started it, if one did
+;;;;   pid         its process group
+;;;;   log         what it printed, stdout and stderr together
+;;;;   rc          its exit status; the file appears when the command ends
+;;;;   wake        there if the job wakes its session when it ends; holds the -m note
+;;;;   wake-after  there if that waits until the run of the model ends (-a)
 ;;;;
-;;;; There is no daemon and nothing is pushed anywhere. Starting, listing, waiting and
-;;;; signalling are four small commands and the output is a file, so the model reaches all
-;;;; of it through its one shell, and so do you, from any terminal. Waiting is a command
-;;;; the model chooses to run, with a timeout it chooses. The meter line only states what is so.
+;;;; There is no daemon. Starting, listing, waiting and signalling are four small commands
+;;;; and the output is a file, so the model reaches all of it through its one shell, and so
+;;;; do you, from any terminal. Once a second the fullscreen interface wakes the model for
+;;;; each job of its session that ended with a wake file; COLLAR_WAKE=1 in the model's shell
+;;;; there gives every job one. Elsewhere nothing wakes the model: waiting is a command it
+;;;; runs, with a timeout it chooses. The meter line only states what is so.
 
 (import (chicken base)
         (chicken file)
@@ -48,9 +52,8 @@
 ;; #(id command pid state rc started ended session wake wake-after?); state: running | exited | lost.
 ;; A job is running while something holds its log, exited once rc exists, and lost if
 ;; neither is so (its supervisor was killed, or the machine went down).
-;; wake is #f, or a string ("" or the -m note) when started with `collar bg -w / --wake`
-;; or `-a / --after`. wake-after? is #t when `-a / --after` defers delivery until the
-;; active run finishes.
+;; wake is #f, or the -m note ("" if none) when the job wakes its session. wake-after? is
+;; #t when `-a / --after` defers that until the active run finishes.
 ;; The supervisor writes rc before it lets go of the log, so the lock is looked at first:
 ;; rc read before it would miss a job that ends in between, and call it lost.
 (define (job-read id)
@@ -196,20 +199,19 @@
   (let ((n (string->number (if (str-prefix? "#" arg) (substring arg 1) arg))))
     (and n (exact? n) (> n 0) n)))
 
-;; collar bg [-w|--wake] [-a|--after] [-m <note>] [--] <command...>: start it, print its number, return at once.
+;; collar bg [-a|--after] [-m <note>] [--] <command...>: start it, print its number, return at once.
 ;; Any other word that starts with - is a mistake, not a command: a command that does follows --.
-;; With -w / --wake (or -m <note>), the owning interactive session receives the job result at the next
-;; turn boundary (or wakes immediately if idle). With -a / --after, delivery waits until the current run ends.
+;; The job wakes its session when it ends if COLLAR_WAKE is 1 (the model's shell in the fullscreen
+;; interface) or -a or -m is given: at once if the session is idle, else with the next command
+;; result, or with -a / --after when the run ends. -m <note> goes with the wake.
 ;; One word is a command line, and the shell runs it. Several words are a program and its
 ;; arguments, and they are run as they are: no shell reads them a second time, so
 ;; `collar bg sh -c 'a && b'` keeps its quotes, as it would after nohup(1) or timeout(1).
 (define (bg-main args)
-  (let parse ((xs args) (wake #f) (after? #f))
+  (let parse ((xs args) (wake (and (equal? (get-environment-variable "COLLAR_WAKE") "1") "")) (after? #f))
     (cond
       ((and (pair? xs) (string=? (car xs) "--"))
        (bg-launch (cdr xs) wake after?))
-      ((and (pair? xs) (or (string=? (car xs) "-w") (string=? (car xs) "--wake")))
-       (parse (cdr xs) (or wake "") after?))
       ((and (pair? xs) (or (string=? (car xs) "-a") (string=? (car xs) "--after")))
        (parse (cdr xs) (or wake "") #t))
       ((and (pair? xs) (or (string=? (car xs) "-m") (string=? (car xs) "--message")))
@@ -217,13 +219,13 @@
            (parse (cddr xs) (cadr xs) after?)
            (jobs-fail "bg: -m takes a note")))
       ((and (pair? xs) (str-prefix? "-" (car xs)))
-       (jobs-fail "usage: collar bg [-w|--wake] [-a|--after] [-m <note>] [--] <command>"))
+       (jobs-fail "usage: collar bg [-a|--after] [-m <note>] [--] <command>"))
       (else
        (bg-launch xs wake after?)))))
 
 (define (bg-launch words wake after?)
   (if (or (null? words) (string=? (str-trim (str-join words " ")) ""))
-      (jobs-fail "usage: collar bg [-w|--wake] [-a|--after] [-m <note>] [--] <command>")
+      (jobs-fail "usage: collar bg [-a|--after] [-m <note>] [--] <command>")
       (let* ((one? (null? (cdr words)))
              (shell (or (get-environment-variable "COLLAR_SHELL") (current-shell)))
              (argv (if one? (shell-command-argv shell (car words)) words))

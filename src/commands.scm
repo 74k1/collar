@@ -483,7 +483,7 @@
          (ts-pending-tcs-set! ts (cdr tcs))
          (tui-append-item! ts t-item)
          (let ((sj (shell-job-start! cid sh cmd to
-                                     (session-child-env ss (ts-cfg ts))
+                                     (session-child-env ss (ts-cfg ts) #t)
                                      (session-sandbox-spec (ts-cfg ts) ss))))
            (ts-tool-job-set! ts (cons sj t-item))
            (ts-phase-set! ts 'tool)))))))

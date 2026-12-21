@@ -1349,7 +1349,7 @@
 ;; Append tool results + per-turn [harness] meter line. The line also says how many of
 ;; the session's background jobs run and which have ended since it last said so.
 ;; results: list of (cons call-id result-string)
-;; Optional wake-note: redacted completion report(s) from finished `-w` jobs, attached
+;; Optional wake-note: redacted reports of finished jobs that wake the session, attached
 ;; directly before the meter line so every provider schema stays valid.
 (define (session-append-tool-results! ss results edit-note #!optional (vcs-tree #f) (wake-note #f))
   (let* ((meter (string-append (session-meter-line ss) (jobs-meter-note (ss-dir ss))))
@@ -1481,7 +1481,9 @@
 ;; Strips collar's own API keys from child shells, sets non-interactive editor/pager
 ;; defaults (children have no controlling TTY), injects session secrets (from
 ;; `collar secret`), and wires SUDO_ASKPASS / SSH_ASKPASS in interactive sessions.
-(define (session-child-env ss #!optional (cfg #f))
+;; wake? is for the model's shell in the fullscreen interface: there COLLAR_WAKE=1 makes each
+;; `collar bg` job wake the session when it ends. Every other shell has it unset.
+(define (session-child-env ss #!optional (cfg #f) (wake? #f))
   (let* ((self (self-exe-path))
          (api-vars (if cfg
                        (cfg-api-env-names cfg)
@@ -1510,6 +1512,7 @@
        ("GIT_TERMINAL_PROMPT" . "0")
        ("COLLAR_SESSION"      . ,(ss-dir ss))
        ("COLLAR_UI"           . ,(if (ss-interactive? ss) "1" "0"))
+       ("COLLAR_WAKE"         . ,(and wake? "1"))
        ("COLLAR_TRANSCRIPT"   . ,(ss-transcript-path ss))
        ("COLLAR_SHELL"        . ,(ss-shell-name ss))
        ("COLLAR_PROVIDER"     . ,(ss-provider ss))

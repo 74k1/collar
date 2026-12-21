@@ -1113,7 +1113,7 @@
 (define (tui-jobs-look-now! ts)
   (ts-jobs-set! ts (cons 0 (cdr (ts-jobs ts)))))
 
-;; Build a redacted wake message when a `collar bg -w / --wake` job exits.
+;; Build a redacted wake message when a job that wakes its session exits.
 ;; Always scrubs session secrets and collar's own API keys, and on remote URLs
 ;; scrubs high-confidence secret patterns so unattended wakeups fail closed.
 (define (tui-build-job-wake-message ts ss j)
@@ -1173,7 +1173,7 @@
       (tui-deliver-wake-list! ts msgs))))
 
 ;; Once a second: how many of this session's jobs run, a row for each that ended,
-;; and wake the session for any job started with `collar bg -w / --wake` or `-a / --after`.
+;; and wake the session for each of them that has a wake file (see jobs.scm).
 (define (tui-jobs-tick! ts now)
   (let ((session (tui-jobs-session ts)))
     (when (and session (>= (- now (car (ts-jobs ts))) 1000))

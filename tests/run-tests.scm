@@ -2856,6 +2856,9 @@
         (check-equal "session-child-env unsets ANTHROPIC_API_KEY" (assoc "ANTHROPIC_API_KEY" cenv) '("ANTHROPIC_API_KEY" . #f))
         (check-equal "session-child-env unsets custom secret-env var"
                      (assoc "COLLAR_TEST_SECRET_VAR" cenv) '("COLLAR_TEST_SECRET_VAR" . #f))
+        (check-equal "COLLAR_WAKE is unset unless asked for" (assoc "COLLAR_WAKE" cenv) '("COLLAR_WAKE" . #f))
+        (check-equal "the model's shell in the fullscreen interface gets COLLAR_WAKE=1"
+                     (assoc "COLLAR_WAKE" (session-child-env ss cfg #t)) '("COLLAR_WAKE" . "1"))
         (check-true "interactive session wires SUDO_ASKPASS & SSH_ASKPASS"
                     (and (assoc "SUDO_ASKPASS" cenv) (assoc "SSH_ASKPASS" cenv)
                          (equal? (cdr (assoc "SSH_ASKPASS_REQUIRE" cenv)) "force")))
@@ -3204,7 +3207,7 @@
         (tui-handle-slash! ts "/debug")
         (check-equal "/debug toggles back off" *debug-view?* #f)))
 
-    ;; 18d-ter. Background job --wake / -w [-m note] (opt-in session wakeups)
+    ;; 18d-ter. Background job wakes: COLLAR_WAKE=1, -a, -m <note>
     (let* ((cfg (load-config '()))
            (_ (apply-config-sexp! cfg
                 '(collar-config-v1
@@ -3218,22 +3221,23 @@
            (ss (tui-ensure-session! ts))
            (sdir (ss-dir ss)))
       (set-environment-variable! "COLLAR_SESSION" sdir)
+      (unset-environment-variable! "COLLAR_WAKE")
       ;; Start a wake job with -m note printing a secret & normal line
       (let* ((out (with-output-to-string
                     (lambda ()
-                      (bg-main (list "-w" "-m" "check deploy"
+                      (bg-main (list "-m" "check deploy"
                                      "printf 'ready\\nAWS=AKIA9X8W7V6U5T4S3R2Q\\n'")))))
              (wid (string->number (str-trim out)))
              (plain-out (with-output-to-string (lambda () (bg-main (list "echo quiet-bg")))))
              (pid2 (string->number (str-trim plain-out))))
         (unset-environment-variable! "COLLAR_SESSION")
-        (check-true "collar bg -w -m starts a wake job" (and wid #t))
+        (check-true "collar bg -m starts a wake job" (and wid #t))
         (when (and wid pid2)
           (wait-main (list "-t" "5" (number->string wid) (number->string pid2)))
           (let ((wj (job-read wid))
                 (pj (job-read pid2)))
             (check-equal "wake job carries its -m note" (job-wake wj) "check deploy")
-            (check-equal "normal bg job has wake = #f" (job-wake pj) #f)
+            (check-equal "bg job without COLLAR_WAKE, -a or -m has wake = #f" (job-wake pj) #f)
             (let ((msg (tui-build-job-wake-message ts ss wj)))
               (check-true "wake message includes job id, exit 0, note, log path, and output"
                           (and (str-contains? msg (string-append "[job #" (number->string wid) " exit 0"))
@@ -3253,13 +3257,13 @@
               (when aid
                 (wait-main (list "-t" "5" (number->string aid)))
                 (check-equal "after job sets wake-after? = #t" (job-wake-after? (job-read aid)) #t))
-              (check-equal "regular -w job sets wake-after? = #f" (job-wake-after? wj) #f)
+              (check-equal "-m job sets wake-after? = #f" (job-wake-after? wj) #f)
               (ts-phase-set! ts 'streaming)
               (ts-jobs-set! ts (cons 0 3))
               (tui-jobs-tick! ts (+ (now-ms) 2000))
               (check-equal "busy session does not push wake jobs into followup-queue"
                            (length (ts-followup-queue ts)) 0)
-              (check-equal "busy session holds -w wake job in wake-queue"
+              (check-equal "busy session holds wake job in wake-queue"
                            (length (ts-wake-queue ts)) 1)
               (check-true "wake-queue entry contains note: check deploy"
                           (str-contains? (car (ts-wake-queue ts)) "note: check deploy"))
@@ -3289,11 +3293,14 @@
             (ss-budget-set! ss 0.01)
             (ss-total-cost-set! ss 0.05)
             (set-environment-variable! "COLLAR_SESSION" sdir)
-            (let* ((out3 (with-output-to-string (lambda () (bg-main (list "--wake" "echo wake-idle")))))
+            (set-environment-variable! "COLLAR_WAKE" "1")
+            (let* ((out3 (with-output-to-string (lambda () (bg-main (list "echo wake-idle")))))
                    (w3 (string->number (str-trim out3))))
               (unset-environment-variable! "COLLAR_SESSION")
+              (unset-environment-variable! "COLLAR_WAKE")
               (when w3
                 (wait-main (list "-t" "5" (number->string w3)))
+                (check-equal "COLLAR_WAKE=1 gives a plain bg job a wake" (job-wake (job-read w3)) "")
                 (ts-jobs-set! ts (cons 0 1))
                 (tui-jobs-tick! ts (+ (now-ms) 4000))
                 (check-true "idle wake appends dimmed generated user item and respects --budget"

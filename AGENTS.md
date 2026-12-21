@@ -23,7 +23,7 @@ All modules are whole-program `include`d from [src/main.scm](src/main.scm) into 
 - `src/vt.scm` — Terminal control sequences, verified clipboard + OSC 52, Kitty inline images, OSC-8/7/9;4/22/777/99, 1-line adaptive footer, and incremental VT/CSI/Kitty/SGR-mouse/bracketed-paste input parser.
 - `src/transcript.scm` — Transcript display items, gutter, 3-stage `Ctrl+O` commands, inline dimmed `›` thoughts, and joined collapse.
 - `src/editor.scm` — Multiline `┃` rail prompt editor, history, Tab path completion, paste & image pills, and external `$EDITOR`.
-- `src/panels.scm` — Filterable choice lists and `/models`, `/thinking`, `/resume`, `/tree`, `/jobs`, and `/usage` docks.
+- `src/panels.scm` — Filterable choice lists, `/models`, `/thinking`, `/resume`, `/tree`, `/jobs`, and `/usage` docks, and background job wakes.
 - `src/settings.scm` — `/settings` tabs (Appearance, Transcript, Terminal, Agent & Safety, Providers) and `askpass` / secret / egress-gate docks.
 - `src/commands.scm` — Transcript rebuild, run stats, shell mode, slash command table & handlers, and TUI agent-turn orchestration.
 - `src/tui.scm` — Fullscreen alt-screen `tui-state`, frame layout, `*row-cache*` synchronized row-diff painter with btop-style transparent/theme bg, mouse & keyboard dispatch, and main `poll(2)` event loop.

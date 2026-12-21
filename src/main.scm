@@ -40,7 +40,7 @@
     "       collar [options] -p <prompt>      run once: the answer on stdout, nothing else\n"
     "       <command> | collar [-p <prompt>]  stdin is the prompt, or is appended to it\n"
     "       collar sessions [--json]          id, age, turns, name, cwd; newest first\n"
-    "       collar bg [-w] [-a] [-m note] <cmd> start in background (-w wakes next turn, -a after run)\n"
+    "       collar bg [-a] [-m note] <cmd>    start in background (-a: wake after the run)\n"
     "       collar jobs [-a] [--json]         number, state, time, command\n"
     "       collar wait [-t seconds] [n...]   return when they have ended, with their status\n"
     "       collar kill [-s signal] <n...>    signal a job and everything it started\n"
