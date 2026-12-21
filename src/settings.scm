@@ -701,7 +701,10 @@
                  (string-append "   "
                                 (theme-fg 'accent "[r]") (dim " redact & send   ")
                                 (theme-fg 'change "[s]") (dim " send anyway (allow this session)   ")
-                                (theme-fg 'error "[c]") (dim " cancel turn")))))
+                                (theme-fg 'error "[c]") (dim " cancel turn"))
+                 (string-append "   "
+                                (theme-fg 'accent "[R]") (dim " always redact   ")
+                                (theme-fg 'change "[S]") (dim " always send")))))
      width)))
 
 (define (tui-finish-tool-batch! ts results edit-st steer?)
@@ -724,19 +727,25 @@
          (findings (vector-ref eg 0))
          (results  (vector-ref eg 1))
          (edit-st  (vector-ref eg 2))
-         (steer?   (vector-ref eg 3)))
+         (steer?   (vector-ref eg 3))
+         (always (cond ((equal? key "R") "redact") ((equal? key "S") "off") (else #f))))
+    (when always
+      (cfg-egress-gate-set! (ts-cfg ts) always)
+      (handle-exceptions _ #f (save-user-setting! "egressGate" always)))
     (cond
       ((or (equal? key "r") (equal? key "R") (eq? key 'enter))
        (let ((redacted (map (lambda (kv) (cons (car kv) (egress-redact (cdr kv) findings))) results)))
          (ts-egress-gate-set! ts #f)
          (tui-emit-progress! ts 'indeterminate)
-         (tui-flash! ts (string-append "egress · redacted " (number->string (length findings))) 1800)
+         (tui-flash! ts (if always "egress · always redact"
+                            (string-append "egress · redacted " (number->string (length findings))))
+                     1800)
          (tui-finish-tool-batch! ts redacted edit-st steer?)))
       ((or (equal? key "s") (equal? key "S"))
        (ts-egress-allowed-set! ts (append (map ef-raw findings) (ts-egress-allowed ts)))
        (ts-egress-gate-set! ts #f)
        (tui-emit-progress! ts 'indeterminate)
-       (tui-flash! ts "egress · allowed for this session" 1800)
+       (tui-flash! ts (if always "egress · always send" "egress · allowed for this session") 1800)
        (tui-finish-tool-batch! ts results edit-st steer?))
       ((or (equal? key "c") (equal? key "C") (eq? key 'esc) (eq? key 'ctrl-c))
        (let ((redacted (map (lambda (kv) (cons (car kv) (egress-redact (cdr kv) findings))) results))

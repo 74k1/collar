@@ -3360,6 +3360,47 @@
                                       (ts-items ts))
                                  #t))))))))
 
+    ;; 18d-ter-bis. Egress gate: R and S also keep the choice as the egressGate mode
+    (let* ((cfg (load-config '()))
+           (_ (apply-config-sexp! cfg
+                '(collar-config-v1
+                   (default-provider . "remote")
+                   (default-model . "m")
+                   (providers . (("remote" . (("baseUrl" . "https://api.example.com/v1")
+                                              ("api" . "openai-chat")
+                                              ("apiKey" . "sk-test-gate-key-00000000")
+                                              ("models" . ("m")))))))))
+           (ts (tui-state-new cfg 80 24 #f))
+           (ss (tui-ensure-session! ts))
+           (hold! (lambda (key)
+                    (cfg-egress-gate-set! cfg "ask")
+                    (ts-phase-set! ts 'tool)
+                    (tui-egress-check-and-continue! ts (list (cons "call_g" (string-append "AWS=" key "\n"))) #f #f)))
+           (sent (lambda ()
+                   (let ((items (ss-items-vec ss)))
+                     (json-alist-ref (vector-ref items (- (vector-length items) 1)) "content" "")))))
+      ;; Over budget: the next turn stops before it calls the API.
+      (ss-budget-set! ss 0.01)
+      (ss-total-cost-set! ss 0.05)
+      (hold! "AKIA1B2C3D4E5F6G7H8J")
+      (check-true "the egress gate holds the result and offers always redact and always send"
+                  (let ((shown (if (ts-egress-gate ts) (map strip-terminal-sequences (egress-gate-render ts 80)) '())))
+                    (and (any (lambda (l) (str-contains? l "[R] always redact")) shown)
+                         (any (lambda (l) (str-contains? l "[S] always send")) shown)
+                         #t)))
+      (tui-handle-egress-gate-key! ts "R")
+      (check-equal "R sets and saves egressGate redact"
+                   (list (cfg-egress-gate cfg) (cfg-egress-gate (load-config '()))) '("redact" "redact"))
+      (check-true "R sends the result redacted"
+                  (and (not (ts-egress-gate ts)) (str-contains? (sent) "[redacted: AWS access key]")))
+      (hold! "AKIA9J8H7G6F5E4D3C2B")
+      (tui-handle-egress-gate-key! ts "S")
+      (check-equal "S sets and saves egressGate off"
+                   (list (cfg-egress-gate cfg) (cfg-egress-gate (load-config '()))) '("off" "off"))
+      (check-true "S sends the result as it is"
+                  (and (not (ts-egress-gate ts)) (str-contains? (sent) "AKIA9J8H7G6F5E4D3C2B")))
+      (save-user-setting! "egressGate" "ask"))
+
     ;; 18d-quater. /new alias and double-Esc opens /tree
     (let* ((ts (tui-state-new (load-config '()) 80 24 #f)))
       (tui-append-item! ts (vector 'notice "hi" #f))

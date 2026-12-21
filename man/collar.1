@@ -921,9 +921,24 @@ mode, the TUI pauses and lets you press
 .Cm r
 (redact and send),
 .Cm s
-(send anyway and allow for this session), or
+(send anyway and allow for this session),
+.Cm R
+(always redact),
+.Cm S
+(always send), or
 .Cm c
 (cancel the turn).
+.Cm R
+and
+.Cm S
+also set the mode to
+.Cm redact
+or
+.Cm off
+and save it to
+.Pa config.sexp ;
+.Li /settings
+changes it back.
 .Ss Terminal Amenities
 .Nm
 emits OSC 7 working-directory updates, OSC 8 hyperlinks for Markdown links to

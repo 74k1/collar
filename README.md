@@ -120,7 +120,7 @@ the model can remove it again.
 **Secrets, `sudo` & Outbound Egress Gate.**
 - `collar secret NAME [why]` prompts you with a masked dock input; the value is injected as `$NAME` in later commands and redacted from output.
 - `collar askpass [prompt]` delivers one-shot passwords over a mode `0600` FIFO (`SUDO_ASKPASS` / `SSH_ASKPASS` / `SSH_ASKPASS_REQUIRE=force` are wired automatically in interactive sessions, supporting local `sudo -A` and remote `collar askpass | ssh host 'sudo -S ...'`). Passwords never touch disk and are wiped from memory when the command finishes.
-- Collar's own API keys never enter child shell environments and are always hard-redacted if they appear in output. Before sending tool output to a non-local API endpoint, an outbound egress gate flags high-confidence credential patterns and lets you `[r]` redact & send, `[s]` send anyway (allow this session), or `[c]` cancel.
+- Collar's own API keys never enter child shell environments and are always hard-redacted if they appear in output. Before sending tool output to a non-local API endpoint, an outbound egress gate flags high-confidence credential patterns and lets you `[r]` redact & send, `[s]` send anyway (allow this session), `[R]` always redact, `[S]` always send, or `[c]` cancel. `R` and `S` save the mode (`redact` or `off`) to `config.sexp`.
 - Optional `--leash vault-shield|workspace` enables a Linux Landlock LSM sandbox (`off` by default so local setuid `sudo` continues to work unless opted in).
 
 **Pastes.** Ten lines or a thousand characters pasted at once stand in the prompt as one
