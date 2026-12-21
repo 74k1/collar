@@ -2526,7 +2526,7 @@
       (tui-handle-slash! ts "/name review changes")
       (check-true "renaming moves the session to Named" (json-alist-ref (session-read-meta dir) "named" #f))
       (let* ((wide-f (strip-terminal-sequences (tui-render-footer ts 200)))
-             (narrow-f (strip-terminal-sequences (tui-render-footer ts 30)))
+             (narrow-f (strip-terminal-sequences (tui-render-footer ts 20)))
              (dir-lbl (shorten-home (current-directory))))
         (check-true "the name appears in both title and footer right after the path"
                     (and (str-suffix? ": review changes" (tui-title ts))
@@ -3945,7 +3945,7 @@
                      "ll-mem" "sh"
                      (string-append "printf 'MEM_OK\\n' > '" mem "' && cat '" mem
                                     "' && (cat '" auth-f "' 2>&1 || printf 'AUTH_BLOCKED\\n')")
-                     5 '() spec)))
+                     5 (list (cons "HOME" tmp)) spec)))
             (let w ((n 0)) (unless (or (shell-job-pump! sj) (> n 200)) (sleep-ms 15) (w (+ n 1))))
             (let ((out (shell-job-output-string sj)))
               (check-true "Landlock vault-shield allows reading and writing memory.md"

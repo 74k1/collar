@@ -315,8 +315,10 @@ static int collar_path_is_prefix(const char *prefix, const char *path) {
     return (path[n] == '\\0' || path[n] == '/' || (n == 1 && prefix[0] == '/'));
 }
 
-/* Walk directory `dir`, granting `access` to every child except those in `skip`,
- * and recursively descending into `drill_target` when it is strictly inside a child. */
+/* Grant sibling paths, never an ancestor of a protected directory. */
+static void collar_ll_drill_ancestors(int, const char *, const char *, const char *,
+                                      const char *, uint64_t, uint64_t);
+
 static void collar_ll_allow_dir_except(int rfd, const char *dir, const char *const *skip,
                                        const char *drill1, const char *drill2,
                                        uint64_t access, uint64_t handled) {
@@ -331,6 +333,10 @@ static void collar_ll_allow_dir_except(int rfd, const char *dir, const char *con
             ? snprintf(child, sizeof(child), \"/%s\", de->d_name)
             : snprintf(child, sizeof(child), \"%s/%s\", dir, de->d_name);
         if (n <= 0 || (size_t)n >= sizeof(child)) continue;
+        if (skip && drill2 && collar_path_is_prefix(child, drill2)) {
+            collar_ll_drill_ancestors(rfd, drill2, NULL, drill2, dir, access, handled);
+            continue;
+        }
         if ((drill1 && collar_path_is_prefix(child, drill1)) ||
             (drill2 && collar_path_is_prefix(child, drill2))) {
             continue;
@@ -405,7 +411,7 @@ static int collar_apply_landlock(int mode, const char *cwd, const char *session_
             \".ssh\", \".gnupg\", \".aws\", \".kube\", \".netrc\",
             \".password-store\", \".docker\", \".age\", \".config\", \".local\", NULL
         };
-        collar_ll_allow_dir_except(rfd, home, home_vaults, NULL, NULL, base_acc, handled);
+        collar_ll_allow_dir_except(rfd, home, home_vaults, NULL, cs, base_acc, handled);
 
         /* Inside $HOME/.config: allow non-vault subdirectories. */
         char cfgdir[PATH_MAX];
@@ -413,7 +419,7 @@ static int collar_apply_landlock(int mode, const char *cwd, const char *session_
         static const char *const cfg_vaults[] = {
             \"gh\", \"1Password\", \"op\", \"sops\", \"gcloud\", \"helm\", NULL
         };
-        collar_ll_allow_dir_except(rfd, cfgdir, cfg_vaults, NULL, NULL, base_acc, handled);
+        collar_ll_allow_dir_except(rfd, cfgdir, cfg_vaults, NULL, cs, base_acc, handled);
 
         /* Inside $HOME/.local and .local/state: allow everything except collar's auth.sexp / other sessions. */
         char localdir[PATH_MAX], statedir[PATH_MAX];
@@ -421,8 +427,8 @@ static int collar_apply_landlock(int mode, const char *cwd, const char *session_
         snprintf(statedir, sizeof(statedir), \"%s/.local/state\", home);
         static const char *const skip_state[] = { \"state\", NULL };
         static const char *const skip_collar[] = { \"collar\", NULL };
-        collar_ll_allow_dir_except(rfd, localdir, skip_state, NULL, NULL, base_acc, handled);
-        collar_ll_allow_dir_except(rfd, statedir, skip_collar, NULL, NULL, base_acc, handled);
+        collar_ll_allow_dir_except(rfd, localdir, skip_state, NULL, cs, base_acc, handled);
+        collar_ll_allow_dir_except(rfd, statedir, skip_collar, NULL, cs, base_acc, handled);
     }
 
     /* If collar_state lives outside HOME (e.g. custom XDG_STATE_HOME), drill its own ancestors. */
