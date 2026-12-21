@@ -2170,6 +2170,17 @@
     (let ((rows (map strip-terminal-sequences (jp-render ts 80 30))))
       (check-true "the jobs panel lists the jobs" (and (any (lambda (r) (str-contains? r "exit 3")) rows) #t))
       (check-true "and shows the end of the picked job's log" (and (any (lambda (r) (str-contains? r "│ err")) rows) #t)))
+    (let ((cmd "printf '%s\\n' one two three four five six seven eight nine ten eleven twelve")
+          (panel (lambda (k h)
+                   (ts-jobs-panel-set! ts (vector k #f))
+                   (str-join (map (lambda (r) (str-trim (strip-terminal-sequences r))) (jp-render ts 40 h)) " "))))
+      (job-start! (list "true") cmd "/sess/c")
+      (let ((k (- (length (tui-jobs-list ts)) 1)))
+        (check-true "the picked job's command is there in full, wrapped" (str-contains? (panel k 30) cmd))
+        (check-true "but not on more rows than the screen has for it"
+                    (let ((s (panel k 8))) (and (str-contains? s "printf") (not (str-contains? s "twelve")))))
+        (check-true "a job not picked keeps to one row"
+                    (let ((s (panel (- k 1) 30))) (and (str-contains? s "printf") (not (str-contains? s "twelve")))))))
     (tui-handle-key! ts 'esc)
     (check-equal "esc closes the panel" (ts-jobs-panel ts) #f))
   (let ((f (make-pathname tmp "tail.txt")))

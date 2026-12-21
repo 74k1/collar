@@ -1209,7 +1209,7 @@
                 ((pair? (ts-wake-after-queue ts)) (tui-deliver-wake-after! ts))))))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; The jobs panel: the session's jobs, and the end of the picked one's log
+;;; The jobs panel: the session's jobs, the picked one's whole command, and the end of its log
 ;;; ---------------------------------------------------------------------------
 
 (define (tui-jobs-list ts)
@@ -1232,6 +1232,8 @@
          (dim (lambda (s) (theme-fg 'dim s)))
          (max-list (max 1 (min 6 n)))
          (start (max 0 (min (- idx (quotient max-list 2)) (- n max-list))))
+         ;; The picked job's command, wrapped, gets the rows left by the other jobs, 6 of log and the panel's 7.
+         (cmd-max (max 1 (- max-height 12 max-list)))
          (rows
           (let loop ((xs (take (drop js start) (min max-list (- n start)))) (i start) (acc '()))
             (if (null? xs)
@@ -1241,18 +1243,27 @@
                        (state (theme-fg (cond ((eq? st 'running) 'teal)
                                               ((eqv? (job-rc j) 0) 'dim)
                                               (else 'error))
-                                        (job-state-string j))))
+                                        (job-state-string j)))
+                       (head (string-append " " (if (= i idx) (theme-fg 'accent "›") " ") " "
+                                            (theme-fg 'strong (number->string (job-id j))) "  " state
+                                            (cond ((job-wake-after? j) (string-append " " (theme-fg 'accent "wake(after)")))
+                                                  ((job-wake j) (string-append " " (theme-fg 'accent "wake")))
+                                                  (else ""))
+                                            "  " (theme-fg 'muted (age-string (job-seconds j now))) "  "))
+                       (cmd-rows
+                        (if (= i idx)
+                            (let* ((hw (visible-width head))
+                                   (inner (max 8 (- width hw)))
+                                   (wrapped (wrap-text-with-ansi (display-safe-text (job-command j)) inner))
+                                   (kept (if (> (length wrapped) cmd-max)
+                                             (append (take wrapped (- cmd-max 1))
+                                                     (list (string-append (list-ref wrapped (- cmd-max 1)) "…")))
+                                             wrapped)))
+                              (cons (string-append head (car kept))
+                                    (map (lambda (l) (string-append (make-string hw #\space) l)) (cdr kept))))
+                            (list (string-append head (one-line-summary (job-command j) (max 8 (- width 34))))))))
                   (loop (cdr xs) (+ i 1)
-                        (cons (truncate-to-width
-                               (string-append " " (if (= i idx) (theme-fg 'accent "›") " ") " "
-                                              (theme-fg 'strong (number->string (job-id j))) "  " state
-                                              (cond ((job-wake-after? j) (string-append " " (theme-fg 'accent "wake(after)")))
-                                                    ((job-wake j) (string-append " " (theme-fg 'accent "wake")))
-                                                    (else ""))
-                                              "  " (theme-fg 'muted (age-string (job-seconds j now))) "  "
-                                              (one-line-summary (job-command j) (max 8 (- width 34))))
-                               width "…")
-                              acc))))))
+                        (append (reverse (map (lambda (l) (truncate-to-width l width "…")) cmd-rows)) acc))))))
          (sel (and (> n 0) (list-ref js idx)))
          (log-n (if (vector-ref jp 1) (max 6 (- max-height (+ (length rows) 7))) 6))
          (text (and sel (file-tail (job-path (job-id sel) "log") 16384)))
