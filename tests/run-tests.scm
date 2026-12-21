@@ -1757,7 +1757,7 @@
     (check-true "the name is in the wide mark"
                 (str-contains? (strip-terminal-sequences (list-ref (render-startup-header "collar" 80) 4)) "▄▀▀ ▄▀▄ █ █ ▄▀█ █▀"))
     (check-true "its line is one run of one colour"
-                (str-contains? (list-ref (render-startup-header "collar" 80) 8) "put your agent on a leash."))
+                (str-contains? (list-ref (render-startup-header "collar" 80) 8) "let your agent off the leash."))
     (tui-append-item! ts (vector 'notice "x" #f))
     (check-equal "and gives the rows back with the first thing said" (vector-length (tui-build-transcript-lines ts 80)) 2)
     (check-true "the answer starts where commands do"

@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/collar.png" width="168" alt=""></p>
 <h1 align="center">collar</h1>
-<p align="center"><em>Put your agent on a leash.</em></p>
+<p align="center"><em>Let your agent off the leash.</em></p>
 
 A harness: one shell, the model's own memory, and a meter
 ([Freehand, arXiv:2612.02442](https://arxiv.org/html/2612.02442v1)).
