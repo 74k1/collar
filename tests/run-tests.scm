@@ -1638,7 +1638,8 @@
   (check-equal "fmt-tokens millions" (fmt-tokens 1500000) "1.5M")
   (check-equal "fmt-duration seconds" (fmt-duration 6) "6s")
   (check-equal "fmt-duration minutes" (fmt-duration 75) "1m 15s")
-  (check-equal "fmt-duration always has the seconds" (fmt-duration 3600) "1h 0s")
+  (check-equal "fmt-duration leaves out a zero unit" (fmt-duration 3600) "1h")
+  (check-equal "fmt-duration of nothing is 0s" (fmt-duration 0) "0s")
   (let ((ts (tui-state-new (load-config '()) 80 24 #f)))
     (tui-run-begin! ts)
     (let ((run (ts-run ts)))
@@ -2382,7 +2383,7 @@
       (vector-set! c3 8 (- (now-ms) 2500))
       (check-true "once it has run for a second it shows · $ cmd with timer"
                   (let ((rows (reverse (plain))))
-                    (and (str-prefix? " · $ sleep 9" (car rows)) (str-suffix? "2s / 2m 0s" (car rows))))))
+                    (and (str-prefix? " · $ sleep 9" (car rows)) (str-suffix? "2s / 2m" (car rows))))))
     (tui-flash! ts "copied" 5000)
     (tui-flash! ts "spinner · dots" 5000)
     (check-equal "notes stack, the newest first"

@@ -395,14 +395,14 @@
           ((< n 999950000) (one (/ n 1000000.0) "M"))
           (else (one (/ n 1000000000.0) "B")))))
 
-;; 4s, 1m 15s, 2h 0s: every unit that is not zero, and always the seconds.
+;; 4s, 1m 15s, 2h: every unit that is not zero, or 0s.
 (define (fmt-duration secs)
   (let loop ((rem (max 0 secs)) (units '(("d" . 86400) ("h" . 3600) ("m" . 60) ("s" . 1))) (acc '()))
     (if (null? units)
         (str-join (reverse acc) " ")
         (let* ((size (cdar units)) (amount (quotient rem size)))
           (loop (remainder rem size) (cdr units)
-                (if (or (> amount 0) (= size 1))
+                (if (or (> amount 0) (and (= size 1) (null? acc)))
                     (cons (string-append (number->string amount) (caar units)) acc)
                     acc))))))
 
