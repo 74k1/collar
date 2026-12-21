@@ -1074,25 +1074,28 @@
     (usage-abort! (ts-usage-panel ts))
     (ts-usage-panel-set! ts #f)))
 
+;; A message you typed is queued. The output of your ! commands waits in the same queues
+;; and does not count: it is not shown.
 (define (tui-has-queued? ts)
-  (or (pair? (ts-steer-queue ts)) (pair? (ts-followup-queue ts))))
+  (or (any string? (ts-steer-queue ts)) (any string? (ts-followup-queue ts))))
 
 ;; The model works, or a command of yours runs: the spinner turns.
 (define (tui-working? ts)
   (or (memq (ts-phase ts) '(streaming tool)) (ts-user-job ts)))
 
 ;; Pull queued messages back into the editor for editing (Up in empty editor / Alt+Up / Esc).
+;; The output of your ! commands stays queued.
 (define (tui-dequeue-to-editor! ts)
   (when (tui-has-queued? ts)
     (let* ((ed (ts-editor ts))
-           (all (append (ts-steer-queue ts) (ts-followup-queue ts)))
+           (all (filter string? (append (ts-steer-queue ts) (ts-followup-queue ts))))
            (joined (str-join all "\n"))
            (cur (ed-text ed))
            (combined (if (> (string-length (str-trim cur)) 0)
                          (string-append joined "\n" cur)
                          joined)))
-      (ts-steer-queue-set! ts '())
-      (ts-followup-queue-set! ts '())
+      (ts-steer-queue-set! ts (filter pair? (ts-steer-queue ts)))
+      (ts-followup-queue-set! ts (filter pair? (ts-followup-queue ts)))
       (ed-text-set! ed combined)
       (ed-cursor-set! ed (string-length combined))
       (ts-dirty?-set! ts #t))))

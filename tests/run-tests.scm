@@ -1738,8 +1738,9 @@
     (check-equal "tab completes to the command the list points at" (ed-text ed) "/logout ")
     (check-equal "a completed command is no longer listed" (tui-completions ts) '()))
   ;; A command of your own runs beside the model. While the model works, Enter steers its
-  ;; output into the run and Alt+Enter queues it after the run; when the model is idle the
-  ;; output goes into the transcript. Esc stops the model first, then your command.
+  ;; output into the run and Alt+Enter queues it after the run, and neither is shown as a
+  ;; queued message; when the model is idle the output goes into the transcript. Esc stops
+  ;; the model first, then your command.
   (let* ((cfg (load-config '()))
          (ts (tui-state-new cfg 80 24 #f))
          (ed (ts-editor ts))
@@ -1757,22 +1758,31 @@
     (ed-text-set! ed "") (ed-cursor-set! ed 0) (ts-shell-mode-set! ts #f)
     (finish!)
     (check-true "Enter: its output steers the run"
-                (and (= (length (ts-steer-queue ts)) 1) (str-contains? (car (ts-steer-queue ts)) "steered")))
+                (and (= (length (ts-steer-queue ts)) 1) (str-contains? (cdar (ts-steer-queue ts)) "steered")))
+    (receive (dock _r _c) (tui-render-dock ts 80 24 0)
+      (check-true "and is not shown as a queued message"
+                  (not (any (lambda (l) (str-contains? l "ran this myself")) dock))))
+    (tui-handle-key! ts 'alt-up)
+    (check-true "and is not taken back into the prompt"
+                (and (= (length (ts-steer-queue ts)) 1) (string=? (ed-text ed) "") (not (tui-has-queued? ts))))
     (run! "printf queued" 'alt-enter)
     (finish!)
     (check-true "Alt+Enter: its output follows the run"
-                (and (= (length (ts-followup-queue ts)) 1) (str-contains? (car (ts-followup-queue ts)) "queued")))
+                (and (= (length (ts-followup-queue ts)) 1) (str-contains? (cdar (ts-followup-queue ts)) "queued")))
     (run! "!printf private" 'enter)
     (finish!)
     (check-equal "!! runs at once too, and the model gets none of it"
                  (list (length (ts-steer-queue ts)) (length (ts-followup-queue ts))) '(1 1))
-    (ts-steer-queue-set! ts '())
-    (ts-followup-queue-set! ts '())
     (run! "sleep 5" 'enter)
     (tui-handle-key! ts 'esc)
     (check-true "esc stops the model and leaves your command running"
                 (and (eq? (ts-phase ts) 'idle) (ts-user-job ts) #t))
     (check-true "which keeps the spinner turning" (and (tui-working? ts) #t))
+    (let ((tr (json->string (ss-items-vec (ts-session ts)))))
+      (check-true "the output of the commands before goes into the transcript, unseen"
+                  (and (str-contains? tr "printf steered") (str-contains? tr "printf queued")
+                       (null? (ts-steer-queue ts)) (null? (ts-followup-queue ts)) (string=? (ed-text ed) "")
+                       (not (any (lambda (it) (eq? (vector-ref it 0) 'user)) (ts-items ts))))))
     (let ((it (vector-ref (ts-user-job ts) 1)))
       (tui-handle-key! ts 'esc)
       (check-equal "esc again stops your command" (list (ts-user-job ts) (vector-ref it 10)) '(#f cancelled)))

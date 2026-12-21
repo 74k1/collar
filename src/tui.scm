@@ -574,8 +574,8 @@
     ((ts-picker ts)
      (values (picker-render (ts-picker ts) cols (max 5 (- rows 2)) now) #f #f))
     (else
-     (let* ((qrows (render-queued-rail-rows (map (lambda (s) (tui-pills-expand ts s 'label)) (ts-steer-queue ts))
-                                            (map (lambda (s) (tui-pills-expand ts s 'label)) (ts-followup-queue ts))
+     (let* ((qrows (render-queued-rail-rows (map (lambda (s) (tui-pills-expand ts s 'label)) (filter string? (ts-steer-queue ts)))
+                                            (map (lambda (s) (tui-pills-expand ts s 'label)) (filter string? (ts-followup-queue ts)))
                                             cols (max 3 (quotient rows 3))))
             (matches (tui-completions ts))
             (steps (tui-path-steps ts))
@@ -1503,7 +1503,7 @@
                           (let ((next-msg (car (ts-followup-queue ts))))
                             (ts-followup-queue-set! ts (cdr (ts-followup-queue ts)))
                             (tui-run-end! ts #f)
-                            (tui-send-user! ts ss next-msg)
+                            (tui-send-queued! ts ss next-msg)
                             (tui-start-llm-turn! ts)))
                          (else
                           (ts-phase-set! ts 'idle))))))))))))

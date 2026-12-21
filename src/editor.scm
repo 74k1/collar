@@ -754,6 +754,16 @@
     (tui-append-item! ts (vector 'user (str-trim (tui-pills-expand ts text 'display)) #f))
     (session-append-user! ss (tui-pills-expand ts text 'model) #t (tui-take-images! ts ss text) #t snap)))
 
+;; A queued message is your text, or (command . text) for a ! command of yours that
+;; ended while the model worked. The model gets both the same way. The command and its
+;; output are on screen already, in the command's item, and are not shown again.
+(define (tui-send-queued! ts ss m)
+  (if (string? m)
+      (tui-send-user! ts ss m)
+      (begin
+        (tui-take-up-edit! ts ss)
+        (session-append-user! ss (cdr m) #f))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; The prompt in your editor
 ;;; ---------------------------------------------------------------------------

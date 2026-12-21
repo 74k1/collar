@@ -432,7 +432,7 @@
         (sq (ts-steer-queue ts)))
     (ts-steer-queue-set! ts '())
     (for-each (lambda (msg)
-                (tui-send-user! ts ss msg))
+                (tui-send-queued! ts ss msg))
               sq)
     (tui-start-llm-turn! ts)))
 
@@ -540,7 +540,13 @@
   (tui-run-end! ts #t)
   (when discard? (ts-outcome-set! ts #f))
   (when (tui-has-queued? ts)
-    (tui-dequeue-to-editor! ts)))
+    (tui-dequeue-to-editor! ts))
+  ;; What stays queued is the output of your ! commands: into the transcript, as when
+  ;; the model is idle.
+  (let ((left (append (ts-steer-queue ts) (ts-followup-queue ts))))
+    (ts-steer-queue-set! ts '())
+    (ts-followup-queue-set! ts '())
+    (for-each (lambda (m) (tui-send-queued! ts (ts-session ts) m)) left)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Slash commands
@@ -1036,9 +1042,9 @@
              (tui-take-up-edit! ts ss)       ; the command may have been an edit of the transcript
              (session-append-user! ss msg #f))
             ((eq? (vector-ref job 2) 'followup)
-             (ts-followup-queue-set! ts (append (ts-followup-queue ts) (list msg))))
+             (ts-followup-queue-set! ts (append (ts-followup-queue ts) (list (cons 'command msg)))))
             (else
-             (ts-steer-queue-set! ts (append (ts-steer-queue ts) (list msg))))))))))
+             (ts-steer-queue-set! ts (append (ts-steer-queue ts) (list (cons 'command msg)))))))))))
 
 (define (tui-submit-input! ts #!optional (queue-mode 'steer))
   (let* ((ed (ts-editor ts))
