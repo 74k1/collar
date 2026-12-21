@@ -1141,44 +1141,72 @@
           (if (pair? pats) (egress-redact clean2 pats) clean2))
         clean2)))
 
+(define (tui-can-wake-now? ts)
+  (and (eq? (ts-phase ts) 'idle)
+       (not (ts-login-session ts))
+       (not (ts-askpass ts))
+       (not (ts-secret ts))
+       (not (ts-egress-gate ts))))
+
+(define (tui-deliver-wake-list! ts msgs)
+  (let ((ss (ts-session ts))
+        (combined (str-join msgs "\n\n")))
+    (when (and ss (> (string-length combined) 0))
+      (tui-take-up-edit! ts ss)
+      (tui-append-item! ts (vector 'user combined #t))
+      (session-append-user! ss combined #t '())
+      (tui-start-llm-turn! ts))))
+
+(define (tui-deliver-wakes! ts)
+  (let ((msgs (ts-wake-queue ts)))
+    (ts-wake-queue-set! ts '())
+    (when (pair? msgs)
+      (tui-deliver-wake-list! ts msgs))))
+
+(define (tui-deliver-wake-after! ts)
+  (let ((msgs (ts-wake-after-queue ts)))
+    (ts-wake-after-queue-set! ts '())
+    (when (pair? msgs)
+      (tui-deliver-wake-list! ts msgs))))
+
 ;; Once a second: how many of this session's jobs run, a row for each that ended,
-;; and wake the session for any job started with `collar bg -w / --wake`.
+;; and wake the session for any job started with `collar bg -w / --wake` or `-a / --after`.
 (define (tui-jobs-tick! ts now)
   (let ((session (tui-jobs-session ts)))
     (when (and session (>= (- now (car (ts-jobs ts))) 1000))
       (let ((st (handle-exceptions _ (cons 0 '()) (jobs-status session 'screen))))
         (unless (= (car st) (cdr (ts-jobs ts))) (ts-dirty?-set! ts #t))
         (ts-jobs-set! ts (cons now (car st)))
-        (let ((wake-jobs '()))
+        (let ((now-wakes '())
+              (after-wakes '()))
           (for-each
            (lambda (j)
-             (let ((w? (and (job-wake j) #t)))
+             (let ((w? (and (job-wake j) #t))
+                   (a? (job-wake-after? j)))
                (tui-append-item! ts (vector 'notice
                                             (string-append "job " (number->string (job-id j))
-                                                           (if w? " · wake · " " · ")
+                                                           (cond (a? " · wake(after) · ")
+                                                                 (w? " · wake · ")
+                                                                 (else " · "))
                                                            (job-state-string j)
                                                            " · `" (one-line-summary (job-command j) 60) "`")
                                             (not (eqv? (job-rc j) 0))))
-               (when w? (set! wake-jobs (cons j wake-jobs)))))
+               (when w?
+                 (if a?
+                     (set! after-wakes (cons j after-wakes))
+                     (set! now-wakes (cons j now-wakes))))))
            (cdr st))
-          (when (pair? wake-jobs)
-            (let* ((ss (ts-session ts))
-                   (msgs (map (lambda (j) (tui-build-job-wake-message ts ss j)) (reverse wake-jobs)))
-                   (combined (str-join msgs "\n\n")))
+          (let ((ss (ts-session ts)))
+            (when (and ss (pair? now-wakes))
+              (let ((msgs (map (lambda (j) (tui-build-job-wake-message ts ss j)) (reverse now-wakes))))
+                (ts-wake-queue-set! ts (append (ts-wake-queue ts) msgs))))
+            (when (and ss (pair? after-wakes))
+              (let ((msgs (map (lambda (j) (tui-build-job-wake-message ts ss j)) (reverse after-wakes))))
+                (ts-wake-after-queue-set! ts (append (ts-wake-after-queue ts) msgs))))
+            (when (tui-can-wake-now? ts)
               (cond
-                ((not (eq? (ts-phase ts) 'idle))
-                 ;; Busy right now: queue as a follow-up so it fires right after the current turn.
-                 (ts-followup-queue-set! ts (append (ts-followup-queue ts) (list combined)))
-                 (ts-dirty?-set! ts #t))
-                ((and (not (ts-login-session ts))
-                      (not (ts-askpass ts))
-                      (not (ts-secret ts))
-                      (not (ts-egress-gate ts)))
-                 ;; Idle: wake the session with a dimmed generated prompt (respects --budget).
-                 (tui-take-up-edit! ts ss)
-                 (tui-append-item! ts (vector 'user combined #t))
-                 (session-append-user! ss combined #t '())
-                 (tui-start-llm-turn! ts))))))))))
+                ((pair? (ts-wake-queue ts))       (tui-deliver-wakes! ts))
+                ((pair? (ts-wake-after-queue ts)) (tui-deliver-wake-after! ts))))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The jobs panel: the session's jobs, and the end of the picked one's log
@@ -1218,7 +1246,9 @@
                         (cons (truncate-to-width
                                (string-append " " (if (= i idx) (theme-fg 'accent "›") " ") " "
                                               (theme-fg 'strong (number->string (job-id j))) "  " state
-                                              (if (job-wake j) (string-append " " (theme-fg 'accent "wake")) "")
+                                              (cond ((job-wake-after? j) (string-append " " (theme-fg 'accent "wake(after)")))
+                                                    ((job-wake j) (string-append " " (theme-fg 'accent "wake")))
+                                                    (else ""))
                                               "  " (theme-fg 'muted (age-string (job-seconds j now))) "  "
                                               (one-line-summary (job-command j) (max 8 (- width 34))))
                                width "…")

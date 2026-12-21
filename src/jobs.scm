@@ -45,20 +45,24 @@
   (let ((s (handle-exceptions _ #f (read-file-string path))))
     (and s (str-trim s))))
 
-;; #(id command pid state rc started ended session wake); state: running | exited | lost.
+;; #(id command pid state rc started ended session wake wake-after?); state: running | exited | lost.
 ;; A job is running while something holds its log, exited once rc exists, and lost if
 ;; neither is so (its supervisor was killed, or the machine went down).
-;; wake is #f, or a string ("" or the -m note) when started with `collar bg -w / --wake`.
+;; wake is #f, or a string ("" or the -m note) when started with `collar bg -w / --wake`
+;; or `-a / --after`. wake-after? is #t when `-a / --after` defers delivery until the
+;; active run finishes.
 ;; The supervisor writes rc before it lets go of the log, so the lock is looked at first:
 ;; rc read before it would miss a job that ends in between, and call it lost.
 (define (job-read id)
   (let* ((rc-path (job-path id "rc"))
          (wake-path (job-path id "wake"))
+         (wake-after-path (job-path id "wake-after"))
          (locked? (file-locked? (job-path id "log")))
          (rc (string->number (or (job-file-line rc-path) "")))
          (t0 (file-mtime-ms (job-path id "cmd")))
          (t1 (and rc (file-mtime-ms rc-path)))
-         (wake (and (file-exists? wake-path) (or (job-file-line wake-path) ""))))
+         (wake (and (file-exists? wake-path) (or (job-file-line wake-path) "")))
+         (wake-after? (and wake (file-exists? wake-after-path) #t)))
     (vector id
             (or (job-file-line (job-path id "cmd")) "")
             (string->number (or (job-file-line (job-path id "pid")) ""))
@@ -69,17 +73,19 @@
             (and t0 (quotient t0 1000))
             (and t1 (quotient t1 1000))
             (or (job-file-line (job-path id "session")) "")
-            wake)))
+            wake
+            wake-after?)))
 
-(define (job-id j)      (vector-ref j 0))
-(define (job-command j) (vector-ref j 1))
-(define (job-pid j)     (vector-ref j 2))
-(define (job-state j)   (vector-ref j 3))
-(define (job-rc j)      (vector-ref j 4))
-(define (job-started j) (vector-ref j 5))
-(define (job-ended j)   (vector-ref j 6))
-(define (job-session j) (vector-ref j 7))
-(define (job-wake j)    (and (> (vector-length j) 8) (vector-ref j 8)))
+(define (job-id j)          (vector-ref j 0))
+(define (job-command j)     (vector-ref j 1))
+(define (job-pid j)         (vector-ref j 2))
+(define (job-state j)       (vector-ref j 3))
+(define (job-rc j)          (vector-ref j 4))
+(define (job-started j)     (vector-ref j 5))
+(define (job-ended j)       (vector-ref j 6))
+(define (job-session j)     (vector-ref j 7))
+(define (job-wake j)        (and (> (vector-length j) 8) (vector-ref j 8)))
+(define (job-wake-after? j) (and (> (vector-length j) 9) (vector-ref j 9)))
 
 ;; Every job, or those of one session.
 (define (jobs-list #!optional (session #f))
@@ -123,8 +129,9 @@
 
 ;; Start `argv` as a job; `shown` is the line that `collar jobs` prints for it.
 ;; When `wake` is #t or a string, writes a 0600 `wake` marker so the owning TUI session
-;; wakes and continues once the job exits.
-(define (job-start! argv shown session #!optional (wake #f))
+;; receives the job result once it exits; when `wake-after?` is #t, writes `wake-after`
+;; to defer delivery until the active run completes.
+(define (job-start! argv shown session #!optional (wake #f) (wake-after? #f))
   (let ((dir (jobs-dir)))
     (and (mkdir-p-mode! dir #o700)
          (begin
@@ -139,7 +146,9 @@
                 (when wake
                   (write-file-atomic! (job-path id "wake")
                                       (string-append (if (string? wake) wake "") "\n")
-                                      #o600))
+                                      #o600)
+                  (when wake-after?
+                    (write-file-atomic! (job-path id "wake-after") "1\n" #o600)))
                 (let ((pid (proc-spawn-detached argv (job-path id "log") (job-path id "rc"))))
                   (if pid
                       (begin (write-file-atomic! (job-path id "pid") (string-append (number->string pid) "\n") #o600)
@@ -187,36 +196,39 @@
   (let ((n (string->number (if (str-prefix? "#" arg) (substring arg 1) arg))))
     (and n (exact? n) (> n 0) n)))
 
-;; collar bg [-w|--wake] [-m <note>] [--] <command...>: start it, print its number, return at once.
+;; collar bg [-w|--wake] [-a|--after] [-m <note>] [--] <command...>: start it, print its number, return at once.
 ;; Any other word that starts with - is a mistake, not a command: a command that does follows --.
-;; With -w / --wake (or -m <note>), the owning interactive session wakes when the job exits.
+;; With -w / --wake (or -m <note>), the owning interactive session receives the job result at the next
+;; turn boundary (or wakes immediately if idle). With -a / --after, delivery waits until the current run ends.
 ;; One word is a command line, and the shell runs it. Several words are a program and its
 ;; arguments, and they are run as they are: no shell reads them a second time, so
 ;; `collar bg sh -c 'a && b'` keeps its quotes, as it would after nohup(1) or timeout(1).
 (define (bg-main args)
-  (let parse ((xs args) (wake #f))
+  (let parse ((xs args) (wake #f) (after? #f))
     (cond
       ((and (pair? xs) (string=? (car xs) "--"))
-       (bg-launch (cdr xs) wake))
+       (bg-launch (cdr xs) wake after?))
       ((and (pair? xs) (or (string=? (car xs) "-w") (string=? (car xs) "--wake")))
-       (parse (cdr xs) (or wake "")))
+       (parse (cdr xs) (or wake "") after?))
+      ((and (pair? xs) (or (string=? (car xs) "-a") (string=? (car xs) "--after")))
+       (parse (cdr xs) (or wake "") #t))
       ((and (pair? xs) (or (string=? (car xs) "-m") (string=? (car xs) "--message")))
        (if (pair? (cdr xs))
-           (parse (cddr xs) (cadr xs))
+           (parse (cddr xs) (cadr xs) after?)
            (jobs-fail "bg: -m takes a note")))
       ((and (pair? xs) (str-prefix? "-" (car xs)))
-       (jobs-fail "usage: collar bg [-w|--wake] [-m <note>] [--] <command>"))
+       (jobs-fail "usage: collar bg [-w|--wake] [-a|--after] [-m <note>] [--] <command>"))
       (else
-       (bg-launch xs wake)))))
+       (bg-launch xs wake after?)))))
 
-(define (bg-launch words wake)
+(define (bg-launch words wake after?)
   (if (or (null? words) (string=? (str-trim (str-join words " ")) ""))
-      (jobs-fail "usage: collar bg [-w|--wake] [-m <note>] [--] <command>")
+      (jobs-fail "usage: collar bg [-w|--wake] [-a|--after] [-m <note>] [--] <command>")
       (let* ((one? (null? (cdr words)))
              (shell (or (get-environment-variable "COLLAR_SHELL") (current-shell)))
              (argv (if one? (shell-command-argv shell (car words)) words))
              (shown (if one? (str-trim (car words)) (str-join (map shell-word words) " ")))
-             (id (handle-exceptions _ #f (job-start! argv shown (jobs-session) wake))))
+             (id (handle-exceptions _ #f (job-start! argv shown (jobs-session) wake after?))))
         (if id
             (begin (print id) 0)
             (begin (fprintf (current-error-port) "collar: bg: could not start the job\n") 1)))))
@@ -241,6 +253,7 @@
                ("command" . ,(job-command j))
                ("session" . ,(job-session j))
                ("wake" . ,(or (job-wake j) #f))
+               ("wake_after" . ,(if (job-wake-after? j) #t #f))
                ("log" . ,(job-path (job-id j) "log"))))
             (str-join (list (number->string (job-id j))
                             (job-state-string j)

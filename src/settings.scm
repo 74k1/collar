@@ -713,9 +713,14 @@
 
 (define (tui-finish-tool-batch! ts results edit-st steer?)
   (let ((ss (ts-session ts)))
+    (tui-jobs-look-now! ts)
+    (tui-jobs-tick! ts (now-ms))
     (when (pair? results)
-      (session-append-tool-results! ss results (and (string? edit-st) edit-st)
-                                    (tui-capture-snapshot! ts)))
+      (let* ((wakes (ts-wake-queue ts))
+             (wake-note (and (pair? wakes) (str-join wakes "\n\n"))))
+        (ts-wake-queue-set! ts '())
+        (session-append-tool-results! ss results (and (string? edit-st) edit-st)
+                                      (tui-capture-snapshot! ts) wake-note)))
     (ts-reverted-once?-set! ts #f)
     (if steer?
         (tui-deliver-steering! ts)

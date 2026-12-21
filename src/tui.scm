@@ -22,7 +22,7 @@
                   last-click-ms last-click-row last-click-col last-click-count
                   sb-drag? sb-grab-off sb-hover?
                   editor picker model-panel thinking-panel login-session
-                  steer-queue followup-queue
+                  steer-queue followup-queue wake-queue wake-after-queue
                   flash-msg flash-until-ms
                   ctrl-c-ms
                   ;; Agent runtime state
@@ -76,6 +76,8 @@
   (login-session      ts-login-session      ts-login-session-set!)
   (steer-queue        ts-steer-queue        ts-steer-queue-set!)
   (followup-queue     ts-followup-queue     ts-followup-queue-set!)
+  (wake-queue         ts-wake-queue         ts-wake-queue-set!)
+  (wake-after-queue   ts-wake-after-queue   ts-wake-after-queue-set!)
   (flash-msg          ts-flash-msg          ts-flash-msg-set!)
   (flash-until-ms     ts-flash-until-ms     ts-flash-until-ms-set!)
   (ctrl-c-ms          ts-ctrl-c-ms          ts-ctrl-c-ms-set!)
@@ -140,7 +142,7 @@
                   #f 0 0 0
                   #f 0 #f
                   (editor-new) #f #f #f #f
-                  '() '()
+                  '() '() '() '()
                   #f 0
                   #f
                   #f #f 'idle #f #f '() #f '() #f
@@ -1484,18 +1486,27 @@
                        (ts-pending-tcs-set! ts tcs)
                        (ts-tool-results-set! ts '())
                        (tui-start-next-tool! ts))
-                     ;; No tool calls: deliver steering, then a follow-up; else the run is over
-                     (cond
-                       ((pair? (ts-steer-queue ts))
-                        (tui-deliver-steering! ts))
-                       ((pair? (ts-followup-queue ts))
-                        (let ((next-msg (car (ts-followup-queue ts))))
-                          (ts-followup-queue-set! ts (cdr (ts-followup-queue ts)))
+                     ;; No tool calls: deliver steering, pending job wakes, then a follow-up; else the run is over
+                     (begin
+                       (tui-jobs-look-now! ts)
+                       (tui-jobs-tick! ts now)
+                       (cond
+                         ((pair? (ts-steer-queue ts))
+                          (tui-deliver-steering! ts))
+                         ((pair? (ts-wake-queue ts))
                           (tui-run-end! ts #f)
-                          (tui-send-user! ts ss next-msg)
-                          (tui-start-llm-turn! ts)))
-                       (else
-                        (ts-phase-set! ts 'idle)))))))))))
+                          (tui-deliver-wakes! ts))
+                         ((pair? (ts-wake-after-queue ts))
+                          (tui-run-end! ts #f)
+                          (tui-deliver-wake-after! ts))
+                         ((pair? (ts-followup-queue ts))
+                          (let ((next-msg (car (ts-followup-queue ts))))
+                            (ts-followup-queue-set! ts (cdr (ts-followup-queue ts)))
+                            (tui-run-end! ts #f)
+                            (tui-send-user! ts ss next-msg)
+                            (tui-start-llm-turn! ts)))
+                         (else
+                          (ts-phase-set! ts 'idle))))))))))))
     ;; Active shell tool job
     (when (and (eq? (ts-phase ts) 'tool) (ts-tool-job ts))
       (let* ((sj (car (ts-tool-job ts)))

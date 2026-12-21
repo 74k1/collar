@@ -886,7 +886,7 @@
     (else                     "an image_url part")))
 
 (define (build-system-prompt shell-name transcript-path proto
-                             #!optional (no-tools? #f) (seed-path #f) (sys-path #f))
+                             #!optional (no-tools? #f) (seed-path #f) (sys-path #f) (interactive? #f))
   (when seed-path (seed-memory-if-missing! seed-path))
   (if no-tools?
       (string-append
@@ -895,19 +895,20 @@
        (load-memory-md-section)
        (load-agents-md-section))
       (string-append
-       "You are a coding agent. Your only tool is " shell-name "(command, timeout_s?).\n"
-       "Your context is in " transcript-path ". You can edit it. Changes take effect on the next turn.\n"
+       "You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, executes the shell commands you call, and appends their results. Nothing else is decided for you. How you approach the task, how you use your context, and so on are all yours to manage. Your goal is to complete the task as efficiently and accurately as possible.\n\n"
+       "Tool: " shell-name "(command, timeout_s?).\n\n"
+       "Your editable context is stored in " transcript-path ". The framework writes it after every turn. You can edit it to remove, shorten, or reorganize anything; if the file changes, your version is what gets sent next. Good context management reduces overhead and drops irrelevant information so you stay focused. To view an image, add it as " (provider-image-part-name proto) " to " transcript-path "; you will see it on the next turn.\n"
        (if (memory-disabled?)
            ""
            (string-append
             "Your persistent memory across sessions is " (collar-memory-path)
-            ". You can edit it. Changes take effect on the next turn.\n"))
-       "To view an image, add it to the transcript as " (provider-image-part-name proto) ".\n"
-       "To show the user an image file, write ![alt](path) on a line of its own.\n"
-       "After each turn you get context size, token counts, estimated cost, elapsed time and job status.\n"
-       "`collar --help` lists local commands. In the fullscreen interface, use `collar secret NAME` to request credentials without putting them in the conversation (later commands receive $NAME), and `sudo -A` or `collar askpass` when a command needs a password.\n"
-       "Once per session, use `collar name <a few words>` to give it a short task label, unless the user named it.\n"
-       "Reply without a tool call to return control to the user."
+            ". You can edit it; changes take effect on the next turn.\n"))
+       "\nAfter each turn the framework appends one line with the turn number, current context size, tokens and cost so far, elapsed time, and background job status. `collar --help` lists local commands (`bg`, `jobs`, `wait`, `kill`, etc.).\n"
+       (if interactive?
+           (string-append
+            "In this interactive session: to show the user an image file, write ![alt](path) on its own line. Use `collar secret NAME` to request credentials without putting them in the conversation (later commands receive $NAME), and `sudo -A` or `collar askpass` when a command needs a password. Once per session, use `collar name <a few words>` to set a short task label unless the user named it.\n"
+            "Reply without calling a tool to return control to the user; when a task is done, say what was produced and where.")
+           "When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.")
        (load-system-prompt-section sys-path)
        (load-memory-md-section)
        (load-agents-md-section))))

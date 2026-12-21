@@ -703,13 +703,24 @@
                   (< (str-index-of sec "ROOT_RULE") (str-index-of sec "SUB_RULE"))))
     (set-environment-variable! "COLLAR_NO_AGENTS_MD" "1")
     (check-equal "COLLAR_NO_AGENTS_MD disables discovery" (load-agents-md-section sub) "")
-    (let ((p (build-system-prompt "nu" "/t.json" 'openai-responses)))
-      (check-true "the prompt describes the shell and editable transcript"
-                  (and (str-contains? p "nu(command, timeout_s?)") (str-contains? p "/t.json")
-                       (str-contains? p "input_image")))
-      (check-true "the prompt points to help and credential input"
-                  (and (str-contains? p "--help") (str-contains? p "secret NAME")))
-      (check-true "the prompt asks the model to name the session" (str-contains? p "collar name"))
+    (let ((p (build-system-prompt "nu" "/t.json" 'openai-responses #f #f #f #f))
+          (pi (build-system-prompt "nu" "/t.json" 'openai-responses #f #f #f #t)))
+      (check-true "the prompt describes the shell, agency, and editable transcript"
+                  (and (str-contains? p "nu(command, timeout_s?)")
+                       (str-contains? p "Nothing else is decided for you.")
+                       (str-contains? p "/t.json")
+                       (str-contains? p "input_image")
+                       (str-contains? p "--help")))
+      (check-true "headless prompt omits interactive-only notes"
+                  (and (not (str-contains? p "secret NAME"))
+                       (not (str-contains? p "collar name"))
+                       (not (str-contains? p "![alt](path)"))
+                       (str-contains? p "that reply ends the task")))
+      (check-true "interactive prompt adds credential, image display, and naming notes"
+                  (and (str-contains? pi "secret NAME")
+                       (str-contains? pi "collar name")
+                       (str-contains? pi "![alt](path)")
+                       (str-contains? pi "return control to the user")))
       (check-true "the runtime does not prescribe a voice or coding style"
                   (not (or (str-contains? p "Voice:") (str-contains? p "Craft:")))))
     (unset-environment-variable! "COLLAR_NO_AGENTS_MD"))
@@ -3235,16 +3246,48 @@
               (check-true "wake message fails closed and redacts secrets on remote URLs"
                           (and (not (str-contains? msg "AKIA9X8W7V6U5T4S3R2Q"))
                                (str-contains? msg "[redacted: AWS access key]"))))
-            ;; Simulate busy session: tui-jobs-tick! queues the wake job as a follow-up, ignores plain job
-            (ts-phase-set! ts 'streaming)
-            (ts-jobs-set! ts (cons 0 2))
-            (tui-jobs-tick! ts (+ (now-ms) 2000))
-            (check-equal "busy session queues exactly the wake job into followup-queue"
-                         (length (ts-followup-queue ts)) 1)
-            (check-true "queued wake message contains note: check deploy"
-                        (str-contains? (car (ts-followup-queue ts)) "note: check deploy"))
+            ;; Simulate busy session: tui-jobs-tick! stages wake job in ts-wake-queue (never followup-queue),
+            ;; and --after jobs in ts-wake-after-queue, while ignoring plain jobs.
+            (set-environment-variable! "COLLAR_SESSION" sdir)
+            (let* ((after-out (with-output-to-string
+                                (lambda () (bg-main (list "-a" "-m" "after run" "echo wake-after")))))
+                   (aid (string->number (str-trim after-out))))
+              (unset-environment-variable! "COLLAR_SESSION")
+              (when aid
+                (wait-main (list "-t" "5" (number->string aid)))
+                (check-equal "after job sets wake-after? = #t" (job-wake-after? (job-read aid)) #t))
+              (check-equal "regular -w job sets wake-after? = #f" (job-wake-after? wj) #f)
+              (ts-phase-set! ts 'streaming)
+              (ts-jobs-set! ts (cons 0 3))
+              (tui-jobs-tick! ts (+ (now-ms) 2000))
+              (check-equal "busy session does not push wake jobs into followup-queue"
+                           (length (ts-followup-queue ts)) 0)
+              (check-equal "busy session holds -w wake job in wake-queue"
+                           (length (ts-wake-queue ts)) 1)
+              (check-true "wake-queue entry contains note: check deploy"
+                          (str-contains? (car (ts-wake-queue ts)) "note: check deploy"))
+              (check-equal "busy session holds -a wake job in wake-after-queue"
+                           (length (ts-wake-after-queue ts)) (if aid 1 0))
+              (when aid
+                (check-true "wake-after-queue entry contains note: after run"
+                            (str-contains? (car (ts-wake-after-queue ts)) "note: after run")))
+              ;; Tool batch completion attaches wake-queue directly into tool result and leaves wake-after-queue intact
+              (ss-budget-set! ss 0.01)
+              (ss-total-cost-set! ss 0.05)
+              (ts-phase-set! ts 'tool)
+              (tui-finish-tool-batch! ts (list (cons "call_w1" "cmd-ok\n[exit 0]")) #f #f)
+              (check-equal "tui-finish-tool-batch! drains wake-queue" (length (ts-wake-queue ts)) 0)
+              (check-equal "tui-finish-tool-batch! preserves wake-after-queue until run ends"
+                           (length (ts-wake-after-queue ts)) (if aid 1 0))
+              (let* ((items (ss-items-vec ss))
+                     (last-it (and (> (vector-length items) 0) (vector-ref items (- (vector-length items) 1))))
+                     (content (and last-it (json-alist-ref last-it "content" ""))))
+                (check-true "tool result carries wake report directly before meter"
+                            (and (string? content)
+                                 (str-contains? content "note: check deploy")
+                                 (str-contains? content "[harness] turn "))))
+              (ts-wake-after-queue-set! ts '()))
             ;; Simulate idle session with over-budget guard: appends dimmed generated user msg & enforces budget
-            (ts-followup-queue-set! ts '())
             (ts-phase-set! ts 'idle)
             (ss-budget-set! ss 0.01)
             (ss-total-cost-set! ss 0.05)

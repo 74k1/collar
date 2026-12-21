@@ -26,6 +26,7 @@
 .Nm
 .Cm bg
 .Op Fl w | Fl -wake
+.Op Fl a | Fl -after
 .Op Fl m Ar note
 .Ar command
 .Nm
@@ -65,7 +66,8 @@
 is a harness for a language model.
 It gives the model exactly one tool, a shell; it keeps the conversation in a
 file the model may edit; and after every turn it reports what the run has cost.
-The same system prompt describes this runtime in both interfaces.
+The same core runtime prompt describes this loop in both interfaces; fullscreen
+sessions append interactive notes (image display, credentials, session naming).
 It includes persistent cross-session memory from
 .Pa ~/.local/state/collar/memory.md
 (which the model may also edit) unless
@@ -245,7 +247,7 @@ separated by tabs.
 With
 .Fl -json ,
 one object per line.
-.It Cm bg Oo Fl w | Fl -wake Oc Oo Fl m Ar note Oc Oo Fl - Oc Ar command
+.It Cm bg Oo Fl w | Fl -wake Oc Oo Fl a | Fl -after Oc Oo Fl m Ar note Oc Oo Fl - Oc Ar command
 Start
 .Ar command
 in the background and print its number.
@@ -255,11 +257,15 @@ With
 or
 .Fl m Ar note
 .Pq which implies Fl w ,
-the owning interactive session wakes automatically when the job exits (or queues a
-follow-up if already busy) with its exit status, optional
+the owning interactive session receives the job's exit status, optional
 .Ar note ,
-and redacted log tail, subject to any active
+and redacted log tail directly on exit (immediately when idle, or at the next
+turn boundary when busy, without queueing a chat message), subject to any active
 .Fl -budget .
+With
+.Fl a
+.Pq or Fl -after ,
+delivery waits until the active run completes.
 Useful for waiting on slow builds or scheduling delayed self-checks
 .Pq e.g., Li collar bg -w -m 'check deploy' 'sleep 180' .
 One word is a command line, and the shell runs it.

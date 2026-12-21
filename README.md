@@ -14,7 +14,8 @@ CHICKEN Scheme 5, one native binary, no eggs. Formerly `scsh`.
 - appends one meter line per turn: turn, context, tokens in and out, cost, minutes
 - decides nothing else
 
-The same system prompt describes the runtime in the terminal and in a pipe. Put personal
+The same core runtime prompt describes this loop in the terminal and in a pipe (fullscreen
+sessions append interactive notes for image display, credentials, and naming). Put personal
 preferences in `~/.config/collar/AGENTS.md` and project instructions in the repository's
 `AGENTS.md`. Set `COLLAR_NO_AGENTS_MD=1` to skip both.
 
@@ -145,15 +146,16 @@ open; a provider that has no list yet is asked when the picker opens.
 
 ## Background jobs
 
-`collar bg [-w|--wake] [-m <note>] <command>` starts a command that outlives the call that
+`collar bg [-w|--wake] [-a|--after] [-m <note>] <command>` starts a command that outlives the call that
 started it, the session and collar itself. One word is a command line for the shell; several
 words are a program and its arguments, run as they are, so `collar bg sh -c 'a && b'` keeps its
 quotes. There is no daemon: a job is a directory and its output is a file. By default nothing is
 pushed to the model (waiting is a command the model runs with a timeout it chooses, and the
 meter reports running/ended jobs). Passing `-w` / `--wake` (or `-m <note>`) opts that job in to
-wake its owning interactive session automatically when it finishes (queuing a follow-up if busy,
-redacting secrets from the log tail, and respecting `--budget`), which covers both build/CI
-completion and delayed checks (`collar bg -w -m "check deploy" "sleep 180"`). The last line of
+return its exit status, note, and redacted log tail directly to the owning interactive session on
+exit (immediately if idle, or at the next turn boundary if busy, without queueing a chat message,
+and respecting `--budget`). Pass `-a` / `--after` to defer delivery until the active run finishes.
+This covers both build/CI completion and delayed checks (`collar bg -w -m "check deploy" "sleep 180"`). The last line of
 the screen counts running jobs (`1 job ↓`), `Down` in an empty prompt (or `/jobs`) lists them
 with their `wake` flag and log tail, and leaving collar says what is still running.
 

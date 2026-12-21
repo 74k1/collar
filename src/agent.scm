@@ -1349,9 +1349,14 @@
 ;; Append tool results + per-turn [harness] meter line. The line also says how many of
 ;; the session's background jobs run and which have ended since it last said so.
 ;; results: list of (cons call-id result-string)
-(define (session-append-tool-results! ss results edit-note #!optional (vcs-tree #f))
+;; Optional wake-note: redacted completion report(s) from finished `-w` jobs, attached
+;; directly before the meter line so every provider schema stays valid.
+(define (session-append-tool-results! ss results edit-note #!optional (vcs-tree #f) (wake-note #f))
   (let* ((meter (string-append (session-meter-line ss) (jobs-meter-note (ss-dir ss))))
          (note (if (string? edit-note) (string-append "\n[harness warning] " edit-note) ""))
+         (wake (if (and (string? wake-note) (> (string-length wake-note) 0))
+                   (string-append "\n\n" wake-note)
+                   ""))
          (last-idx (- (length results) 1))
          (new-items
           (case (ss-proto ss)
@@ -1366,7 +1371,7 @@
                            (let* ((cid (caar rs))
                                   (body (cdar rs))
                                   (full (if (= i last-idx)
-                                            (string-append body note "\n" meter)
+                                            (string-append body note wake "\n" meter)
                                             body)))
                              (loop (cdr rs) (+ i 1)
                                    (cons `(("type" . "tool_result")
@@ -1380,7 +1385,7 @@
                    (let* ((cid (caar rs))
                           (body (cdar rs))
                           (full (if (= i last-idx)
-                                    (string-append body note "\n" meter)
+                                    (string-append body note wake "\n" meter)
                                     body)))
                      (loop (cdr rs) (+ i 1)
                            (cons `(("type" . "function_call_output")
@@ -1395,7 +1400,7 @@
                    (let* ((cid (caar rs))
                           (body (cdar rs))
                           (full (if (= i last-idx)
-                                    (string-append body note "\n" meter)
+                                    (string-append body note wake "\n" meter)
                                     body)))
                      (loop (cdr rs) (+ i 1)
                            (cons `(("role" . "tool")
@@ -1575,7 +1580,8 @@
               (let* ((sys-prompt (build-system-prompt (ss-shell-name ss) (ss-transcript-path ss)
                                                       (ss-proto ss) (cfg-no-tools? cfg)
                                                       (cfg-default-memory cfg)
-                                                      (cfg-system-prompt cfg)))
+                                                      (cfg-system-prompt cfg)
+                                                      #f))
                      (req (prov-build-request (ss-proto ss) (ss-model ss) sys-prompt
                                               (ss-items-vec ss) (ss-shell-name ss)
                                               provider: (ss-provider ss)
