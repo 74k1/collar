@@ -451,9 +451,10 @@
         (set! *path-steps* (and index (vector new start paths index)))
         (ts-dirty?-set! ts #t)))))
 
-;; The words of text that name a file or directory, as (start . end) without the
-;; punctuation around them. Kept for the text it was found for, so redrawing the same
-;; prompt looks nothing up.
+;; The words of text written as a path, from /, ./, ../ or ~/, that name a file or
+;; directory, as (start . end) without the punctuation around them. Slashes alone are
+;; a path only in quotes: "/" is the root, a / b is two words. Kept for the text it was
+;; found for, so redrawing the same prompt looks nothing up.
 (define *prompt-paths* (cons #f '()))
 
 (define (prompt-path-spans text)
@@ -471,10 +472,14 @@
                           (e (let trim ((e end))
                                (if (and (> e s) (memv (string-ref text (- e 1)) '(#\) #\" #\' #\` #\. #\, #\; #\: #\! #\?)))
                                    (trim (- e 1))
-                                   e))))
-                     (loop end (if (and (< s e) (handle-exceptions _ #f (file-exists? (expand-home (substring text s e)))))
-                                   (cons (cons s e) acc)
-                                   acc))))))))))
+                                   e)))
+                          (w (substring text s e))
+                          (quoted? (and (> s i) (< e end) (char=? (string-ref text (- s 1)) (string-ref text e))))
+                          (path? (and (or (str-prefix? "/" w) (str-prefix? "./" w)
+                                          (str-prefix? "../" w) (str-prefix? "~/" w))
+                                      (or quoted? (not (string=? w (make-string (string-length w) #\/))))
+                                      (handle-exceptions _ #f (file-exists? (expand-home w))))))
+                     (loop end (if path? (cons (cons s e) acc) acc))))))))))
   (cdr *prompt-paths*))
 
 ;; A line is a command when its first word starts with / and is not a path. No command

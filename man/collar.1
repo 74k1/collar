@@ -844,8 +844,18 @@ No command name has a second
 so
 .Li /etc/
 is a path.
-A word in the prompt that names a file or directory that exists is drawn in
-purple.
+A word in the prompt that starts with
+.Sq / ,
+.Sq ./ ,
+.Sq ../
+or
+.Sq ~/
+and names a file or directory that exists is drawn in purple.
+A
+.Sq /
+alone counts only in quotes, so
+.Li a / b
+is not a path.
 .Ss Shell mode
 .Sq \&!
 at the start of the prompt turns the prompt into your shell: the line is a

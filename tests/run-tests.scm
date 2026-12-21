@@ -1944,6 +1944,15 @@
                  (list (cons 4 (+ 4 (string-length d) 6))))
     (receive (dock _r _c) (tui-render-dock ts 80 24 0)
       (check-true "in purple" (any (lambda (r) (str-contains? r (theme-code 'purple #f))) dock)))
+    (check-equal "a / alone is a path only in quotes"
+                 (prompt-path-spans "a / b, \"/\" and '/', not \"/ either")
+                 '((8 . 9) (16 . 17)))
+    (let ((here (current-directory)))
+      (change-directory d)
+      (check-equal "a name in the working directory is a path only when written as one"
+                   (prompt-path-spans "alpha ./alpha alps.txt ../pc/alps.txt")
+                   '((6 . 13) (23 . 37)))
+      (change-directory here))
     (check-equal "a first word with a second / or naming what exists is a path, not a command"
                  (map slash-command-text? (list "/settings" "/setings x" (string-append d "/alpha is it") "/dev why" "hi"))
                  '(#t #t #f #f #f)))
