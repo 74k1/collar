@@ -2,6 +2,8 @@
 # System Environment
 
 NixOS host. Packages are not always installed globally; run binaries from the Nix store or via `nix` when a tool is not on `PATH`.
+
+If tests should require VMs, feel free to use microvm.nix.
 <!-- endif -->
 
 # Tooling
