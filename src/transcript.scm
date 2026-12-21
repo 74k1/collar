@@ -13,46 +13,27 @@
 ;;; Transcript display items & tool rendering (../pi-agent/extensions/tui)
 ;;; ---------------------------------------------------------------------------
 
-;; The gutter. The first cells of a row say what the row is: in leash/buckle/heel a
-;; geometric glyph, in choker a 3-letter tag. Everything else starts in the column after.
-(define (gutter-width) (if (sg-tag-mode? (style-glyphs)) 5 3))
+;; The gutter. The first cells of a row say what the row is. Everything else starts in
+;; the column after.
+(define (gutter-width) 3)
 (define (gutter-pad) (make-string (gutter-width) #\space))
 
 (define (gutter kind #!optional (colour 'accent))
-  (let ((g (style-glyphs)))
-    (if (sg-tag-mode? g)
-        (case kind
-          ((you)      (string-append " " (theme-fg colour "USR") " "))
-          ((queued)   (string-append " " (theme-fg 'dim "QUE") " "))
-          ((ok)       (string-append " " (theme-fg 'success "CMD") " "))
-          ((err)      (string-append " " (theme-bg 'error (theme-fg 'bg "ERR")) " "))
-          ((run)      (string-append " " (theme-fg 'accent "RUN") " "))
-          ((skip)     (string-append " " (theme-fg 'dim "SKP") " "))
-          ((thought)  (string-append " " (theme-fg 'dim "THK") " "))
-          ((shared)   (string-append " " (theme-fg 'success "  !") " "))
-          ((private)  (string-append " " (theme-fg 'comment " !!") " "))
-          ((note)     (string-append " " (theme-fg 'dim "SYS") " "))
-          ((note-err) (string-append " " (theme-fg 'error "SYS") " "))
-          ((body)     (string-append " " (theme-fg 'dim (sg-out g)) "   "))
-          ((shut)     (string-append "  " (theme-fg 'dim (sg-shut g)) "  "))
-          ((open)     (string-append "  " (theme-fg 'dim (sg-open g)) "  "))
-          (else       "     "))
-        (case kind
-          ((you)      (string-append " " (theme-fg colour (sg-user g)) " "))
-          ((queued)   (string-append " " (theme-fg 'dim (sg-user g)) " "))
-          ((ok)       (string-append " " (theme-fg 'success (sg-ok g)) " "))
-          ((err)      (string-append " " (theme-fg 'error (sg-fail g)) " "))
-          ((run)      (string-append " " (theme-fg 'accent (sg-run g)) " "))
-          ((skip)     (string-append " " (theme-fg 'dim (sg-ok g)) " "))
-          ((thought)  (string-append " " (theme-fg 'dim (sg-thought g)) " "))
-          ((shared)   (string-append " " (theme-fg 'success "!") " "))
-          ((private)  (string-append (theme-fg 'change "!!") " "))
-          ((note)     (string-append " " (theme-fg 'dim (sg-user g)) " "))
-          ((note-err) (string-append " " (theme-fg 'error (sg-user g)) " "))
-          ((body)     (string-append " " (theme-fg 'dim (sg-out g)) " "))
-          ((shut)     (string-append " " (theme-fg 'dim (sg-shut g)) " "))
-          ((open)     (string-append " " (theme-fg 'dim (sg-open g)) " "))
-          (else       "   ")))))
+  (case kind
+    ((you)      (string-append " " (theme-fg colour "┃") " "))
+    ((queued)   (string-append " " (theme-fg 'dim "┃") " "))
+    ((ok)       (string-append " " (theme-fg 'success "·") " "))
+    ((err)      (string-append " " (theme-fg 'error "!") " "))
+    ((run)      (string-append " " (theme-fg 'accent "·") " "))
+    ((skip)     (string-append " " (theme-fg 'dim "·") " "))
+    ((thought)  (string-append " " (theme-fg 'dim "›") " "))
+    ((shared)   (string-append " " (theme-fg 'success "!") " "))
+    ((private)  (string-append (theme-fg 'change "!!") " "))
+    ((note)     (string-append " " (theme-fg 'dim "┃") " "))
+    ((note-err) (string-append " " (theme-fg 'error "┃") " "))
+    ((shut)     (string-append " " (theme-fg 'dim "+") " "))
+    ((open)     (string-append " " (theme-fg 'dim "-") " "))
+    (else       "   ")))
 
 ;; Shared idiomatic tab bar used across /settings, /models, and /resume.
 ;; Renders 2 lines: title + tab labels, and an accent underline under the active tab.
@@ -248,7 +229,7 @@
   (let ((who (vector-ref item 2)))
     (and (string? who) (or (string=? who "!") (string=? who "!!")) who)))
 
-;; Under a command, on one dim rail: max-out lines of what it printed. A failure is at
+;; Under a command, in the text column: max-out lines of what it printed. A failure is at
 ;; the end of the output and so is anything still running, so those show the tail.
 ;; -> (values rows more), more: which of the rows counts the lines not shown, or #f
 (define (render-tool-body item width max-out)
@@ -330,7 +311,7 @@
              (map (lambda (r) (truncate-to-width r width "…"))
                   (append prefixed (list (string-append rail cont-pad note))))))))))
 
-;; A command is a row: what it is in the gutter (▪ / × / ◦), `$ `, the command, and
+;; A command is a row: what it is in the gutter (· or !), `$ `, the command, and
 ;; at the right end how it went.
 ;; -> (values row cut?), cut? when the row could not hold the whole command
 (define (tool-head-row item width now)
@@ -390,7 +371,7 @@
          (body (render-markdown text inner 0)))
     (cons "" (map (lambda (l) (string-append prefix l)) body))))
 
-;; Thoughts: strictly 2 global states (shown dimmed/italicized in full with ⬩, or hidden).
+;; Thoughts: strictly 2 global states (shown dimmed/italicized in full with ›, or hidden).
 ;; Clicking an individual thought folds/restores that one thought.
 (define (thought-rows thinking full? width)
   (let ((t (if (string? thinking) (str-trim thinking) "")))

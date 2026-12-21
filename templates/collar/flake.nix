@@ -23,7 +23,6 @@
             shell = "bash"; # single shell tool: "bash", "nu", "zsh", "sh"
 
             settings = {
-              style = "leash";          # "leash" | "buckle" | "heel" | "choker"
               palette = "default";      # "default" | "terminal" | Base16 preset | "custom"
               themeBackground = false;  # false: transparent terminal bg (btop-style), true: theme base00
               panel = "frameless";      # "frameless" | "hairline" | "recessed"

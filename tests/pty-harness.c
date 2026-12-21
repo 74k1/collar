@@ -161,8 +161,7 @@ static int run_smoke(char **argv) {
         fprintf(stderr, "smoke FAIL: missing OSC 7 cwd or Kitty keyboard entry sequence\n");
         goto fail;
     }
-    if (!strstr(buf, "USR") && !strstr(buf, "\xe2\x94\x83") &&
-        !strstr(buf, "\xe2\x96\x95") && !strstr(buf, "\xe2\x96\xb8")) { /* prompt rail/glyph: USR, ┃, ▕, ▸ */
+    if (!strstr(buf, "\xe2\x94\x83")) { /* prompt rail ┃ */
         fprintf(stderr, "smoke FAIL: the prompt is missing from the initial frame\n");
         goto fail;
     }
@@ -228,7 +227,7 @@ static int run_smoke(char **argv) {
     write_all(master, "\x14\x0f\x1b[116;5u\x1b[111;5u\x1b[:u\x1b[116;:u\x1b[116;5:3u");
     usleep(80000);
 
-    /* Open tabbed /settings, verify tabs & background toggle, open spinner picker (row 4), close with Esc. */
+    /* Open tabbed /settings, verify tabs & background toggle, open spinner picker (row 3), close with Esc. */
     len = 0; buf[0] = '\0';
     write_all(master, "/settings\r");
     if (!read_until(master, buf, 262144, &len, "background", 2000) || !strstr(buf, "Agent & Safety")) {
@@ -245,7 +244,7 @@ static int run_smoke(char **argv) {
     write_all(master, "\x1b[Z");
     usleep(50000);
     len = 0; buf[0] = '\0';
-    write_all(master, "\x1b[B\x1b[B\x1b[B\x1b[B\r");
+    write_all(master, "\x1b[B\x1b[B\x1b[B\r");
     if (!read_until(master, buf, 262144, &len, "shuffle", 2000)) {
         fprintf(stderr, "smoke FAIL: settings did not open the spinner picker\n");
         goto fail;

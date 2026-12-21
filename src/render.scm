@@ -1,4 +1,4 @@
-;;;; render.scm — Base16 truecolor & ANSI-16 themes, chrome styles, ANSI mark,
+;;;; render.scm — Base16 truecolor & ANSI-16 themes, ANSI mark,
 ;;;; thinking slider, Markdown renderer (with OSC-8 links), clean-copy markers,
 ;;;; and cell-aware box-table selection/extraction.
 ;;;;
@@ -119,18 +119,9 @@
     ("Solarized Light"  #xfdf6e3 #xeee8d5 #xd5ceb9 #x839496 #x657b83 #x586e75 #x073642 #x002b36
                         #xdc322f #xcb4b16 #xb58900 #x859900 #x2aa198 #x268bd2 #x6c71c4 #xd33682)))
 
-(define *style-names* '(leash buckle heel choker))
-(define *style* 'leash)
 (define *custom-base16-palette* #f)
 (define *palette-name* "default")
 (define *palette* (base16-ints->palette *velvet-steel-hexes*))
-
-(define (style-default-hexes style)
-  (case style
-    ((buckle) *leather-brass-hexes*)
-    ((heel)   *ink-crimson-hexes*)
-    ((choker) *obsidian-orchid-hexes*)
-    (else     *velvet-steel-hexes*)))
 
 (define (apply-base16-alist! alist)
   (when (and (list? alist) (pair? alist))
@@ -166,7 +157,7 @@
          (set! *palette-name* (car entry))
          (set! *palette*
            (if (null? (cdr entry))
-               (base16-ints->palette (style-default-hexes *style*))
+               (base16-ints->palette *velvet-steel-hexes*)
                (base16-ints->palette (cdr entry))))
          (set! *startup-header-cache* #f))))))
 
@@ -176,7 +167,7 @@
   (let ((pal (cond ((string=? name "custom") *custom-base16-palette*)
                    ((string=? name "terminal") #f)
                    ((assoc name *palettes*)
-                    => (lambda (e) (base16-ints->palette (if (null? (cdr e)) (style-default-hexes *style*) (cdr e)))))
+                    => (lambda (e) (base16-ints->palette (if (null? (cdr e)) *velvet-steel-hexes* (cdr e)))))
                    (else #f)))
         (block (lambda (code) (string-append "\x1b[" code "m█"))))
     (string-append
@@ -190,33 +181,6 @@
                   ((string=? name "terminal") (map (lambda (c) (block (number->string c))) '(30 90 39 31 33 33 32 36 34 35 35)))
                   (else '())))
      "\x1b[39m")))
-
-(define (set-style! name)
-  (let ((norm (cond
-                ((memq name *style-names*) name)
-                ((eq? name 'tags) 'choker)
-                (else 'leash))))
-    (set! *style* norm)
-    (set-palette! *palette-name*)))
-
-;; Chrome glyph vector per style:
-;; #(user-rail out-rail ok-glyph fail-glyph run-glyph thought-glyph caret-shut caret-open tag-mode?)
-(define (style-glyphs #!optional (st *style*))
-  (case st
-    ((buckle) #("▌" "╎" "▪" "×" "◦" "⬩" "▸" "▾" #f))
-    ((heel)   #("▏" " " "·" "!" "·" "›" "+" "-" #f))
-    ((choker) #("USR" "│" "CMD" "ERR" "RUN" "THK" "▸" "▾" #t))
-    (else     #("┃" "│" "▪" "×" "◦" "⬩" "▸" "▾" #f))))
-
-(define (sg-user g)      (vector-ref g 0))
-(define (sg-out g)       (vector-ref g 1))
-(define (sg-ok g)        (vector-ref g 2))
-(define (sg-fail g)      (vector-ref g 3))
-(define (sg-run g)       (vector-ref g 4))
-(define (sg-thought g)   (vector-ref g 5))
-(define (sg-shut g)      (vector-ref g 6))
-(define (sg-open g)      (vector-ref g 7))
-(define (sg-tag-mode? g) (vector-ref g 8))
 
 (define (palette-rgb slot)
   (let ((p (assq slot *palette*)))

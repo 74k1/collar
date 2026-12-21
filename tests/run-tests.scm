@@ -32,8 +32,6 @@
         (chicken process-context)
         (chicken string))
 
-;; The leash style is the default; buckle, heel, and choker have their own tests.
-(set-style! 'leash)
 
 ;; Nothing below reads or writes your own settings, state or data, nor reads what a
 ;; collar these tests run under exports into its shell.
@@ -1674,7 +1672,7 @@
                   (and (str-contains? (cadr rows) "$ make test")
                        (str-contains? (cadr rows) "exit 2 · 14s"))))
     (let ((rows (map strip-terminal-sequences (tool-rows failed 'open))))
-      (check-equal "expanded command shows its output on the rail" (cddr rows) '(" │ one" " │ boom")))
+      (check-equal "expanded command shows its output in the text column" (cddr rows) '("   one" "   boom")))
     ;; Long truncated command wraps directly from row 0 when expanded without duplicating `$ cmd`
     (let* ((long-cmd "wc -l src/*.scm src/*.h 2>/dev/null | sort -n | tail -20; echo ---; ls tests/ 2>/dev/null | head -30")
            (long-it (make-tool-item "c-long" "bash" long-cmd 120 'success "89 src/goal.scm\n" #f #f))
@@ -1693,7 +1691,7 @@
          (rows (map strip-terminal-sequences (tool-rows mine 'compact))))
     (check-equal "a command of your own always shows what it printed, without the blank end" (length rows) 4)
     (check-true "its mark is the one you typed" (str-prefix? " ! ls" (cadr rows)))
-    (check-true "its output hangs on a rail" (str-contains? (caddr rows) "│ a")))
+    (check-equal "its output starts in the text column" (caddr rows) "   a"))
   (let* ((cfg (load-config '()))
          (ts (tui-state-new cfg 80 24 #f))
          (ed (ts-editor ts)))
@@ -1724,12 +1722,12 @@
     (check-equal "and gives the rows back with the first thing said" (vector-length (tui-build-transcript-lines ts 80)) 2)
     (check-true "the answer starts where commands do"
                 (str-prefix? "   answer" (strip-terminal-sequences (car (render-markdown "answer" 60 (gutter-width))))))
-    (check-equal "a thought in full stands under the ⬩ small diamond mark"
+    (check-equal "a thought in full stands under the › mark"
                  (map strip-terminal-sequences (thought-rows "a thought\nand more" #t 60))
-                 '(" ⬩ a thought" "   and more"))
+                 '(" › a thought" "   and more"))
     (check-equal "manually folding a visible thought leaves no line count"
                  (map strip-terminal-sequences (thought-rows "a thought\nand more" #f 60))
-                 '(" ▸ thought"))
+                 '(" + thought"))
     (check-equal "nothing thought is no row" (thought-rows "  \n" #t 60) '())
     (receive (dock cur-r _c) (tui-render-dock ts 80 24 0)
       (check-equal "the commands are listed above the prompt" (length dock) 5)
@@ -2232,8 +2230,8 @@
                             rendered) #t))
       (check-true "Appearance tab includes btop-style background toggle"
                   (and (any (lambda (r) (and (str-contains? r "background") (str-contains? r "transparent"))) rendered) #t)))
-    ;; Row 1: palette cycling & persistence
-    (for-each (lambda (k) (tui-handle-key! ts k)) '(down right))
+    ;; Row 0: palette cycling & persistence
+    (tui-handle-key! ts 'right)
     (check-equal "first alternative palette uses ANSI terminal colors" *palette-name* "terminal")
     (set-palette! "default")
     (load-config '())
@@ -2248,12 +2246,12 @@
     (check-equal "moving shows the palette under the cursor" *palette-name* "terminal")
     (tui-handle-key! ts 'esc)
     (check-equal "esc puts back the palette before, and settings where it was"
-                 (list *palette-name* (ts-picker ts) (ts-settings ts)) (list "default" #f (cons 0 1)))
+                 (list *palette-name* (ts-picker ts) (ts-settings ts)) (list "default" #f (cons 0 0)))
     (for-each (lambda (k) (tui-handle-key! ts k)) '(enter down down enter))
     (check-equal "enter keeps the palette under the cursor, and goes back to settings"
-                 (list *palette-name* (ts-settings ts)) (list (list-ref (available-palette-names) 2) (cons 0 1)))
+                 (list *palette-name* (ts-settings ts)) (list (list-ref (available-palette-names) 2) (cons 0 0)))
     (tui-choose-palette! ts "default")
-    ;; Row 2: btop-style transparent vs theme background toggle
+    ;; Row 1: btop-style transparent vs theme background toggle
     (for-each (lambda (k) (tui-handle-key! ts k)) '(down enter))
     (check-equal "background toggles to theme" *theme-bg?* #t)
     (set! *theme-bg?* #f)
@@ -2279,11 +2277,11 @@
     (check-true "spinner and label are settings, not slash commands"
                 (not (or (assoc "/spinner" *slash-commands*) (assoc "/label" *slash-commands*))))
     (tui-open-settings! ts)
-    ;; Row 4 = spinner, Row 5 = thinking label
-    (for-each (lambda (k) (tui-handle-key! ts k)) '(down down down down down enter))
+    ;; Row 3 = spinner, Row 4 = thinking label
+    (for-each (lambda (k) (tui-handle-key! ts k)) '(down down down down enter))
     (check-equal "settings opens the label picker" (pk-title (ts-picker ts)) "thinking label")
     (tui-handle-key! ts 'esc)
-    (check-equal "esc in the list goes back to settings where it was" (list (ts-picker ts) (ts-settings ts)) (list #f (cons 0 5)))
+    (check-equal "esc in the list goes back to settings where it was" (list (ts-picker ts) (ts-settings ts)) (list #f (cons 0 4)))
     (for-each (lambda (k) (tui-handle-key! ts k)) '(up right))
     (check-equal "right steps the spinner like any setting" (cfg-spinner cfg) (car (spinner-all-names)))
     (tui-handle-key! ts 'left)
@@ -2305,15 +2303,15 @@
     (set! *detail* 1)
     (set! *show-thoughts?* #t)
     (let ((rows (plain)))
-      (check-true "thoughts render dimmed inline with ⬩" (and (member " ⬩ first thought" rows) #t))
-      (check-true "compact commands render 1-line ▪ $ cmd with zero output"
-                  (and (member " ▪ $ make test" rows)
-                       (not (any (lambda (r) (str-contains? r "│ 1")) rows)))))
+      (check-true "thoughts render dimmed inline with ›" (and (member " › first thought" rows) #t))
+      (check-true "compact commands render 1-line · $ cmd with zero output"
+                  (and (member " · $ make test" rows)
+                       (not (member "   1" rows)))))
     ;; Click compact command -> expands output rail
     (let ((c1-row (row-with (plain) "make test")))
       (tui-click-row! ts c1-row)
       (let ((rows (plain)))
-        (check-true "clicking compact command reveals output rail" (and (member " │ 1" rows) #t)))
+        (check-true "clicking compact command reveals output" (and (member "   1" rows) #t)))
       (tui-click-row! ts c1-row))
     ;; Joined collapse: *detail*=0 AND *show-thoughts?*=#f joins thoughts + commands into 1 row + blank padding before answer
     (tui-set-detail! ts 0)
@@ -2336,16 +2334,16 @@
       (check-true "clicking joined collapse unfolds commands" (flipped? (ts-flips ts) 'block c1))
       (check-true "and selects nothing" (not (ts-sel-anchor ts))))
     (tui-set-detail! ts 2)
-    (check-true "ctrl+o expanded shows full command output rail" (and (member " │ 5" (plain)) #t))
+    (check-true "ctrl+o expanded shows full command output" (and (member "   5" (plain)) #t))
     (tui-set-detail! ts 0)
     (let ((c3 (make-tool-item "c3" "bash" "sleep 9" 120 'pending "" #f (now-ms))))
       (tui-append-item! ts c3)
       (check-true "a command that just started is counted under collapsed mode"
-                  (str-prefix? " ▸ 1 command" (car (reverse (plain)))))
+                  (str-prefix? " + 1 command" (car (reverse (plain)))))
       (vector-set! c3 8 (- (now-ms) 2500))
-      (check-true "once it has run for a second it shows ◦ $ cmd with timer"
+      (check-true "once it has run for a second it shows · $ cmd with timer"
                   (let ((rows (reverse (plain))))
-                    (and (str-prefix? " ◦ $ sleep 9" (car rows)) (str-suffix? "2s / 120s" (car rows))))))
+                    (and (str-prefix? " · $ sleep 9" (car rows)) (str-suffix? "2s / 120s" (car rows))))))
     (tui-flash! ts "copied" 5000)
     (tui-flash! ts "spinner · dots" 5000)
     (check-equal "notes stack, the newest first"
@@ -2677,76 +2675,54 @@
           (check-equal "Alt+T is removed and does not alter thinking level" (cfg-thinking cfg) th-before))))
     (favourites-set! '()))
 
-  ;;; 16e. Base16 palettes, custom Stylix base16, ANSI-16 terminal mode, and 4 chrome styles
-  (for-each
-   (lambda (style)
-     (set-style! style)
-     (let* ((ts (tui-state-new (load-config '()) 40 20 #f))
-            (bad (make-tool-item "t" "sh" "make test" 60 'error "failed\n" #t #f)))
-       (vector-set! bad 10 7)
-       (set! *detail* 1)
-       (tui-append-item! ts bad)
-       (let ((default (tui-build-transcript-lines ts 28)))
-         (set-palette! "terminal")
-         (let* ((rows (vector->list (tui-build-transcript-lines ts 28)))
-                (all (str-join (append rows (render-startup-header "collar" 80)
-                                       (render-thinking-slider 40 '("off" "high" "max") "max" "" 500)) "")))
-           (check-true "the terminal palette emits zero RGB values and uses clean ANSI-16 defaults"
-                       (and (not (str-contains? all "38;2;")) (not (str-contains? all "48;2;"))
-                            (not (str-contains? (theme-code 'bg #t) "40m"))
-                            (str-contains? (theme-code 'bg #t) "49m")
-                            (str-contains? (theme-code 'text #f) "39m")
-                            (str-contains? all "\x1b[31m")))
-           (check-true "palette changes invalidate cached command rows" (not (string=? (vector-ref default 1) (list-ref rows 1))))
-           (check-true "narrow compact failures keep the exit code and fit"
-                       (and (str-contains? (strip-terminal-sequences (list-ref rows 1)) "exit 7")
-                            (not (any (lambda (line) (> (visible-width line) 28)) rows)))))
-         (for-each
-          (lambda (name error-code)
-            (set-palette! name)
-            (set-style! style)
-            (check-true "named Base16 palettes color cached failures in every style"
-                        (str-contains? (vector-ref (tui-build-transcript-lines ts 28) 1) error-code)))
-          '("Nord" "Gruvbox Dark" "Catppuccin Mocha" "Solarized Light" "Velvet & Steel" "Leather & Brass")
-          '("38;2;191;97;106m" "38;2;251;73;52m" "38;2;243;139;168m" "38;2;220;50;47m"
-            "38;2;254;88;124m" "38;2;224;85;85m"))
-         ;; Custom Stylix Base16 mapping + btop-style row background helper
-         (apply-base16-alist! '(("base00" . "#102030") ("base08" . "aa1122") ("base0D" . "#336699")))
-         (set-palette! "custom")
-         (check-equal "custom base16 base00 maps to bg" (palette-rgb 'bg) #(16 32 48))
-         (check-equal "custom base16 base08 maps to error" (palette-rgb 'error) #(170 17 34))
-         (check-equal "custom base16 base0D maps to accent" (palette-rgb 'accent) #(51 102 153))
-         (set! *theme-bg?* #f)
-         (check-equal "transparent bg yields empty screen bg code" (theme-screen-bg-code) "")
-         (set! *theme-bg?* #t)
-         (check-equal "theme bg yields base00 RGB bg code" (theme-screen-bg-code) "\x1b[48;2;16;32;48m")
-         (check-true "apply-row-bg restores base00 after SGR resets"
-                     (str-contains? (apply-row-bg "a\x1b[0mb" (theme-screen-bg-code)) "\x1b[0m\x1b[48;2;16;32;48m"))
-         (set! *theme-bg?* #f)
-         (set-palette! "default"))))
-   '(leash buckle heel choker))
+  ;;; 16e. Base16 palettes, custom Stylix base16, and ANSI-16 terminal mode
+  (let* ((ts (tui-state-new (load-config '()) 40 20 #f))
+         (bad (make-tool-item "t" "sh" "make test" 60 'error "failed\n" #t #f)))
+    (vector-set! bad 10 7)
+    (set! *detail* 1)
+    (tui-append-item! ts bad)
+    (let ((default (tui-build-transcript-lines ts 28)))
+      (set-palette! "terminal")
+      (let* ((rows (vector->list (tui-build-transcript-lines ts 28)))
+             (all (str-join (append rows (render-startup-header "collar" 80)
+                                    (render-thinking-slider 40 '("off" "high" "max") "max" "" 500)) "")))
+        (check-true "the terminal palette emits zero RGB values and uses clean ANSI-16 defaults"
+                    (and (not (str-contains? all "38;2;")) (not (str-contains? all "48;2;"))
+                         (not (str-contains? (theme-code 'bg #t) "40m"))
+                         (str-contains? (theme-code 'bg #t) "49m")
+                         (str-contains? (theme-code 'text #f) "39m")
+                         (str-contains? all "\x1b[31m")))
+        (check-true "palette changes invalidate cached command rows" (not (string=? (vector-ref default 1) (list-ref rows 1))))
+        (check-true "narrow compact failures keep the exit code and fit"
+                    (and (str-contains? (strip-terminal-sequences (list-ref rows 1)) "exit 7")
+                         (not (any (lambda (line) (> (visible-width line) 28)) rows)))))
+      (for-each
+       (lambda (name error-code)
+         (set-palette! name)
+         (check-true "named Base16 palettes color cached failures"
+                     (str-contains? (vector-ref (tui-build-transcript-lines ts 28) 1) error-code)))
+       '("Nord" "Gruvbox Dark" "Catppuccin Mocha" "Solarized Light" "Velvet & Steel" "Leather & Brass")
+       '("38;2;191;97;106m" "38;2;251;73;52m" "38;2;243;139;168m" "38;2;220;50;47m"
+         "38;2;254;88;124m" "38;2;224;85;85m"))
+      ;; Custom Stylix Base16 mapping + btop-style row background helper
+      (apply-base16-alist! '(("base00" . "#102030") ("base08" . "aa1122") ("base0D" . "#336699")))
+      (set-palette! "custom")
+      (check-equal "custom base16 base00 maps to bg" (palette-rgb 'bg) #(16 32 48))
+      (check-equal "custom base16 base08 maps to error" (palette-rgb 'error) #(170 17 34))
+      (check-equal "custom base16 base0D maps to accent" (palette-rgb 'accent) #(51 102 153))
+      (set! *theme-bg?* #f)
+      (check-equal "transparent bg yields empty screen bg code" (theme-screen-bg-code) "")
+      (set! *theme-bg?* #t)
+      (check-equal "theme bg yields base00 RGB bg code" (theme-screen-bg-code) "\x1b[48;2;16;32;48m")
+      (check-true "apply-row-bg restores base00 after SGR resets"
+                  (str-contains? (apply-row-bg "a\x1b[0mb" (theme-screen-bg-code)) "\x1b[0m\x1b[48;2;16;32;48m"))
+      (set! *theme-bg?* #f)
+      (set-palette! "default")))
 
-  ;;; 17. The choker style (legacy 'tags alias), and rows that are drawn once
-  (set-style! 'tags)
-  (check-equal "legacy 'tags style maps to 'choker" *style* 'choker)
-  (let* ((cfg (load-config '()))
-         (ts (tui-state-new cfg 80 24 #f)))
-    (receive (dock _r cur-c) (tui-render-dock ts 80 24 0)
-      (check-true "in the choker style the prompt is marked USR"
-                  (str-prefix? " USR " (strip-terminal-sequences (cadr dock))))
-      (check-equal "and text starts after a gutter of five" cur-c 5)))
-  (let ((ok (make-tool-item "c" "bash" "make" 120 'success "done\n" #f #f))
-        (bad (make-tool-item "c" "bash" "make" 120 'error "boom\n" #t #f)))
-    (check-equal "choker compact command is tagged CMD with zero output"
-                 (map strip-terminal-sequences (cdr (tool-rows ok 'compact)))
-                 '(" CMD $ make"))
-    (check-true "choker failure is tagged ERR"
-                (str-prefix? " ERR $ make" (strip-terminal-sequences (cadr (tool-rows bad 'compact))))))
-  (check-equal "an answer starts in the same column"
-               (map strip-terminal-sequences (render-markdown "hi" 60 (gutter-width)))
-               '("     hi"))
-  (set-style! 'rail)
-  (check-equal "legacy 'rail style maps to 'leash" *style* 'leash)
+  ;;; 17. Failures, and rows that are drawn once
+  (let ((bad (make-tool-item "c" "bash" "make" 120 'error "boom\n" #t #f)))
+    (check-true "a failure is marked !"
+                (str-prefix? " ! $ make" (strip-terminal-sequences (cadr (tool-rows bad 'compact))))))
   (let* ((cfg (load-config '()))
          (ts (tui-state-new cfg 80 24 #f)))
     (tui-append-item! ts (vector 'user "one" #f))

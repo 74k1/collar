@@ -151,7 +151,6 @@
                 (providers . ,list?) (secret-env . ,list?)))
          (settings
           `(("thinking" . ,valid-thinking-level?) ("thinkingLevels" . ,list?)
-            ("style" . ,(one-of "leash" "buckle" "heel" "choker" "rail" "tags"))
             ("base16" . ,list?) ("palette" . ,string?) ("themeBackground" . ,boolean?)
             ("panel" . ,(one-of "frameless" "hairline" "dotted" "recessed"))
             ("debugView" . ,boolean?)
@@ -242,12 +241,6 @@
                                         (not (any (lambda (l) (not (valid-thinking-level? l)))
                                                   (cdr p)))))))
                         tl))))
-          (let ((sv (sexp-ref st "style" #f)))
-            (when (string? sv)
-              (cond
-                ((member sv '("leash" "buckle" "heel" "choker")) (set-style! (string->symbol sv)))
-                ((string=? sv "rail") (set-style! 'leash))
-                ((string=? sv "tags") (set-style! 'choker)))))
           (let ((b16 (sexp-ref st "base16" #f)))
             (when (and (list? b16) (pair? b16))
               (cfg-base16-set! cfg b16)

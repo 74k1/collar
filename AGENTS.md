@@ -11,7 +11,7 @@ All modules are whole-program `include`d from [src/main.scm](src/main.scm) into 
 - `src/config.scm` — Layered S-expression config (Nix `COLLAR_DECLARED_CONFIG` → `~/.config/collar/config.sexp` → env → CLI), lazy in-memory secret loading (never exported into child env), lazy `AGENTS.md` discovery, budget/leash/VT settings, the shell collar was started from, and the Freehand system prompt.
 - `src/auth.scm` — `/login` & `/logout` credential store (`0600` `~/.local/state/collar/auth.sexp`), PKCE OAuth (`openrouter`, `codex`), `claude` CLI auth (`claude-code`), token refresh, and live model catalog discovery.
 - `src/spinners_data.h` / `src/spinners.scm` — Read-only C static tables for all 109 spinners and the thinking labels (0ms boot cost).
-- `src/render.scm` — Explicit Base16 16-slot palettes (with Stylix `base16` support), clean ANSI-16 `terminal` mode, btop-style transparent vs. theme background toggle, four chrome styles (`leash`, `buckle`, `heel`, `choker`), thinking slider, Markdown renderer (`lines` fenced code blocks, aligned box tables, OSC-8 clickable links), clean-copy markers & cell-aware table selection.
+- `src/render.scm` — Explicit Base16 16-slot palettes (with Stylix `base16` support), clean ANSI-16 `terminal` mode, btop-style transparent vs. theme background toggle, thinking slider, Markdown renderer (`lines` fenced code blocks, aligned box tables, OSC-8 clickable links), clean-copy markers & cell-aware table selection.
 - `src/providers.scm` — Lazy non-blocking `curl -sS -N` SSE client (`0600` `-K` headers, zero keys in `argv`) for Anthropic Messages, OpenAI Chat/OpenRouter, OpenAI Responses, Codex Responses, and Claude Code CLI relay; strictly 1 tool schema (or 0 with `--no-tools`).
 - `src/goal.scm` — `collar goal`: runs collar until a check command passes, as a loop around the harness and not a mode inside it.
 - `src/jobs.scm` — `collar bg` / `jobs` / `wait` / `kill`: detached commands as directories under `~/.local/state/collar/jobs/`, no daemon.
@@ -21,7 +21,7 @@ All modules are whole-program `include`d from [src/main.scm](src/main.scm) into 
 - `src/changes.scm` — Zero-GPG, zero-`jj`-mutation read-only Git object-store overlay snapshots and working-tree restores.
 - `src/agent.scm` — Singular shell executor (with optional Landlock `--leash` and stripped API env), mutable native `transcript.json` with atomic write & HTTP 400 rollback, start-over from a pointer on context overflow, `[harness]` meter with optional cost budget, `COLLAR_COST_FILE` child cost roll-up, sessions (`meta.json`, `collar sessions`, `-c`), headless `-p` loop (`--json`, `--ephemeral`, `--no-tools`).
 - `src/vt.scm` — Terminal control sequences, verified clipboard + OSC 52, Kitty inline images, OSC-8/7/9;4/22/777/99, 1-line adaptive footer, and incremental VT/CSI/Kitty/SGR-mouse/bracketed-paste input parser.
-- `src/transcript.scm` — Transcript display items, gutter, 3-stage `Ctrl+O` commands, inline dimmed `⬩` thoughts, and joined collapse.
+- `src/transcript.scm` — Transcript display items, gutter, 3-stage `Ctrl+O` commands, inline dimmed `›` thoughts, and joined collapse.
 - `src/editor.scm` — Multiline `┃` rail prompt editor, history, Tab path completion, paste & image pills, and external `$EDITOR`.
 - `src/panels.scm` — Filterable choice lists and `/models`, `/thinking`, `/resume`, `/tree`, `/jobs`, and `/usage` docks.
 - `src/settings.scm` — `/settings` tabs (Appearance, Transcript, Terminal, Agent & Safety, Providers) and `askpass` / secret / egress-gate docks.

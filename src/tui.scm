@@ -264,7 +264,7 @@
 ;; A click on a first row turns that one thing the other way (ts-flips).
 ;;
 ;; Rows are drawn part by part and kept until what a part is drawn from changes: the
-;; width, the style, how it is folded, the item itself. A frame then costs what changed,
+;; width, the palette, how it is folded, the item itself. A frame then costs what changed,
 ;; not the length of the session.
 (define *row-cache* '())      ; (#(item part key rows handles) ...), in the order drawn
 (define *row-handles* '())    ; ((row kind . item) ...): the rows a click acts on
@@ -296,7 +296,7 @@
     ;; changed, else what `draw` gives (rows, or rows and handle offsets/pairs).
     ;; Each handle entry in `hs` is either an integer row-offset (using `kind`) or (offset . handle-kind).
     (define (part! it part kind key draw)
-      (let* ((key (cons width (cons *style* (cons *palette-name* (cons *debug-view?* key)))))
+      (let* ((key (cons width (cons *palette-name* (cons *debug-view?* key))))
              (hit (let scan ((o old))
                     (cond ((null? o) #f)
                           ((and (eq? (vector-ref (car o) 0) it) (eq? (vector-ref (car o) 1) part))
@@ -1212,7 +1212,7 @@
            (handle-exceptions _ #f (save-user-setting! "detail" (list-ref *detail-names* *detail*)))
            (tui-flash! ts (string-append "commands · " (list-ref *detail-names* *detail*)) 1200))
           ((eq? key 'ctrl-t)
-           ;; strictly 2 states: shown (dimmed inline with ⬩) or hidden; persisted in config.sexp
+           ;; strictly 2 states: shown (dimmed inline with ›) or hidden; persisted in config.sexp
            (tui-set-show-thoughts! ts (not *show-thoughts?*))
            (handle-exceptions _ #f (save-user-setting! "showThoughts" *show-thoughts?*))
            (tui-flash! ts (if *show-thoughts?* "thoughts · shown" "thoughts · hidden") 1200))

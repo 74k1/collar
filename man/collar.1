@@ -386,22 +386,20 @@ not a mode inside it: a run still ends when the model stops.
 The screen is one column, as wide as the terminal unless
 .Li /settings
 names a narrower measure.
-The first cells of a row say what the row is: in the default
-.Cm leash
-style, a heavy rail
+The first cells of a row say what the row is: a heavy rail
 .Pq Sq ┃
-for prompts, geometric status marks
-.Pq Sq ▪ , Sq × , Sq ◦
+for prompts, a dot
+.Pq Sq ·
 before
 .Li $ command
-rows, a diamond
-.Pq Sq ⬩
+rows that ran or run and an exclamation mark
+.Pq Sq \&!
+before failed ones, a chevron
+.Pq Sq ›
 before dimmed reasoning, and
-.Sq ▸ / Sq ▾
+.Sq + / Sq -
 for foldable regions.
-Additional chrome styles
-.Pq Cm buckle , heel , choker
-and frameless, hairline
+Frameless, hairline
 .Pq Sq ─ ,
 dotted
 .Pq Sq ┄ ,
@@ -412,7 +410,7 @@ An empty session shows the mark of
 and nothing else.
 .Pp
 By default, thoughts appear dimmed inline with
-.Sq ⬩
+.Sq ›
 and commands appear as compact one-line
 .Li $ command
 rows with zero output lines.
@@ -421,7 +419,7 @@ Press Ctrl+O to cycle commands through
 .Cm compact
 (the default), and
 .Cm expanded
-(with output rail).
+(with output).
 Press Ctrl+T to toggle thoughts between
 .Cm shown
 and
@@ -559,14 +557,14 @@ Cycle command detail through
 .Li $ cmd ,
 zero output), and
 .Cm expanded
-(output rail and per-tool file delta).
+(output and per-tool file delta).
 Persisted in
 .Pa config.sexp .
 .It Ctrl+T
 Toggle thoughts between
 .Cm shown
 (dimmed inline with
-.Sq ⬩ )
+.Sq › )
 and
 .Cm hidden .
 Persisted in
@@ -710,7 +708,7 @@ go, Enter keeps the choice under the cursor and Esc keeps what was.
 Either returns to the panel.
 Typing searches the rows of every tab, by name, then by description;
 Esc clears the search.
-Includes chrome style, Base16 palettes (and custom Stylix
+Includes Base16 palettes (and custom Stylix
 .Li base16
 or ANSI-16
 .Li terminal

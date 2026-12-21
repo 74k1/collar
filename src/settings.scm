@@ -37,15 +37,8 @@
                               (handle-exceptions _ #f (save-user-setting! key (get cfg)))))
                           desc))))
     (case tab-idx
-      ((0) ;; Appearance (note: spinner is at index 4)
+      ((0) ;; Appearance (note: spinner is at index 3)
        (list
-        (vector "chrome style"
-                (lambda (cfg) (symbol->string *style*))
-                (lambda (ts dir)
-                  (set-style! (cycle-in-list *style-names* *style* dir))
-                  (ts-prev-screen-set! ts #f)
-                  (handle-exceptions _ #f (save-user-setting! "style" (symbol->string *style*))))
-                "Gutter glyphs and transcript chrome: leash, buckle, heel, or choker")
         (vector "palette"
                 (lambda (cfg) *palette-name*)
                 (lambda (ts dir)
@@ -105,7 +98,7 @@
                 (lambda (ts dir)
                   (tui-set-show-thoughts! ts (not *show-thoughts?*))
                   (handle-exceptions _ #f (save-user-setting! "showThoughts" *show-thoughts?*)))
-                "Show model reasoning dimmed inline with ⬩ (toggled by Ctrl+T)")
+                "Show model reasoning dimmed inline with › (toggled by Ctrl+T)")
         (vector "debug view"
                 (lambda (cfg) (if *debug-view?* "on" "off"))
                 (lambda (ts dir)

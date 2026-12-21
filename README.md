@@ -60,14 +60,14 @@ collar kill $n                                 # the job and everything it start
 
 After [lazydsh](https://github.com/nuskey8/lazydsh): one column, no frames. The first character of a row says what the row is. An empty session shows the mark, a collar in braille, and nothing else; your first message takes its place.
 
-Thoughts appear dimmed inline with `⬩` and commands appear as compact one-line `$ command` rows (zero output lines by default). Press `Ctrl+O` to cycle commands through `collapsed`, `compact` (default), and `expanded` (output rail). Press `Ctrl+T` to toggle thoughts (`shown` / `hidden`). When both commands and thoughts are collapsed, they join into one foldable row. Click any command to expand or fold its output.
+Thoughts appear dimmed inline with `›` and commands appear as compact one-line `$ command` rows (zero output lines by default). Press `Ctrl+O` to cycle commands through `collapsed`, `compact` (default), and `expanded` (with output). Press `Ctrl+T` to toggle thoughts (`shown` / `hidden`). When both commands and thoughts are collapsed, they join into one foldable row. Click any command to expand or fold its output.
 
 | you see | it answers |
 |---|---|
 | `┃ text` | what you said, and where you type |
-| `⬩ thought` | dimmed, italicized reasoning (toggle with `Ctrl+T`, click to fold one) |
-| `▪ $ cmd` / `× $ cmd` / `◦ $ cmd` | compact command status (ok, failed, running); click to expand output |
-| `▸ 2 thoughts · 6 commands · 1 failed · 4.5s` | joined work summary when both commands and thoughts are collapsed |
+| `› thought` | dimmed, italicized reasoning (toggle with `Ctrl+T`, click to fold one) |
+| `· $ cmd` / `! $ cmd` | compact command status (ok or running, failed); click to expand output |
+| `+ 2 thoughts · 6 commands · 1 failed · 4.5s` | joined work summary when both commands and thoughts are collapsed |
 | `! command` and its output | what you ran yourself, and the model will see |
 | `!! command` and its output | what you ran yourself, and the model will not |
 | a dim `┃ text` | a note from collar itself |
@@ -137,7 +137,7 @@ has.
 **Questions.** There is no ask-the-user tool. A reply without a command ends the run, so
 the model asks and stops, and you answer.
 
-**Style & Themes.** Four chrome styles (`leash` default, `buckle`, `heel`, `choker`), frameless / hairline (`─`) / dotted (`┄`) / recessed prompt & panel chrome, Base16 palettes (plus Stylix-compatible `base16` config in `mkCollar` / `config.sexp` and clean ANSI-16 `terminal` mode), and a btop-style transparent vs. theme background toggle (`themeBackground`).
+**Style & Themes.** Frameless / hairline (`─`) / dotted (`┄`) / recessed prompt & panel chrome, Base16 palettes (plus Stylix-compatible `base16` config in `mkCollar` / `config.sexp` and clean ANSI-16 `terminal` mode), and a btop-style transparent vs. theme background toggle (`themeBackground`).
 
 **Settings & Debug View.** `/settings` is organized into four tabs (`Appearance`, `Transcript`, `Terminal`, `Agent & Safety`) sharing the same underlined tab bar as `/models` and `/resume`, covering spinners/labels, transcript detail, diff limits, `/debug` telemetry (persisted `tok/s`, TTFT, cache %, `HH:MM:SS.mmm` + ms command timings, live frame paint time), optional BEL/OSC 777/9/99 notifications, OSC 9;4 progress bar, Kitty keyboard protocol, session USD cost budget, egress gate, and Landlock leash. `Left`/`Right` step a setting; `Enter` on the palette, spinner or thinking label lists the choices (palettes with their colours, shown live as you move), and `Enter` or `Esc` returns to `/settings`.
 
