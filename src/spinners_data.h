@@ -1676,7 +1676,7 @@ static const collar_spinner_t collar_spinners[] = {
     { "noise", 100, 3, collar_sp_frames_60 },
     { "orbit", 100, 8, collar_sp_frames_61 },
     { "orbitPair", 85, 6, collar_sp_frames_62 },
-    { "pendulum", 100, 120, collar_sp_frames_63 },
+    { "pendulum", 25, 120, collar_sp_frames_63 },
     { "pendulumSwing", 65, 16, collar_sp_frames_64 },
     { "pipe", 100, 8, collar_sp_frames_65 },
     { "pong", 80, 30, collar_sp_frames_66 },

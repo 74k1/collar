@@ -104,10 +104,7 @@
                            (sp-idx (vector-ref c 3))
                            (desc (cond
                                    ((and sp-idx (>= inner 36))
-                                    (let* ((fc (spinner-frame-count-at sp-idx))
-                                           (iv (max 40 (spinner-interval-at sp-idx)))
-                                           (fi (modulo (quotient tick-ms iv) (max 1 fc)))
-                                           (live (spinner-frame-at sp-idx fi)))
+                                    (let ((live (spinner-frame-at-ms sp-idx tick-ms)))
                                       (string-append pad "   " (acc live) "  " (dim (spinner-preview sp-idx 5)))))
                                    ((and (vector-ref c 2) (>= inner 32))
                                     (string-append pad "   " (dim (vector-ref c 2))))

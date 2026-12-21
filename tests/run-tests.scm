@@ -167,6 +167,15 @@
                        (> (spinner-interval-at i) 0)
                        (>= (car (spinner-load-paced i)) *min-spinner-interval-ms*)
                        (loop (+ i 1))))))
+(let* ((i (spinner-find-index "pendulum"))
+       (paced (spinner-load-paced i)))
+  (check-equal "pendulum swings once in 3s: every other frame, each for 50ms"
+               (list (car paced) (vector-length (cdr paced))) '(50 60))
+  (check-true "the picker's live frame keeps the pace of the spinner itself"
+              (let loop ((k 0))
+                (or (= k 130)
+                    (and (equal? (spinner-frame-at-ms i (+ (* k 50) 7)) (vector-ref (cdr paced) (modulo k 60)))
+                         (loop (+ k 1)))))))
 
 ;; The counts come from the tables, so labels can be added or removed without changing these.
 (check-true "both label tables have labels" (and (> (sfw-label-count) 0) (> (nsfw-label-count) 0)))

@@ -74,24 +74,33 @@
     (let loop ((i (- n 1)) (acc '()))
       (if (< i 0) acc (loop (- i 1) (cons (spinner-name-at i) acc))))))
 
-;; Materialize a paced spinner: (cons interval-ms frame-vector).
+;; How a spinner is paced: every step-th frame, each for interval ms, so that no frame
+;; is drawn for less than *min-spinner-interval-ms*. -> (values interval step)
 ;; Matches paceSpinner() in ../pi-agent/extensions/spinner-lab/spinner-catalog.ts.
-(define (spinner-load-paced idx)
+(define (spinner-pace idx)
   (let* ((raw-int (spinner-interval-at idx))
-         (fc (spinner-frame-count-at idx))
          (interval (if (or (not (integer? raw-int)) (<= raw-int 0))
                        *min-spinner-interval-ms*
                        raw-int))
          (step (if (>= interval *min-spinner-interval-ms*)
                    1
-                   (inexact->exact (ceiling (/ *min-spinner-interval-ms* interval)))))
-         (paced-int (if (>= interval *min-spinner-interval-ms*)
-                        interval
-                        (* interval step))))
-    (let loop ((i 0) (acc '()))
-      (if (>= i fc)
-          (cons paced-int (list->vector (reverse acc)))
-          (loop (+ i step) (cons (spinner-frame-at idx i) acc))))))
+                   (inexact->exact (ceiling (/ *min-spinner-interval-ms* interval))))))
+    (values (* interval step) step)))
+
+;; Materialize a paced spinner: (cons interval-ms frame-vector).
+(define (spinner-load-paced idx)
+  (receive (interval step) (spinner-pace idx)
+    (let ((fc (spinner-frame-count-at idx)))
+      (let loop ((i 0) (acc '()))
+        (if (>= i fc)
+            (cons interval (list->vector (reverse acc)))
+            (loop (+ i step) (cons (spinner-frame-at idx i) acc)))))))
+
+;; The frame a paced spinner shows ms into its run, so a preview keeps its pace.
+(define (spinner-frame-at-ms idx ms)
+  (receive (interval step) (spinner-pace idx)
+    (let ((shown (quotient (+ (spinner-frame-count-at idx) step -1) step)))
+      (spinner-frame-at idx (* step (modulo (quotient ms interval) (max 1 shown)))))))
 
 ;; Preview first `max-n` frames joined by two spaces (for the spinner picker).
 (define (spinner-preview idx #!optional (max-n 6))
