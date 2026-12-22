@@ -2944,6 +2944,16 @@
         (check-equal "and exit status" (json-alist-ref ev "exit" #f) 3)
         (check-equal "the logged command loses a secret's value"
                      (json-alist-ref ev "command" #f) "echo [secret TOKEN]; exit 3")))
+    (let ((sj (shell-job-start! "t" "sh" "echo FIRST; yes | head -c 5000000; echo LAST" 10 '())))
+      (let wait () (unless (shell-job-pump! sj) (sleep-ms 5) (wait)))
+      (let* ((text (shell-job-format-result sj session 3))
+             (log (read-file-string (make-pathname session "logs/cmd-3.log")))
+             (ends? (lambda (s end) (and (str-prefix? "FIRST\ny\n" s) (str-suffix? end s)))))
+        (check-true "the model gets both ends of a long output" (ends? text "y\nLAST\n\n[exit 0]"))
+        (check-true "within the limit" (< 51200 (string-length text) 52000))
+        (check-true "of 5 MB, the log has both ends and says what it does not have"
+                    (and (ends? log "y\nLAST\n") (str-contains? log " bytes were not kept]\n")
+                         (< 1048576 (string-length log) 2200000)))))
     (let ((sj (shell-job-start! "t" "sh" "(sleep 1 &); exit 3" 10 '())))
       (let wait () (unless (shell-job-pump! sj) (sleep-ms 20) (wait)))
       (check-equal "a command keeps its exit status while something it started holds its output"

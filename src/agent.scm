@@ -13,8 +13,9 @@
 ;;; Singular shell tool execution
 ;;; ---------------------------------------------------------------------------
 
-(define *shell-max-result-bytes* 51200)    ;; 50 KiB retained inline in tool result
+(define *shell-max-result-bytes* 51200)    ;; 50 KiB retained inline in tool result: half from each end
 (define *shell-max-mem-bytes*    2097152)  ;; 2 MiB hard memory cap while streaming
+(define *shell-head-bytes*       65536)    ;; of an output past that cap, what is kept from the start
 
 ;; argv for one command. The shell is not started as a login shell: a command sees the
 ;; environment collar itself has (a development shell's PATH, your variables), not the
@@ -78,8 +79,15 @@
         (min 86400 (max 1 (inexact->exact (ceiling t))))
         default-s)))
 
+;; What the command printed. Of an output past the memory cap, a line stands for the middle.
 (define (shell-job-output-string sj)
-  (string-concat-rev (sj-chunks sj)))
+  (let* ((s (string-concat-rev (sj-chunks sj)))
+         (dropped (- (sj-total-bytes sj) (string-length s))))
+    (if (> dropped 0)
+        (string-append (substring s 0 *shell-head-bytes*)
+                       "\n[" (number->string dropped) " bytes were not kept]\n"
+                       (substring s *shell-head-bytes* (string-length s)))
+        s)))
 
 ;; Pump non-blocking stdout/stderr and enforce deadline. Returns #t when finished.
 (define (shell-job-pump! sj)
@@ -105,11 +113,17 @@
                  (sj-fd-set! sj -1))
                 ((string=? chunk "") #f)
                 (else
-                 (let ((new-total (+ (sj-total-bytes sj) (string-length chunk))))
-                   (sj-total-bytes-set! sj new-total)
-                   (sj-chunks-set! sj (cons chunk (if (<= new-total *shell-max-mem-bytes*)
-                                                      (sj-chunks sj)
-                                                      (take (sj-chunks sj) 8)))))
+                 (let* ((total (+ (sj-total-bytes sj) (string-length chunk)))
+                        (chunks (cons chunk (sj-chunks sj)))
+                        (half (quotient *shell-max-mem-bytes* 2)))
+                   ;; Past the cap, keep the head and the last half of it, once per further half
+                   (sj-chunks-set! sj
+                     (if (and (> total *shell-max-mem-bytes*)
+                              (> (quotient total half) (quotient (sj-total-bytes sj) half)))
+                         (let* ((s (string-concat-rev chunks)) (len (string-length s)))
+                           (list (substring s (- len half) len) (substring s 0 *shell-head-bytes*)))
+                         chunks))
+                   (sj-total-bytes-set! sj total))
                  (loop))))))
         ;; Reap the shell once and keep its status: something it left running can hold the
         ;; pipe after it exits, and a second waitpid() finds no child to report on.
@@ -160,12 +174,13 @@
               raw
               (let* ((logs-dir (make-pathname session-dir "logs"))
                      (log-path (make-pathname logs-dir (string-append "cmd-" (number->string cmd-seq) ".log")))
-                     (tail (substring raw (- len *shell-max-result-bytes*))))
+                     (half (quotient *shell-max-result-bytes* 2)))
                 (mkdir-p-mode! logs-dir #o700)
                 (write-file-atomic! log-path raw #o600)
-                (string-append "[output truncated to last 50KB of "
-                               (number->string (sj-total-bytes sj))
-                               " bytes; log: " log-path "]\n" tail))))
+                (string-append (substring raw 0 half)
+                               "\n[the middle of " (number->string (sj-total-bytes sj))
+                               " bytes of output is left out; log: " log-path "]\n"
+                               (substring raw (- len half) len)))))
          (status-line
           (if (sj-timed-out? sj)
               (string-append "\n[timed out after " (number->string (sj-timeout-s sj)) "s; exit " (number->string code) "]")
