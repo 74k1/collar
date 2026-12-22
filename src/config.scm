@@ -887,7 +887,7 @@
     ((anthropic claude-code)  "an image block")
     (else                     "an image_url part")))
 
-(define (build-system-prompt shell-name transcript-path proto files
+(define (build-system-prompt shell-name proto files
                              #!optional (no-tools? #f) (interactive? #f))
   (if no-tools?
       (string-append
@@ -896,7 +896,7 @@
       (string-append
        "You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, executes the shell commands you call, and appends their results. Nothing else is decided for you. How you approach the task, how you use your context, and so on are all yours to manage. Your goal is to complete the task as efficiently and accurately as possible.\n\n"
        "Tool: " shell-name "(command, timeout_s?).\n\n"
-       "Your editable context is stored in " transcript-path ". The framework writes it after every turn. You can edit it to remove, shorten, or reorganize anything; if the file changes, your version is what gets sent next. Good context management reduces overhead and drops irrelevant information so you stay focused. To view an image, add it as " (provider-image-part-name proto) " to " transcript-path "; you will see it on the next turn.\n"
+       "Your editable context is stored in the file $COLLAR_TRANSCRIPT. The framework writes it after every turn. You can edit it to remove, shorten, or reorganize anything; if the file changes, your version is what gets sent next. Good context management reduces overhead and drops irrelevant information so you stay focused. To view an image, add it as " (provider-image-part-name proto) " to that file; you will see it on the next turn.\n"
        (if (memory-disabled?)
            ""
            (string-append

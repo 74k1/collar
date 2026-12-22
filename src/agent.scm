@@ -1639,7 +1639,7 @@
                   (emit-json! `(("type" . "error") ("message" . ,msg))))
                 (fprintf (current-error-port) "collar: ~A\n" msg)
                 1)
-              (let* ((sys-prompt (build-system-prompt (ss-shell-name ss) (ss-transcript-path ss)
+              (let* ((sys-prompt (build-system-prompt (ss-shell-name ss)
                                                       (ss-proto ss) (session-prompt-files! ss cfg)
                                                       (cfg-no-tools? cfg)))
                      (req (prov-build-request (ss-proto ss) (ss-model ss) sys-prompt

@@ -406,7 +406,7 @@
           ;; Add streaming assistant placeholder item
           (let* ((asst (vector 'assistant "" "" (ts-sp-label ts)))
                  (sync (vector asst #f #f 0))
-                 (sys-p (build-system-prompt (ss-shell-name ss) (ss-transcript-path ss)
+                 (sys-p (build-system-prompt (ss-shell-name ss)
                                              (ss-proto ss) (session-prompt-files! ss (ts-cfg ts))
                                              #f #t))
                  (req (prov-build-request (ss-proto ss) (ss-model ss) sys-p
