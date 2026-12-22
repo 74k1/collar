@@ -481,7 +481,13 @@
                     '(100000 100000 100000 300000 100000)
                     '(90000 90000 0 0 0))
                '(88000 88000 840000 4860000 315000))
-  (check-equal "the longest reply of a model" (map price-max-output '("claude-opus-5-6" "gpt-6.3-astra" "x")) '(128000 #f #f))
+  (check-equal "only Anthropic is sent a limit for the reply: the model's own, if it is listed"
+               (map (lambda (proto model)
+                      (let ((req (prov-build-request proto model "sys" #() "bash")))
+                        (or (json-alist-ref req "max_tokens" #f) (json-alist-ref req "max_output_tokens" #f))))
+                    '(anthropic anthropic openai-chat openai-responses)
+                    '("claude-opus-5-6" "x" "claude-opus-5-6" "claude-opus-5-6"))
+               '(128000 16384 #f #f))
   (ps-process-sse-line! ps "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"cost\":0.25}}")
   (check-equal "a reported cost is used as it is"
                (usage-cost "claude-opus-5-6" (cdr (assoc 'usage (prov-stream-result ps)))) 0.25)

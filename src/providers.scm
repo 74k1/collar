@@ -113,7 +113,6 @@
 (define (prov-build-request proto model system-prompt items-vec shell-name
                             #!key (provider #f) (thinking "default") (session-id #f) (no-tools? #f))
   (let ((th (if (string? thinking) thinking "default"))
-        (max-tokens 16384)
         (tools (if no-tools? #() (vector (prov-tool-schema proto shell-name))))
         ;; Calls with the same key go to the server that has the last one in its cache
         (cache-key (if session-id `(("prompt_cache_key" . ,(session-uuid session-id))) '()))
@@ -131,7 +130,9 @@
       ((anthropic)
        ;; A level is an effort; a number is the budget of a model from before efforts
        (let* ((budget (string->number th))
-              (mtok (if budget (max max-tokens (+ budget 4096)) max-tokens)))
+              ;; This API wants a limit: the longest reply of the model, or one that every model accepts
+              (longest (or (price-max-output model) 16384))
+              (mtok (if budget (max longest (+ budget 4096)) longest)))
          (append
           `(("model" . ,model)
             ("max_tokens" . ,mtok)
@@ -169,7 +170,6 @@
           `(("model" . ,model)
             ("instructions" . ,system-prompt)
             ("input" . ,items-vec)
-            ("max_output_tokens" . ,max-tokens)
             ("stream" . #t))
           cache-key
           (if no-tools? '() `(("tools" . ,tools)))
@@ -198,7 +198,6 @@
          (append
           `(("model" . ,model)
             ("messages" . ,msgs)
-            ("max_tokens" . ,max-tokens)
             ("stream" . #t)
             ("stream_options" . (("include_usage" . #t))))
           (cond
@@ -733,7 +732,7 @@
         (let ((proc (proc-spawn
                      (list curl-bin "-sS" "-N" "--no-buffer"
                            "--connect-timeout" "30"
-                           "--max-time" "900"
+                           "--speed-limit" "1" "--speed-time" "900"
                            "-X" "POST"
                            "-K" cfg-path
                            "--data-binary" (string-append "@" req-path))
@@ -1732,6 +1731,8 @@
                          (if (eq? (forward-head! parsed) 'closed) #f (loop))
                          (loop))))))))))))
 
+(define *relay-idle-ms* 900000)          ; how long no byte may move, like curl's --speed-time
+
 (define (claude-relay-main args)
   (if (< (length args) 2)
       2
@@ -1763,7 +1764,7 @@
                     (dir (or (pathname-directory hist-path) "/tmp"))
                     (streams '())
                     (seq 0)
-                    (deadline (+ (now-ms) 900000)))
+                    (deadline (+ (now-ms) *relay-idle-ms*)))
                 (display port) (newline) (flush-output)
                 (define (accept-one!)
                   (let ((cfd (tcp-accept-nb lfd)))
@@ -1821,7 +1822,8 @@
                                                 (when (> (string-length rewritten) 0)
                                                   (write-file-atomic! req-p rewritten #o600))
                                                 (let* ((argv (append (list curl-bin "--http1.1" "-sS" "-N" "--no-buffer" "-i"
-                                                                           "--connect-timeout" "30" "--max-time" "900"
+                                                                           "--connect-timeout" "30"
+                                                                           "--speed-limit" "1" "--speed-time" "900"
                                                                            "-X" method "-K" cfg-p)
                                                                      (if (> (string-length rewritten) 0)
                                                                          (list "--data-binary" (string-append "@" req-p))
@@ -1851,6 +1853,7 @@
                           (s32vector-set! fds i (vector-ref (car xs) 2))
                           (fill (cdr xs) (+ i 1))))
                       (let ((r (sys-poll fds evs revs nfds 100)))
+                        (when (> r 0) (set! deadline (+ (now-ms) *relay-idle-ms*)))
                         (when (and (not (sys-terminated?)) (>= r 0))
                           (let ((parent-gone?
                                  (and watch-stdin?
