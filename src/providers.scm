@@ -217,7 +217,7 @@
                      tool-blocks http-status stop-reason
                      in-tok cached-tok out-tok
                      on-text on-thinking done?
-                     relay-wfd thinking-blocks claude-state error)
+                     relay-wfd thinking-blocks claude-state error cost)
   prov-stream?
   (proto           ps-proto)
   (pid             ps-pid)
@@ -249,7 +249,8 @@
   ;; #f or (vector expected-tool overage-path completed? rejected-limit claude-error)
   (claude-state    ps-claude-state    ps-claude-state-set!)
   ;; #f or the message of an error the provider sent inside the stream
-  (error           ps-error           ps-error-set!))
+  (error           ps-error           ps-error-set!)
+  (cost            ps-cost            ps-cost-set!))
 
 (define (make-prov-stream proto pid fd req-path cfg-path relay-pid extra-files
                           line-buf raw-acc text-acc thinking-acc
@@ -262,7 +263,7 @@
                      tool-blocks http-status stop-reason
                      in-tok cached-tok out-tok
                      on-text on-thinking done?
-                     relay-wfd thinking-blocks claude-state #f))
+                     relay-wfd thinking-blocks claude-state #f #f))
 
 (define *claude-usage-credits-error*
   "Claude Code billing: the plan limit is used up and the request drew from usage credits. Collar aborted it and does not spend usage credits.")
@@ -684,6 +685,7 @@
 ;; Spawn non-blocking streaming request (curl SSE or Claude Code CLI).
 (define (prov-start-stream! proto base-url api-key req-obj work-dir
                             #!key (on-text #f) (on-thinking #f) (extra-headers '()))
+  (prices-refresh!)
   (mkdir-p-mode! work-dir #o700)
   (if (eq? proto 'claude-code)
       (prov-start-claude-code! req-obj work-dir on-text on-thinking base-url)
@@ -997,7 +999,9 @@
              (cached (if (json-object? details) (json-alist-ref details "cached_tokens" 0) 0)))
         (when (number? pt) (ps-in-tok-set! ps pt))
         (when (number? cached) (ps-cached-tok-set! ps cached))
-        (when (number? ct) (ps-out-tok-set! ps ct)))))
+        (when (number? ct) (ps-out-tok-set! ps ct))
+        (let ((cost (json-alist-ref u "cost" #f)))       ; OpenRouter says what it charged
+          (when (number? cost) (ps-cost-set! ps cost))))))
   (let ((choices (json-alist-ref obj "choices" #f)))
     (when (and (vector? choices) (> (vector-length choices) 0))
       (let* ((c0 (vector-ref choices 0))
@@ -1366,7 +1370,7 @@
       (thinking        . ,(string-concat-rev (ps-thinking-acc ps)))
       (thinking-blocks . ,tblocks)
       (tool-calls      . ,tcs)
-      (usage           . ,(vector (ps-in-tok ps) (ps-cached-tok ps) (ps-out-tok ps))))))
+      (usage           . ,(vector (ps-in-tok ps) (ps-cached-tok ps) (ps-out-tok ps) (ps-cost ps))))))
 
 ;; Wait for one complete response in headless mode.
 (define (prov-run-sync! proto base-url api-key req-obj work-dir #!key (extra-headers '()))
@@ -1378,7 +1382,7 @@
       (thinking        . "")
       (thinking-blocks . ())
       (tool-calls      . ())
-      (usage           . #(0 0 0)))
+      (usage           . #(0 0 0 #f)))
     (let ((ps (prov-start-stream! proto base-url api-key req-obj work-dir extra-headers: extra-headers))
           (fds (make-s32vector 1 0))
           (evs (make-s32vector 1 POLLIN))

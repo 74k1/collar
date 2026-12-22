@@ -37,6 +37,7 @@ SRCS := \
 	src/text.scm \
 	src/config.scm \
 	src/auth.scm \
+	src/prices.scm \
 	src/spinners.scm \
 	src/render.scm \
 	src/providers.scm \

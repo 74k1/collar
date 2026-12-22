@@ -173,7 +173,7 @@
           (vector-set! r 2 (+ (vector-ref r 2) out-t))
           (when ss
             (vector-set! r 10 (+ (vector-ref r 10)
-                                 (estimate-cost-usd (ss-model ss) in-t ca-t out-t)))))))))
+                                 (usage-cost (ss-model ss) usage)))))))))
 
 (define (tok-per-second tokens ms)
   (and (> tokens 0) (>= ms 250) (/ tokens (/ ms 1000.0))))

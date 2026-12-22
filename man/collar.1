@@ -181,6 +181,10 @@ Optional USD spend limit for the session.
 Before dispatching the next LLM turn, if cumulative spend reaches
 .Ar usd ,
 fullscreen mode pauses with a notice and headless mode exits 1.
+The cost of a call is what the provider reports
+.Pq Cm openrouter ,
+else the list price of its tokens.
+A model without a list price counts as 3 dollars for a million tokens in and 15 for a million out.
 .It Fl -leash Ar mode
 Optional Linux Landlock filesystem sandbox for child shells:
 .Cm off
@@ -1178,6 +1182,9 @@ When each model was last used, and the thinking level last chosen for it.
 The model lists.
 A list is fetched at most once every five minutes and only while the model
 list is open; a provider that has no list yet is asked when the list opens.
+.It Pa ~/.local/state/collar/prices.sexp
+List prices and the longest reply of each model, from OpenRouter's public model list.
+Fetched when a model is called and the file is a day old.
 .It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /transcript.json
 The conversation.
 The model may edit it, and so may you.

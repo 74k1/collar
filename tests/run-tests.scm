@@ -4,6 +4,7 @@
 (include "text.scm")
 (include "config.scm")
 (include "auth.scm")
+(include "prices.scm")
 (include "spinners.scm")
 (include "render.scm")
 (include "providers.scm")
@@ -43,6 +44,10 @@
     (mkdir-p-mode! tmp #o700)
     (set-environment-variable! "XDG_CONFIG_HOME" (make-pathname tmp "xdg-config"))
     (set-environment-variable! "XDG_STATE_HOME" (make-pathname tmp "xdg-state"))
+    ;; A fresh list without a model: nothing here asks for the real one
+    (mkdir-p-mode! (collar-state-dir) #o700)
+    (write-file-atomic! (prices-path) "(collar-prices-v1)" #o600)
+    (set! *prices-asked* (now-epoch))
     tmp))
 
 ;; The rows of a command as the transcript draws them, after the blank row before a part.
@@ -451,6 +456,37 @@
                (car res) "| foo | bar |\n| baz | qux |")
   (check-true "blockquote rail stays unhighlighted"
               (not (str-contains? (cdar (cdr res)) "«┃"))))
+
+;; What a call costs: by name, prompt size and cached input, or as the provider says
+(let ((rows (prices-parse
+             (json->string
+              '(("data" . #((("id" . "anthropic/claude-opus-5.6") ("top_provider" . (("max_completion_tokens" . 128000)))
+                             ("pricing" . (("prompt" . "0.000004") ("completion" . "0.00002")
+                                           ("input_cache_read" . "0.0000002") ("input_cache_write" . "0.000005"))))
+                            (("id" . "openai/gpt-6.3-astra")
+                             ("pricing" . (("prompt" . "0.000008") ("completion" . "0.00004")
+                                           ("overrides" . #((("utc_start" . "00:00") ("prompt" . "0") ("completion" . "0"))
+                                                            (("min_prompt_tokens" . 272000)
+                                                             ("prompt" . "0.000016") ("completion" . "0.00006")))))))
+                            (("id" . "openai/gpt-6.3-astra:batch") ("pricing" . (("prompt" . "0") ("completion" . "0"))))
+                            (("id" . "openrouter/auto") ("pricing" . (("prompt" . "-1") ("completion" . "-1"))))))))))
+      (ps (make-prov-stream 'openai-chat -1 -1 #f #f -1 '() "" '() '() '() '() 200 #f 0 0 0 #f #f #f)))
+  (check-equal "variants and models without a fixed price are left out" (map car rows) '("claude-opus-5-6" "gpt-6-3-astra"))
+  (write-file-atomic! (prices-path) (call-with-output-string (lambda (p) (write (cons 'collar-prices-v1 rows) p))) #o600)
+  (set! *prices-mtime* #f)
+  (check-equal "list prices, in millionths of a dollar"
+               (map (lambda (model in cached)
+                      (inexact->exact (round (* 1e6 (usage-cost model (vector in cached 1000 #f))))))
+                    '("claude-opus-5-6" "claude-opus-5-6-20261221" "gpt-6.3-astra" "gpt-6.3-astra" "gpt-6.3-astral")
+                    '(100000 100000 100000 300000 100000)
+                    '(90000 90000 0 0 0))
+               '(88000 88000 840000 4860000 315000))
+  (check-equal "the longest reply of a model" (map price-max-output '("claude-opus-5-6" "gpt-6.3-astra" "x")) '(128000 #f #f))
+  (ps-process-sse-line! ps "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"cost\":0.25}}")
+  (check-equal "a reported cost is used as it is"
+               (usage-cost "claude-opus-5-6" (cdr (assoc 'usage (prov-stream-result ps)))) 0.25)
+  (write-file-atomic! (prices-path) "(collar-prices-v1)" #o600)
+  (set! *prices-mtime* #f))
 
 ;; `>text` is greentext, `> text` is a block quote, `<text` is a reply
 (let ((ls (render-markdown "> quote\n>green `code` text\n<reply" 40 0)))
@@ -1331,7 +1367,7 @@
             (check-equal "claude stream reducer strips mcp__collar__ prefix"
                          (vector-ref (car (cdr (assoc 'tool-calls res))) 1) "bash")
             (check-equal "claude stream reducer usage totals"
-                         (cdr (assoc 'usage res)) #(350 200 40))))
+                         (cdr (assoc 'usage res)) #(350 200 40 #f))))
 
         ;; Inventory mismatch & unexpected tool & unknown stop_reason & premature result
         (let ((ps (mk-cc)))
@@ -1714,7 +1750,7 @@
     (tui-run-begin! ts)
     (let ((run (ts-run ts)))
       (vector-set! run 3 1000)
-      (tui-run-call-end! ts #(29100 0 48))
+      (tui-run-call-end! ts #(29100 0 48 #f))
       (check-equal "throughput is live only" (tui-run-live-text ts (+ (vector-ref run 0) 6000))
                    "6s · ↑29.1K ↓48 · 48 tok/s"))
     (tui-run-end! ts #f)
@@ -3312,7 +3348,7 @@
         ;; Run stats persisted after run finishes
         (tui-run-begin! ts)
         (tui-run-delta! ts "hello world")
-        (tui-run-call-end! ts #(1000 500 200))
+        (tui-run-call-end! ts #(1000 500 200 #f))
         (vector-set! (ts-run ts) 3 2000) ;; 2000ms streaming -> 100.0 tok/s
         (tui-run-end! ts #f)
         (let* ((rows (map strip-terminal-sequences (vector->list (tui-build-transcript-lines ts 120))))

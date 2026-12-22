@@ -262,23 +262,6 @@
     (and (> mode 0)
          (vector mode (current-directory) (ss-dir ss) (jobs-dir)))))
 
-;; Estimate USD cost from model family (list prices per 1M tokens).
-(define (estimate-cost-usd model in-tok cached-tok out-tok)
-  (let* ((m (string-downcase model))
-         (uncached (max 0 (- in-tok cached-tok)))
-         (rates
-          (cond
-            ((str-contains? m "opus")   '(15.0  1.5   75.0))
-            ((str-contains? m "haiku")  '(0.8   0.08  4.0))
-            ((str-contains? m "sonnet") '(3.0   0.3   15.0))
-            ((str-contains? m "gpt-5")  '(1.25  0.125 10.0))
-            ((str-contains? m "gpt-6")  '(2.5   0.25  15.0))
-            ((str-contains? m "gemini") '(1.25  0.31  10.0))
-            (else                       '(3.0   0.3   15.0)))))
-    (+ (* (/ uncached 1000000.0) (car rates))
-       (* (/ cached-tok 1000000.0) (cadr rates))
-       (* (/ out-tok 1000000.0) (caddr rates)))))
-
 (define (proto-schema-family proto)
   (case proto
     ((anthropic claude-code)  'anthropic)
@@ -1443,7 +1426,7 @@
          (in-t (vector-ref usage-vec 0))
          (ca-t (vector-ref usage-vec 1))
          (out-t (vector-ref usage-vec 2))
-         (cost (estimate-cost-usd (ss-model ss) in-t ca-t out-t)))
+         (cost (usage-cost (ss-model ss) usage-vec)))
     (when (or ok? (> (+ in-t out-t) 0))
       (ss-turn-count-set! ss (+ (ss-turn-count ss) 1))
       (when (> in-t 0) (ss-context-tokens-set! ss (+ in-t out-t)))
