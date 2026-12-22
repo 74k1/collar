@@ -114,7 +114,11 @@
                             #!key (provider #f) (thinking "default") (session-id #f) (no-tools? #f))
   (let ((th (if (string? thinking) thinking "default"))
         (max-tokens 16384)
-        (tools (if no-tools? #() (vector (prov-tool-schema proto shell-name)))))
+        (tools (if no-tools? #() (vector (prov-tool-schema proto shell-name))))
+        ;; Calls with the same key go to the server that has the last one in its cache
+        (cache-key (if session-id `(("prompt_cache_key" . ,(session-uuid session-id))) '()))
+        ;; Anthropic caches only what it is told to
+        (cache-mark '(("cache_control" . (("type" . "ephemeral"))))))
     (case proto
       ((claude-code)
        `((model      . ,model)
@@ -134,6 +138,7 @@
             ("system" . ,system-prompt)
             ("messages" . ,items-vec)
             ("stream" . #t))
+          cache-mark
           (if no-tools? '() `(("tools" . ,tools)))
           ;; With an effort the thoughts are asked for as well: left alone, the models
           ;; that think by themselves send them back empty.
@@ -153,6 +158,7 @@
             ("store" . #f)
             ("include" . #("reasoning.encrypted_content"))
             ("stream" . #t))
+          cache-key
           (if no-tools? '() `(("tools" . ,tools)))
           (if eff
               `(("reasoning" . (("effort" . ,eff) ("summary" . "auto"))))
@@ -165,6 +171,7 @@
             ("input" . ,items-vec)
             ("max_output_tokens" . ,max-tokens)
             ("stream" . #t))
+          cache-key
           (if no-tools? '() `(("tools" . ,tools)))
           ;; A model that does not reason refuses the include, and has no level to send
           (if eff
@@ -194,6 +201,12 @@
             ("max_tokens" . ,max-tokens)
             ("stream" . #t)
             ("stream_options" . (("include_usage" . #t))))
+          (cond
+            ((equal? provider "openrouter")
+             (append (if session-id `(("session_id" . ,(session-uuid session-id))) '())
+                     (if (str-contains? model "anthropic/") cache-mark '())))
+            ((equal? provider "openai") cache-key)
+            (else '()))
           (if no-tools? '() `(("tools" . ,tools)))
           reason-fields))))))
 
@@ -318,9 +331,9 @@
       (substring name (string-length *claude-tool-prefix*))
       name))
 
-;; Claude Code gives each session a version-4 UUID. Deriving one from collar's
-;; session ID keeps every turn of a collar session in one Claude Code session.
-(define (claude-session-id sid)
+;; A version-4 UUID derived from collar's session ID: every turn of a collar session is in one
+;; Claude Code session, and has one prompt cache key.
+(define (session-uuid sid)
   (let* ((hex (sha256-hex sid))
          (v (modulo (or (string->number (substring hex 16 17) 16) 0) 4))
          (vhex (number->string (+ 8 v) 16)))
@@ -550,7 +563,7 @@
                           (cdr p)
                           (pathname-strip-directory work-dir))))
            (cc-sid (and (string? sid-raw) (> (string-length sid-raw) 0)
-                        (claude-session-id sid-raw)))
+                        (session-uuid sid-raw)))
            (hist-vec (claude-prepare-history items-vec))
            (token (claude-random-uuid))
            (self-bin (self-exe-path))
@@ -687,9 +700,15 @@
                   "header = \"x-api-key: " (curl-escape-cfg-val api-key) "\"\n"
                   "header = \"anthropic-version: 2023-06-01\"\n"))
                 (else
-                 (if (> (string-length api-key) 0)
-                     (string-append "header = \"Authorization: Bearer " (curl-escape-cfg-val api-key) "\"\n")
-                     ""))))
+                 (string-append
+                  (if (> (string-length api-key) 0)
+                      (string-append "header = \"Authorization: Bearer " (curl-escape-cfg-val api-key) "\"\n")
+                      "")
+                  ;; With a ChatGPT sign-in this header picks the cache, not the key in the body
+                  (if (eq? proto 'codex)
+                      (string-append "header = \"session-id: "
+                                     (json-alist-ref req-obj "prompt_cache_key" "") "\"\n")
+                      "")))))
              (extra-hdr-str
               (string-concat
                (map (lambda (kv)

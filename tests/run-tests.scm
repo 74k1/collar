@@ -603,6 +603,21 @@
                        (json-alist-ref (json-alist-ref (resp "default") "reasoning" '()) "effort" #f))
                  '("minimal" "max" "none" #f "max" "none" #f)))
   (check-equal "codex store is #f" (json-alist-ref cr "store" #t) #f)
+  (check-equal "the calls of a session name one cache, in the field their provider has"
+               (map (lambda (proto provider field)
+                      (equal? (json-alist-ref (prov-build-request proto "m" "sys" #() "bash" provider: provider session-id: "s-1") field #f)
+                              (session-uuid "s-1")))
+                    '(codex openai-responses openai-chat openai-chat openai-chat)
+                    '("codex" "openai" "openai" "openrouter" "local")
+                    '("prompt_cache_key" "prompt_cache_key" "prompt_cache_key" "session_id" "prompt_cache_key"))
+               '(#t #t #t #t #f))
+  (check-equal "Anthropic models are told to cache"
+               (map (lambda (proto provider model)
+                      (and (json-alist-ref (prov-build-request proto model "sys" #() "bash" provider: provider) "cache_control" #f) #t))
+                    '(anthropic openai-chat openai-chat)
+                    '("anthropic" "openrouter" "openrouter")
+                    '("claude-opus-5-6" "anthropic/claude-opus-5.6" "deepseek/deepseek-v4.1-flash"))
+               '(#t #t #f))
   (check-equal "encrypted reasoning is asked for, but not of a model that may have none"
                (map (lambda (proto th)
                       (json-alist-ref (prov-build-request proto "gpt-x" "sys" #() "bash" thinking: th) "include" #f))
@@ -1208,16 +1223,16 @@
                        (json-alist-ref (vector-ref (json-alist-ref (vector-ref pmsgs 0) "content" #()) 0) "cache_control" #f)
                        '(("type" . "ephemeral")))))
 
-      ;; 3) claude-session-id UUIDv4 derivation
-      (let ((u1 (claude-session-id "s-123-456"))
-            (u2 (claude-session-id "s-123-456"))
-            (u3 (claude-session-id "s-999-888")))
-        (check-equal "claude-session-id is deterministic" u1 u2)
-        (check-true "claude-session-id differs for different sessions" (not (string=? u1 u3)))
-        (check-equal "claude-session-id has UUIDv4 length and version nibble 4"
+      ;; 3) session-uuid UUIDv4 derivation
+      (let ((u1 (session-uuid "s-123-456"))
+            (u2 (session-uuid "s-123-456"))
+            (u3 (session-uuid "s-999-888")))
+        (check-equal "session-uuid is deterministic" u1 u2)
+        (check-true "session-uuid differs for different sessions" (not (string=? u1 u3)))
+        (check-equal "session-uuid has UUIDv4 length and version nibble 4"
                      (list (string-length u1) (string-ref u1 8) (string-ref u1 14))
                      (list 36 #\- #\4))
-        (check-true "claude-session-id has RFC 4122 variant nibble"
+        (check-true "session-uuid has RFC 4122 variant nibble"
                     (and (memv (string-ref u1 19) '(#\8 #\9 #\a #\b)) #t)))
 
       ;; 4) Catalog parsing, cache persistence & thinking param resolution
