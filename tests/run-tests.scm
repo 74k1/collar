@@ -821,8 +821,8 @@
                   (< (str-index-of sec "ROOT_RULE") (str-index-of sec "SUB_RULE"))))
     (set-environment-variable! "COLLAR_NO_AGENTS_MD" "1")
     (check-equal "COLLAR_NO_AGENTS_MD disables discovery" (load-agents-md-section sub) "")
-    (let ((p (build-system-prompt "nu" "/t.json" 'openai-responses #f #f #f #f))
-          (pi (build-system-prompt "nu" "/t.json" 'openai-responses #f #f #f #t)))
+    (let ((p (build-system-prompt "nu" "/t.json" 'openai-responses ""))
+          (pi (build-system-prompt "nu" "/t.json" 'openai-responses "" #f #t)))
       (check-true "the prompt describes the shell, agency, and editable transcript"
                   (and (str-contains? p "nu(command, timeout_s?)")
                        (str-contains? p "Nothing else is decided for you.")
@@ -4077,7 +4077,7 @@
       (handle-exceptions _ #f (delete-file mem))
       (unset-environment-variable! "COLLAR_NO_MEMORY")
       (check-equal "missing memory.md loads as empty" (load-memory-md-section) "")
-      (let ((p (build-system-prompt "sh" "/t.json" 'anthropic)))
+      (let ((p (build-system-prompt "sh" "/t.json" 'anthropic (load-prompt-files #f #f))))
         (check-true "system prompt names memory.md path" (str-contains? p mem))
         (check-true "build-system-prompt does not pre-create memory.md" (not (file-exists? mem))))
       ;; Empty / whitespace-only file emits nothing
@@ -4087,13 +4087,21 @@
       (check-equal "whitespace-only memory.md loads as empty" (load-memory-md-section) "")
       ;; Non-empty memory.md is included in both normal and --no-tools prompts
       (write-file-atomic! mem "I run on NixOS.\n" #o600)
-      (let ((p-tools (build-system-prompt "sh" "/t.json" 'anthropic #f))
-            (p-notools (build-system-prompt "sh" "/t.json" 'anthropic #t)))
+      (let ((p-tools (build-system-prompt "sh" "/t.json" 'anthropic (load-prompt-files #f #f)))
+            (p-notools (build-system-prompt "sh" "/t.json" 'anthropic (load-prompt-files #f #f) #t)))
         (check-true "memory.md content appears in normal system prompt"
                     (and (str-contains? p-tools "# Persistent memory (")
                          (str-contains? p-tools "I run on NixOS.")))
         (check-true "memory.md content appears in --no-tools system prompt"
                     (str-contains? p-notools "I run on NixOS.")))
+      ;; A session keeps the text it started with
+      (let ((text (session-prompt-files! ss cfg)))
+        (write-file-atomic! mem "I run on OpenBSD.\n" #o600)
+        (check-true "an edit of memory.md does not change the prompt of a running session"
+                    (and (str-contains? text "NixOS") (string=? (session-prompt-files! ss cfg) text)))
+        (delete-file (make-pathname (ss-dir ss) "prompt.md"))
+        (check-true "without prompt.md the files are read again"
+                    (str-contains? (session-prompt-files! ss cfg) "OpenBSD")))
       ;; Oversize memory.md truncates cleanly without splitting multi-byte UTF-8
       (let* ((prefix (str-repeat "a" (- *memory-md-cap* 1)))
              (oversize (string-append prefix "─tail")))
@@ -4112,7 +4120,7 @@
         (check-equal "session-child-env exports COLLAR_MEMORY" (cdr (assoc "COLLAR_MEMORY" env1)) mem))
       (set-environment-variable! "COLLAR_NO_MEMORY" "1")
       (check-equal "COLLAR_NO_MEMORY=1 disables load-memory-md-section" (load-memory-md-section) "")
-      (let ((p-off (build-system-prompt "sh" "/t.json" 'anthropic))
+      (let ((p-off (build-system-prompt "sh" "/t.json" 'anthropic (load-prompt-files #f #f)))
             (env-off (session-child-env ss cfg)))
         (check-true "COLLAR_NO_MEMORY=1 omits memory.md from prompt" (not (str-contains? p-off mem)))
         (check-equal "COLLAR_NO_MEMORY=1 omits COLLAR_MEMORY from child env"
@@ -4177,10 +4185,10 @@
         (check-equal "seed-memory-if-missing! refuses to overwrite existing empty memory.md"
                      (seed-memory-if-missing! seed-f #t) #f)
         (check-equal "existing empty memory.md stays empty" (read-file-string mem) "")
-        ;; build-system-prompt lazily seeds when given seed-path
+        ;; load-prompt-files seeds memory.md when it is given a seed
         (handle-exceptions _ #f (delete-file mem))
-        (let ((p (build-system-prompt "sh" "/t.json" 'anthropic #f seed-f)))
-          (check-true "build-system-prompt seeds memory.md and injects it on turn 1"
+        (let ((p (build-system-prompt "sh" "/t.json" 'anthropic (load-prompt-files seed-f #f))))
+          (check-true "a seeded memory.md is in the prompt of turn 1"
                       (and (file-exists? mem) (str-contains? p "Keep me."))))
         ;; system-prompt: read-only operator instructions, ordered before memory.md
         (let ((sys-f (make-pathname tmp "sys-prompt.md")))
@@ -4188,8 +4196,8 @@
           (check-equal "config-problems accepts system-prompt key"
                        (config-problems `(collar-config-v1 (system-prompt . ,sys-f)))
                        '())
-          (let ((p-tools (build-system-prompt "sh" "/t.json" 'anthropic #f #f sys-f))
-                (p-notools (build-system-prompt "sh" "/t.json" 'anthropic #t #f sys-f)))
+          (let ((p-tools (build-system-prompt "sh" "/t.json" 'anthropic (load-prompt-files #f sys-f)))
+                (p-notools (build-system-prompt "sh" "/t.json" 'anthropic (load-prompt-files #f sys-f) #t)))
             (check-true "system-prompt injects into normal prompt before memory.md"
                         (and (str-contains? p-tools "Check every syscall.")
                              (< (str-index-of p-tools "Check every syscall.")

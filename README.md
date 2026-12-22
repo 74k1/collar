@@ -17,7 +17,8 @@ CHICKEN Scheme 5, one native binary, no eggs. Formerly `scsh`.
 The same core runtime prompt describes this loop in the terminal and in a pipe (fullscreen
 sessions append interactive notes for image display, credentials, naming, and background jobs). Put personal
 preferences in `~/.config/collar/AGENTS.md` and project instructions in the repository's
-`AGENTS.md`. Set `COLLAR_NO_AGENTS_MD=1` to skip both.
+`AGENTS.md`. Set `COLLAR_NO_AGENTS_MD=1` to skip both. A session keeps the text it started
+with; an edit counts from the next session.
 
 An answer without a command ends the run. If the provider reports an output limit
 or returns neither an answer nor a command, collar reports an error and counts the

@@ -77,6 +77,7 @@ is set to 1 or true, and personal and project instructions from
 unless
 .Ev COLLAR_NO_AGENTS_MD
 is set to 1 or true.
+A session keeps the text these files had when it started: an edit counts from the next session.
 .Pp
 With a prompt,
 .Nm
@@ -1142,8 +1143,8 @@ Top-level
 .Li systemPrompt
 in
 .Li mkCollar )
-names an optional read-only instructions file read lazily on each model turn
-(up to 32 KiB), placed before
+names an optional read-only instructions file, read when a session starts
+(up to 32 KiB) and placed before
 .Pa memory.md
 and
 .Pa AGENTS.md .
@@ -1154,7 +1155,7 @@ files from the repository root to the current directory.
 .It Pa ~/.local/state/collar/memory.md
 Persistent memory shared across all sessions, editable by both the model and
 the user.
-Read lazily on each model turn (up to 32 KiB) unless
+Read when a session starts (up to 32 KiB) unless
 .Ev COLLAR_NO_MEMORY
 is set to 1 or true.
 If it does not exist yet and
@@ -1198,6 +1199,11 @@ Fetched when a model is called and the file is a day old.
 .It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /transcript.json
 The conversation.
 The model may edit it, and so may you.
+.It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /prompt.md
+What the instruction files and
+.Pa memory.md
+added to the system prompt when the session started.
+To make the session read them again, delete this file.
 .It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /tree.jsonl
 Sidecar branching history for
 .Li /tree ,

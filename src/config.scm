@@ -870,6 +870,13 @@
                             (str-trim-right raw))))
               (string-append "\n\n# Persistent memory (" p ")\n" body))))))
 
+;; What your files add to the prompt.
+(define (load-prompt-files seed-path sys-path)
+  (when seed-path (seed-memory-if-missing! seed-path))
+  (string-append (load-system-prompt-section sys-path)
+                 (load-memory-md-section)
+                 (load-agents-md-section)))
+
 ;;; ---------------------------------------------------------------------------
 ;;; The runtime description is the same in the terminal and in a pipe.
 ;;; ---------------------------------------------------------------------------
@@ -880,15 +887,12 @@
     ((anthropic claude-code)  "an image block")
     (else                     "an image_url part")))
 
-(define (build-system-prompt shell-name transcript-path proto
-                             #!optional (no-tools? #f) (seed-path #f) (sys-path #f) (interactive? #f))
-  (when seed-path (seed-memory-if-missing! seed-path))
+(define (build-system-prompt shell-name transcript-path proto files
+                             #!optional (no-tools? #f) (interactive? #f))
   (if no-tools?
       (string-append
        "You are a coding assistant. Answer the prompt directly."
-       (load-system-prompt-section sys-path)
-       (load-memory-md-section)
-       (load-agents-md-section))
+       files)
       (string-append
        "You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, executes the shell commands you call, and appends their results. Nothing else is decided for you. How you approach the task, how you use your context, and so on are all yours to manage. Your goal is to complete the task as efficiently and accurately as possible.\n\n"
        "Tool: " shell-name "(command, timeout_s?).\n\n"
@@ -897,13 +901,11 @@
            ""
            (string-append
             "Your persistent memory across sessions is " (collar-memory-path)
-            ". You can edit it; changes take effect on the next turn.\n"))
+            ". You can edit it; changes take effect in the next session.\n"))
        "\nAfter each turn the framework appends one line with the turn number, current context size, tokens and cost so far, elapsed time, and background job status. `collar --help` lists local commands (`bg`, `jobs`, `kill`, etc.).\n"
        (if interactive?
            (string-append
             "In this interactive session: to show the user an image file, write ![alt](path) on its own line. Use `collar secret NAME` to request credentials without putting them in the conversation (later commands receive $NAME), and `sudo -A` or `collar askpass` when a command needs a password. Once per session, use `collar name <a few words>` to set a short task label unless the user named it. If a command may run for minutes, start it with `collar bg` and reply instead of waiting; the job wakes you with its result when it ends.\n"
             "Reply without calling a tool to return control to the user; when a task is done, say what was produced and where.")
            "When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.")
-       (load-system-prompt-section sys-path)
-       (load-memory-md-section)
-       (load-agents-md-section))))
+       files)))

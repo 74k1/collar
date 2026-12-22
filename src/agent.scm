@@ -442,6 +442,15 @@
 ;;; ---------------------------------------------------------------------------
 
 (define (sessions-root) (make-pathname (collar-state-dir) "sessions"))
+;; A session keeps the text it started with: after a change to the prompt the provider reads the
+;; whole conversation again, and Claude drops its earlier thinking.
+(define (session-prompt-files! ss cfg)
+  (let ((path (make-pathname (ss-dir ss) "prompt.md")))
+    (or (read-file-string path)
+        (let ((text (load-prompt-files (cfg-default-memory cfg) (cfg-system-prompt cfg))))
+          (write-file-atomic! path text #o600)
+          text))))
+
 (define (session-id ss) (pathname-strip-directory (ss-dir ss)))
 
 (define (meta-int m k d)
@@ -1592,10 +1601,8 @@
                 (fprintf (current-error-port) "collar: ~A\n" msg)
                 1)
               (let* ((sys-prompt (build-system-prompt (ss-shell-name ss) (ss-transcript-path ss)
-                                                      (ss-proto ss) (cfg-no-tools? cfg)
-                                                      (cfg-default-memory cfg)
-                                                      (cfg-system-prompt cfg)
-                                                      #f))
+                                                      (ss-proto ss) (session-prompt-files! ss cfg)
+                                                      (cfg-no-tools? cfg)))
                      (req (prov-build-request (ss-proto ss) (ss-model ss) sys-prompt
                                               (ss-items-vec ss) (ss-shell-name ss)
                                               provider: (ss-provider ss)
