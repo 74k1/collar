@@ -165,7 +165,7 @@ static int run_smoke(char **argv) {
         fprintf(stderr, "smoke FAIL: the prompt is missing from the initial frame\n");
         goto fail;
     }
-    if (!strstr(buf, "on a leash")) { /* an empty session shows the mark, with its line */
+    if (!strstr(buf, "off the leash")) { /* an empty session shows the mark, with its line */
         fprintf(stderr, "smoke FAIL: the mark is missing from the initial frame\n");
         goto fail;
     }
