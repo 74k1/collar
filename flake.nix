@@ -31,6 +31,7 @@
             aliases = [ "cl" "lsh" ];
             systemPrompt = ./templates/collar/system.md;
             defaultMemory = ./templates/collar/memory.md;
+            extraShellPackages = [ pkgs.fq ];
           };
           default = collar;
         });
