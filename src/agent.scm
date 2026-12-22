@@ -364,26 +364,26 @@
                           #f 0 1 '() #f #f 0 (model-lookup-entry provider model) #f
                           (cfg-base-url cfg)))))
 
-;; Strip provider/model-bound thinking signatures when changing model or provider mid-session.
-(define (strip-anthropic-thinking-blocks items-vec)
+;; Thinking belongs to the model and provider it came from, and goes when either changes:
+;; Anthropic blocks, Responses reasoning items and the reasoning field of a Chat message.
+(define (strip-thinking items-vec)
+  (define (not-thinking? v)
+    (not (member (json-alist-ref v "type" #f) '("thinking" "redacted_thinking" "reasoning"))))
   (list->vector
    (map (lambda (it)
-          (if (and (json-object? it)
-                   (equal? (json-alist-ref it "role" #f) "assistant")
-                   (vector? (json-alist-ref it "content" #f)))
-              (let ((blocks (filter (lambda (b)
-                                      (not (and (json-object? b)
-                                                (member (json-alist-ref b "type" "")
-                                                        '("thinking" "redacted_thinking")))))
-                                    (vector->list (json-alist-ref it "content" #())))))
-                (cons (cons "content" (list->vector blocks))
-                      (filter (lambda (p) (not (string=? (car p) "content"))) it)))
-              it))
-        (vector->list items-vec))))
+          (filter-map (lambda (p)
+                        (cond
+                          ((member (car p) '("reasoning_content" "reasoning" "reasoning_details")) #f)
+                          ((and (string=? (car p) "content") (vector? (cdr p)))
+                           (cons "content" (list->vector (filter not-thinking? (vector->list (cdr p))))))
+                          (else p)))
+                      it))
+        (filter not-thinking? (vector->list items-vec)))))
 
 ;; Refresh session endpoint/auth/thinking from cfg (e.g. after /models, /thinking, or Codex refresh).
 (define (session-refresh-endpoint! ss cfg)
   (let ((old-proto (ss-proto ss))
+        (old-provider (ss-provider ss))
         (old-model (ss-model ss)))
     (receive (proto base-url model api-key provider extra-hdrs) (cfg-resolve-endpoint cfg)
       (ss-proto-set! ss proto)
@@ -403,10 +403,9 @@
            (ss-items-vec-set! ss (build-portable-items proto portable))
            (session-write-transcript! ss)
            (session-tree-push! ss 'edit (string-append "switched to " model) #f #f #t (ss-items-vec ss))))
-        ((and (eq? (proto-schema-family proto) 'anthropic)
-              (or (not (eq? old-proto proto)) (not (equal? old-model model)))
+        ((and (or (not (equal? old-provider provider)) (not (equal? old-model model)))
               (> (vector-length (ss-items-vec ss)) 0))
-         (ss-items-vec-set! ss (strip-anthropic-thinking-blocks (ss-items-vec ss)))
+         (ss-items-vec-set! ss (strip-thinking (ss-items-vec ss)))
          (session-write-transcript! ss)
          (session-tree-push! ss 'edit (string-append "switched to " model) #f #f #t (ss-items-vec ss)))))))
 
@@ -573,7 +572,8 @@
                            (else (or (session-recover-items-from-tree dir old-proto) (vector)))))
                   (ff-raw (meta-str meta "forkedFrom"))
                   (ff (and (> (string-length ff-raw) 0) ff-raw))
-                  (ss (make-session-state dir tpath old-proto model provider base-url api-key
+                  (ss (make-session-state dir tpath old-proto
+                                          (meta-str meta "model") (meta-str meta "provider") base-url api-key
                                           extra-hdrs (cfg-resolve-thinking! cfg provider model)
                                           (cfg-shell cfg) (now-ms) (meta-int meta "turns" 0) items #f (vector)
                                           0 0 0 0 0.0
@@ -731,6 +731,11 @@
           (filter (lambda (b) (and (json-object? b) (equal? (json-alist-ref b "type" "") type)))
                   (vector->list content))
           '()))
+    ;; What a Responses model thought and said, which comes before its commands
+    (define (assistant-output? it)
+      (or (equal? (json-alist-ref it "type" #f) "reasoning")
+          (and (equal? (json-alist-ref it "type" #f) "message")
+               (equal? (json-alist-ref it "role" #f) "assistant"))))
     (let loop ((i 0) (parent 0) (next-id 1) (acc '()))
       (if (>= i n)
           (values (reverse acc) parent next-id)
@@ -773,18 +778,17 @@
                (let ((txt (tree-item-text content)))
                  (emit! 'user (tree-one-line txt 160) txt #f (list it) (+ i 1))))
               ((and (eq? fam 'responses)
-                    (or (equal? type "function_call")
-                        (and (equal? type "message") (equal? role "assistant")
-                             (< (+ i 1) n)
-                             (json-object? (vector-ref items-vec (+ i 1)))
-                             (equal? (json-alist-ref (vector-ref items-vec (+ i 1)) "type" #f) "function_call"))))
+                    (let command-after? ((j i))
+                      (and (< j n)
+                           (or (equal? (json-alist-ref (vector-ref items-vec j) "type" #f) "function_call")
+                               (and (assistant-output? (vector-ref items-vec j)) (command-after? (+ j 1)))))))
                (let scan ((j i) (step '()) (cmds '()) (err? #f) (saw-out? #f))
                  (if (>= j n)
                      (emit! 'tool (tree-format-cmds (reverse cmds)) #f err? (reverse step) j)
                      (let* ((cur (vector-ref items-vec j))
                             (ct (and (json-object? cur) (json-alist-ref cur "type" #f))))
                        (cond
-                         ((and (= j i) (equal? ct "message") (equal? (json-alist-ref cur "role" #f) "assistant"))
+                         ((and (null? cmds) (assistant-output? cur))
                           (scan (+ j 1) (cons cur step) cmds err? saw-out?))
                          ((and (not saw-out?) (equal? ct "function_call"))
                           (scan (+ j 1) (cons cur step)
@@ -796,9 +800,13 @@
                                 #t))
                          (else
                           (emit! 'tool (tree-format-cmds (reverse cmds)) #f err? (reverse step) j)))))))
-              ((and (eq? fam 'responses) (equal? type "message") (equal? role "assistant"))
-               (let ((txt (tree-item-text content)))
-                 (emit! 'assistant (tree-one-line txt 160) #f #f (list it) (+ i 1))))
+              ((and (eq? fam 'responses) (assistant-output? it))
+               (let scan ((j i) (step '()) (txt ""))
+                 (if (and (< j n) (assistant-output? (vector-ref items-vec j)))
+                     (let ((cur (vector-ref items-vec j)))
+                       (scan (+ j 1) (cons cur step)
+                             (string-append txt " " (tree-item-text (json-alist-ref cur "content" #f)))))
+                     (emit! 'assistant (tree-one-line txt 160) #f #f (reverse step) j))))
 
               ;; OpenAI Chat
               ((and (eq? fam 'chat) (equal? role "assistant")
@@ -1283,6 +1291,8 @@
       (ss-moved?-set! ss #f)
       (session-tree-push! ss 'user (tree-one-line text 160) text #f #f (vector item) vcs-tree))))
 
+;; thinking-blocks: what the provider's own form has beside text and commands, to go back as it
+;; came. A model that does not get its reasoning back makes the same plan again after each command.
 (define (session-append-assistant! ss text thinking tool-calls #!optional (thinking-blocks '()))
   (ss-prev-items-vec-set! ss (vector))      ; an answer came: the provider took the transcript as it is
   (let ((new-items
@@ -1304,7 +1314,9 @@
                       ("content" . ,(if (null? blocks) "" (list->vector blocks)))))))
            ((openai-responses codex)
             (append
-             (if (> (string-length text) 0)
+             thinking-blocks
+             (if (and (> (string-length text) 0)
+                      (not (any (lambda (b) (equal? (json-alist-ref b "type" #f) "message")) thinking-blocks)))
                  (list `(("type" . "message") ("role" . "assistant")
                          ("content" . ,(vector `(("type" . "output_text") ("text" . ,text))))))
                  '())
@@ -1324,6 +1336,7 @@
              (append
               `(("role" . "assistant")
                 ("content" . ,(if (> (string-length text) 0) text 'null)))
+              thinking-blocks
               (if (pair? tool-calls)
                   `(("tool_calls"
                      . ,(list->vector

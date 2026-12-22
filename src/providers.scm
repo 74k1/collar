@@ -151,6 +151,7 @@
             ("instructions" . ,system-prompt)
             ("input" . ,items-vec)
             ("store" . #f)
+            ("include" . #("reasoning.encrypted_content"))
             ("stream" . #t))
           (if no-tools? '() `(("tools" . ,tools)))
           (if eff
@@ -165,8 +166,10 @@
             ("max_output_tokens" . ,max-tokens)
             ("stream" . #t))
           (if no-tools? '() `(("tools" . ,tools)))
+          ;; A model that does not reason refuses the include, and has no level to send
           (if eff
-              `(("reasoning" . (("effort" . ,eff) ("summary" . "auto"))))
+              `(("reasoning" . (("effort" . ,eff) ("summary" . "auto")))
+                ("include" . #("reasoning.encrypted_content")))
               '()))))
       (else
        ;; openai-chat / openrouter
@@ -225,7 +228,10 @@
   (on-thinking     ps-on-thinking)
   (done?           ps-done?           ps-done?-set!)
   (relay-wfd       ps-relay-wfd       ps-relay-wfd-set!)
-  ;; alist of (index . (vector 'thinking text-chunks sig-chunks)) or (index . (vector 'redacted data))
+  ;; What goes back beside text and commands, an alist of key to #(kind ...):
+  ;;   Anthropic  index to #(thinking text-chunks sig-chunks) or #(redacted data)
+  ;;   Responses  index to #(item output-item)
+  ;;   Chat       field name to #(field text-chunks) or #(details alist), see detail-merge
   (thinking-blocks ps-thinking-blocks ps-thinking-blocks-set!)
   ;; #f or (vector expected-tool overage-path completed? rejected-limit claude-error)
   (claude-state    ps-claude-state    ps-claude-state-set!)
@@ -753,13 +759,13 @@
 
 ;;; Protocol-specific SSE JSON event handlers
 
-(define (ps-ensure-thinking-block! ps idx)
-  (let ((existing (assoc idx (ps-thinking-blocks ps))))
+(define (ps-ensure-thinking-block! ps key #!optional (new (vector 'thinking '() '())))
+  (let ((existing (assoc key (ps-thinking-blocks ps))))
     (if existing
         (cdr existing)
-        (let ((v (vector 'thinking '() '())))
-          (ps-thinking-blocks-set! ps (append (ps-thinking-blocks ps) (list (cons idx v))))
-          v))))
+        (begin
+          (ps-thinking-blocks-set! ps (append (ps-thinking-blocks ps) (list (cons key new))))
+          new))))
 
 (define (ps-add-redacted-thinking! ps idx data)
   (when (and (string? data) (> (string-length data) 0))
@@ -931,6 +937,38 @@
                (ps-fail-claude! ps (string-append "Unexpected Claude stop reason: " reason))
                (ps-stop-reason-set! ps reason))))))))
 
+;; OpenRouter's reasoning_details. The pieces of one detail have its type and index, and continue
+;; these texts of it, which are lists of chunks until the end.
+(define *detail-texts* '("text" "summary" "data" "signature"))
+
+(define (detail-merge detail piece)
+  (let loop ((fields piece) (acc detail))
+    (if (null? fields)
+        acc
+        (let* ((key (caar fields)) (val (cdar fields))
+               (text? (member key *detail-texts*))
+               (old (assoc key acc)))
+          (loop (cdr fields)
+                (cond
+                  ((if text? (not (string? val)) (eq? val 'null)) acc)
+                  (old (map (lambda (p) (if (eq? p old) (cons key (if text? (cons val (cdr p)) val)) p)) acc))
+                  (else (append acc (list (cons key (if text? (list val) val)))))))))))
+
+(define (detail-join detail)
+  (map (lambda (p) (if (member (car p) *detail-texts*) (cons (car p) (string-concat-rev (cdr p))) p))
+       detail))
+
+(define (ps-append-details! ps details)
+  (let ((v (ps-ensure-thinking-block! ps "reasoning_details" (vector 'details '()))))
+    (for-each
+     (lambda (piece)
+       (let* ((key (cons (json-alist-ref piece "type" #f) (json-alist-ref piece "index" #f)))
+              (old (assoc key (vector-ref v 1))))
+         (if old
+             (set-cdr! old (detail-merge (cdr old) piece))
+             (vector-set! v 1 (append (vector-ref v 1) (list (cons key (detail-merge '() piece))))))))
+     (filter json-object? (vector->list details)))))
+
 (define (ps-handle-openai-chat-json! ps obj)
   (let ((u (json-alist-ref obj "usage" #f)))
     (when (and u (json-object? u))
@@ -949,10 +987,17 @@
                         (json-alist-ref c0 "message" #f))))
         (when (string? reason) (ps-stop-reason-set! ps reason))
         (when (and delta (json-object? delta))
-          (let ((txt (json-alist-ref delta "content" #f))
-                (rsn (or (json-alist-ref delta "reasoning_content" #f)
-                         (json-alist-ref delta "reasoning" #f)))
-                (tcs (json-alist-ref delta "tool_calls" #f)))
+          (let* ((txt (json-alist-ref delta "content" #f))
+                 (field (if (string? (json-alist-ref delta "reasoning_content" #f)) "reasoning_content" "reasoning"))
+                 (rsn (json-alist-ref delta field #f))
+                 (details (json-alist-ref delta "reasoning_details" #f))
+                 (tcs (json-alist-ref delta "tool_calls" #f)))
+            (cond
+              ((and (vector? details) (> (vector-length details) 0))   ; they have the plain field in them
+               (ps-append-details! ps details))
+              ((and (string? rsn) (> (string-length rsn) 0))
+               (let ((v (ps-ensure-thinking-block! ps field (vector 'field '()))))
+                 (vector-set! v 1 (cons rsn (vector-ref v 1))))))
             (when (string? rsn) (ps-emit-thinking! ps rsn))
             (when (string? txt) (ps-emit-text! ps txt))
             (when (vector? tcs)
@@ -1005,6 +1050,16 @@
            (let ((args (json-alist-ref item "arguments" "")))
              (when (and (string? args) (> (string-length args) 0))
                (ps-append-tool-args! ps idx args))))))
+      ;; Kept without the id: an item with one is refused when an edit removes the item after it
+      ((string=? t "response.output_item.done")
+       (let* ((item (json-alist-ref obj "item" #f))
+              (type (json-alist-ref item "type" #f)))
+         (when (or (equal? type "message")
+                   (and (equal? type "reasoning") (string? (json-alist-ref item "encrypted_content" #f))))
+           (ps-thinking-blocks-set! ps
+             (append (ps-thinking-blocks ps)
+                     (list (cons (json-alist-ref obj "output_index" 0)
+                                 (vector 'item (filter (lambda (p) (not (string=? (car p) "id"))) item)))))))))
       ((string=? t "response.function_call_arguments.delta")
        (let ((idx (json-alist-ref obj "output_index" 0)))
          (ps-append-tool-args! ps idx (json-alist-ref obj "delta" ""))))
@@ -1155,6 +1210,8 @@
                (do ((i 0 (+ i 1))) ((= i (vector-length output)))
                  (let* ((it (vector-ref output i))
                         (tp (json-alist-ref it "type" "")))
+                   (ps-handle-openai-responses-json! ps `(("type" . "response.output_item.done")
+                                                          ("output_index" . ,i) ("item" . ,it)))
                    (cond
                      ((string=? tp "message")
                       (let ((cs (json-alist-ref it "content" #())))
@@ -1252,6 +1309,12 @@
                    (lambda (entry)
                      (let ((v (cdr entry)))
                        (cond
+                         ((eq? (vector-ref v 0) 'item) (vector-ref v 1))
+                         ((eq? (vector-ref v 0) 'field)
+                          (cons (car entry) (string-concat-rev (vector-ref v 1))))
+                         ((eq? (vector-ref v 0) 'details)
+                          (cons (car entry)
+                                (list->vector (map (lambda (d) (detail-join (cdr d))) (vector-ref v 1)))))
                          ((eq? (vector-ref v 0) 'redacted)
                           (let ((data (vector-ref v 1)))
                             (and (string? data) (> (string-length data) 0)
