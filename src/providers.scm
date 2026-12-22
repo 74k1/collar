@@ -108,6 +108,14 @@
   (or (string=? model "DeepSeek-V4.1-Flash-TF")
       (string=? model "DeepSeek-V4.1-Flash-TF-Ablit")))
 
+;; The system prompt is the first message of a Responses input. From GPT-6.2 on, "instructions"
+;; come after the input, where nothing is cached.
+(define (responses-input system-prompt items-vec)
+  (list->vector
+   (cons `(("type" . "message") ("role" . "developer")
+           ("content" . ,(vector `(("type" . "input_text") ("text" . ,system-prompt)))))
+         (vector->list items-vec))))
+
 ;;; Build JSON request payload for the active provider protocol.
 ;;; items-vec: vector of provider-native message/input objects.
 (define (prov-build-request proto model system-prompt items-vec shell-name
@@ -154,8 +162,7 @@
        (let ((eff (thinking-effort th)))
          (append
           `(("model" . ,model)
-            ("instructions" . ,system-prompt)
-            ("input" . ,items-vec)
+            ("input" . ,(responses-input system-prompt items-vec))
             ("store" . #f)
             ("include" . #("reasoning.encrypted_content"))
             ("stream" . #t))
@@ -168,8 +175,7 @@
        (let ((eff (thinking-effort th)))
          (append
           `(("model" . ,model)
-            ("instructions" . ,system-prompt)
-            ("input" . ,items-vec)
+            ("input" . ,(responses-input system-prompt items-vec))
             ("stream" . #t))
           cache-key
           (if no-tools? '() `(("tools" . ,tools)))

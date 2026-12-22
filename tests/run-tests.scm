@@ -645,6 +645,14 @@
                        (json-alist-ref (json-alist-ref (resp "default") "reasoning" '()) "effort" #f))
                  '("minimal" "max" "none" #f "max" "none" #f)))
   (check-equal "codex store is #f" (json-alist-ref cr "store" #t) #f)
+  (check-equal "a Responses input starts with the system prompt"
+               (map (lambda (proto)
+                      (let ((req (prov-build-request proto "m" "sys" (vector '(("role" . "user"))) "bash")))
+                        (cons (assoc "instructions" req)
+                              (map (lambda (m) (json-alist-ref m "role" #f))
+                                   (vector->list (json-alist-ref req "input" #()))))))
+                    '(codex openai-responses))
+               '((#f "developer" "user") (#f "developer" "user")))
   (check-equal "the calls of a session name one cache, in the field their provider has"
                (map (lambda (proto provider field)
                       (equal? (json-alist-ref (prov-build-request proto "m" "sys" #() "bash" provider: provider session-id: "s-1") field #f)
