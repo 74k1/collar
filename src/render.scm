@@ -1720,6 +1720,14 @@
                   (substring rem (+ i 2))))
            (else #f)))))))
 
+;; `> text`, `>>` and a bare `>` are a block quote; `>text` is greentext.
+(define (md-quote-line? line)
+  (let ((t (str-trim-left line)))
+    (and (str-prefix? ">" t)
+         (or (= (string-length t) 1)
+             (char=? (string-ref t 1) #\space)
+             (char=? (string-ref t 1) #\>)))))
+
 ;; Render Markdown text at `width` with horizontal `padding-x` margin (default 1).
 ;; Returns list of styled lines with clean-copy markers attached.
 (define (render-markdown text width #!optional (padding-x 1))
@@ -1789,9 +1797,9 @@
                             (let ((rendered (md-render-table hdr aligns (reverse bacc) inner)))
                               (loop j (append (reverse rendered) acc))))))))
               ;; Blockquote > ...
-              ((str-prefix? ">" (str-trim-left line))
+              ((md-quote-line? line)
                (let scan ((j i) (qacc '()))
-                 (if (and (< j n) (str-prefix? ">" (str-trim-left (vector-ref lines j))))
+                 (if (and (< j n) (md-quote-line? (vector-ref lines j)))
                      (let* ((ql (str-trim-left (vector-ref lines j)))
                             (rest (if (and (> (string-length ql) 1) (char=? (string-ref ql 1) #\space))
                                       (substring ql 2)
@@ -1805,6 +1813,16 @@
                                                  (string-append bar (theme-fg 'comment ql))))
                                            inner-q)))
                        (loop j (append (reverse prefixed) acc))))))
+              ;; Greentext >... or a reply <..., coloured again after each inline span that resets the
+              ;; colour. A line with < and > is not a reply: it is a tag, a comment or a <link>.
+              ((or (and (str-prefix? ">" trimmed) 'success)
+                   (and (str-prefix? "<" trimmed) (> (string-length trimmed) 1)
+                        (not (str-prefix? "< " trimmed)) (not (str-contains? trimmed ">"))
+                        'warning))
+               => (lambda (slot)
+                    (let ((styled (theme-fg slot (str-replace-all (render-inline-md line) "\x1b[39m"
+                                                                  (theme-code slot #f)))))
+                      (loop (+ i 1) (append (reverse (cc-wrap-prose styled inner)) acc)))))
               ;; List item
               ((md-list-prefix line)
                => (lambda (lp)

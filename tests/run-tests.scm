@@ -452,6 +452,17 @@
   (check-true "blockquote rail stays unhighlighted"
               (not (str-contains? (cdar (cdr res)) "«┃"))))
 
+;; `>text` is greentext, `> text` is a block quote, `<text` is a reply
+(let ((ls (render-markdown "> quote\n>green `code` text\n<reply" 40 0)))
+  (check-equal "a block quote ends at greentext"
+               (map strip-terminal-sequences ls) '("┃ quote" ">green code text" "<reply"))
+  (check-true "greentext stays green after inline code"
+              (str-contains? (list-ref ls 1) (string-append (theme-code 'success #f) " text")))
+  (check-equal "a reply has its colour; a tag, a link and a comparison do not"
+               (map (lambda (s) (str-contains? (car (render-markdown s 40 0)) (theme-code 'warning #f)))
+                    '("<reply" "<b>tag</b>" "<https://example.com>" "< 5" "<"))
+               '(#t #f #f #f #f)))
+
 ;; Streaming Markdown fuzz: render every single character prefix (1..N) of a
 ;; 5-column table + prose + code + quote across narrow/normal/wide widths.
 (let* ((stream-doc
