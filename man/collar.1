@@ -711,7 +711,17 @@ the key's spending limit and what it spent
 .Pq Ql GET /key .
 For
 .Cm codex ,
-a pointer to ChatGPT Settings, because Sign in with ChatGPT has no usage API.
+what the
+.Nm codex
+CLI reports for the account it is signed in to: one bar per limit window, and the credits.
+The sign-in of
+.Nm
+itself cannot read these limits.
+If
+.Nm codex
+is not on the
+.Ev PATH ,
+a pointer to the page that shows them.
 Other providers report no usage.
 .It /settings
 Tabbed configuration panel

@@ -83,6 +83,8 @@
      (claude-relay-main (cdr args)))
     ((and (pair? args) (string=? (car args) "_prices"))
      (prices-main))
+    ((and (pair? args) (string=? (car args) "_codex-usage"))
+     (codex-usage-main))
     ((and (pair? args) (string=? (car args) "sessions"))
      (sessions-main (cdr args)))
     ((and (pair? args) (string=? (car args) "bg"))

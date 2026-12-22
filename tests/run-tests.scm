@@ -1151,6 +1151,35 @@
                    '(("off" "4096" "turbo") ("off" "4096" "turbo")))
       (set! *thinking-levels-by-model* '())
 
+;; The codex CLI is asked one thing after the other, and is stopped once it has answered
+(let* ((dir (make-pathname *test-tmp* "fake-codex"))
+       (old-path (get-environment-variable "PATH")))
+  (mkdir-p-mode! dir #o700)
+  (write-file-atomic! (make-pathname dir "codex")
+    (string-append
+     "#!/bin/sh\n"
+     "read -r a; echo '{\"id\":1,\"result\":{}}'\n"
+     "read -r b; read -r c; early=$(timeout 0.2 head -c 1)\n"
+     "echo '{\"method\":\"note\"}'; echo '{\"id\":2,\"result\":{}}'\n"
+     "read -r d; [ -z \"$early\" ] && case $d in *account/rateLimits/read*)\n"
+     "echo '{\"id\":3,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":42,\"windowDurationMins\":300,\"resetsAt\":11220},"
+     "\"secondary\":{\"usedPercent\":7,\"windowDurationMins\":10080,\"resetsAt\":null},"
+     "\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"12.5\"}}}}'\n"
+     "esac\n"
+     "cat > /dev/null\n")
+    #o700)
+  (set-environment-variable! "PATH" (string-append dir ":" old-path))
+  (check-equal "codex: a bar per window, then the credits"
+               (usage-parse-codex (with-output-to-string codex-usage-main) 1000)
+               '(#("5h limit" 42 "42% used" "resets in 2h 50m") #("7d limit" 7 "7% used" "") "credits 12.5"))
+  (set-environment-variable! "PATH" old-path)
+  (check-equal "codex: why there is nothing"
+               (map (lambda (raw) (usage-parse-codex raw 0))
+                    '("" "{\"id\":3,\"result\":{\"rateLimits\":{}}}"
+                      "{\"id\":3,\"error\":{\"message\":\"GET usage failed: 401 Unauthorized; body={\\n\"}}"))
+               '(("no answer from the codex CLI") ("the codex CLI reports no limits")
+                 ("the codex CLI needs a new sign-in: codex login"))))
+
       ;; 8f. Claude Code connector: transcript sanitization, prompt-cache relay,
       ;; stream reducer, catalog discovery, auth cache, and full E2E
       ;; 1) claude-prepare-history (transcript.ts parity)
