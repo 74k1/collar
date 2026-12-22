@@ -162,10 +162,10 @@
 ;; is drawn by rsvg-convert or resvg first, if one is on PATH.
 
 (define *image-max-file-bytes* 16777216)
-(define *shown-images* '())     ; ((key . #(state id png dims box job)) ...)
+;; ((key . #(state id png dims box job sent-box)) ...). png gives the bytes; #f once they are sent.
+(define *shown-images* '())
 (define *image-next-id* 1)
 (define *images-version* 0)     ; changes when an image draws differently
-(define *image-out* '())        ; for the terminal before the next frame, the last first
 (define *terminal-images?* 'unknown)
 
 ;; Ghostty and kitty draw placeholder cells; a multiplexer in between does not pass
@@ -203,24 +203,25 @@
                     (theme-fg 'dim note))
      inner "")))
 
-;; A new entry for the file: its bytes when it is a PNG, a converter at work when it is
-;; an SVG, else failed.
+;; A new entry for the file: ready when it is a PNG, a converter at work when it is an SVG,
+;; else failed. A long session can name many images, so only the start of a PNG is read here.
 (define (image-entry-new! key path size)
   (let* ((svg? (string-ci=? (or (pathname-extension path) "") "svg"))
-         (png (and (not svg?) (<= size *image-max-file-bytes*)
-                   (handle-exceptions _ #f (read-file-string path))))
+         (head (and (not svg?) (<= size *image-max-file-bytes*) (file-head path 24)))
+         (dims (and head (png-bytes? head) (image-dimensions head)))
          (argv (and svg?
                     (cond ((find-in-path "rsvg-convert") => (lambda (b) (list b path)))
                           ((find-in-path "resvg") => (lambda (b) (list b "-c" path)))
                           (else #f))))
          (p (and argv (proc-spawn argv '() #f #f)))
-         (e (vector (cond (p 'converting) ((and png (png-bytes? png)) 'ready) (else 'failed))
+         (e (vector (cond (p 'converting) (dims 'ready) (else 'failed))
                     *image-next-id*
-                    (and png (png-bytes? png) png)
-                    (and png (png-bytes? png) (image-dimensions png))
+                    (lambda () (handle-exceptions _ #f (read-file-string path)))
+                    dims
                     #f
                     (and p (make-catalog-job "image" 'image (vector-ref p 0) (vector-ref p 1)
-                                             #f '() (+ (now-ms) 10000) #f)))))
+                                             #f '() (+ (now-ms) 10000) #f))
+                    #f)))
     (set! *image-next-id* (+ *image-next-id* 1))
     (set! *shown-images* (cons (cons key e) *shown-images*))
     e))
@@ -247,15 +248,29 @@
                     (cell (or (tty-cell-pixels) '(10 . 20)))
                     (box (image-box (car dims) (cdr dims) (car cell) (cdr cell) inner
                                     (min *image-max-rows* (max 4 (- (cdr (tty-size)) 8))))))
-               (when (vector-ref e 2)
-                 (set! *image-out* (cons (kitty-image-transmit id (vector-ref e 2)) *image-out*))
-                 (vector-set! e 2 #f))
-               (unless (equal? box (vector-ref e 4))
-                 (set! *image-out* (cons (kitty-image-place id (car box) (cdr box)) *image-out*))
-                 (vector-set! e 4 box))
+               (vector-set! e 4 box)
                (append (map (lambda (r) (string-append CC-SKIP r))
                             (image-placeholder-rows id (car box) (cdr box)))
                        (caption #f)))))))))
+
+;; What the terminal needs before it draws `screen`, a vector of rows: each image there that
+;; it does not have, and the box of each that has none or another one.
+(define (images-to-send screen)
+  (define (shown? e)
+    (let ((start (image-row-start (vector-ref e 1))))
+      (let loop ((r (- (vector-length screen) 1)))
+        (and (>= r 0) (or (str-contains? (vector-ref screen r) start) (loop (- r 1)))))))
+  (append-map
+   (lambda (kv)
+     (let* ((e (cdr kv)) (id (vector-ref e 1)) (png (vector-ref e 2)) (box (vector-ref e 4)))
+       (if (and box (or png (not (equal? box (vector-ref e 6)))) (shown? e))
+           (let ((bytes (and png (png))))
+             (vector-set! e 2 #f)
+             (vector-set! e 6 box)
+             (append (if bytes (list (kitty-image-transmit id bytes)) '())
+                     (list (kitty-image-place id (car box) (cdr box)))))
+           '())))
+   *shown-images*))
 
 ;; Read what the converters printed. -> #t when an image became ready or failed.
 (define (images-pump!)
@@ -267,7 +282,7 @@
           (when out
             (vector-set! e 5 #f)
             (if (and (png-bytes? out) (<= (string-length out) *image-max-file-bytes*) (image-dimensions out))
-                (begin (vector-set! e 0 'ready) (vector-set! e 2 out) (vector-set! e 3 (image-dimensions out)))
+                (begin (vector-set! e 0 'ready) (vector-set! e 2 (lambda () out)) (vector-set! e 3 (image-dimensions out)))
                 (vector-set! e 0 'failed)))
           (loop (cdr es) (or changed? (and out #t)))))))
 
@@ -279,7 +294,6 @@
 (define (images-forget!)
   (for-each (lambda (kv) (catalog-job-abort! (vector-ref (cdr kv) 5))) *shown-images*)
   (set! *shown-images* '())
-  (set! *image-out* '())
   (set! *images-version* (+ *images-version* 1)))
 
 (define (detect-clipboard-cmd!)

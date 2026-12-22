@@ -21,16 +21,24 @@ COLLAR_VERSION ?= $(shell \
 		printf '%s' "$$base"; \
 	fi)
 
-CSC_FLAGS := -O3 -d0 -no-trace -explicit-use -heap-size 4M -nursery 1M -I src \
-	-C -Isrc \
+# CHICKEN 5.4: with -block, the leaf optimization in -O3 can underallocate.
+# Let the runtime size the heap. Resizing at toplevel invalidates the exit continuation.
+CSC_FLAGS := -block -inline -specialize -d0 -no-trace -explicit-use -nursery 256k -I src \
+	-C -Isrc -C -fPIE -C -UC_ENABLE_PTABLES \
 	-C -DCOLLAR_VERSION=\"$(COLLAR_VERSION)\" \
 	-C -DCOLLAR_DEFAULT_CURL=\"$(COLLAR_DEFAULT_CURL)\" \
 	-C -DCOLLAR_DEFAULT_BASH=\"$(COLLAR_DEFAULT_BASH)\"
 
-# Link libchicken statically when libchicken.a is available for fastest cold start.
-STATIC_FLAG := $(shell \
-	libdir=$$($(CSC) -ldflags 2>/dev/null | tr -d "'" | tr ' ' '\n' | sed -n 's/^-L//p' | head -n1); \
-	if [ -n "$$libdir" ] && [ -f "$$libdir/libchicken.a" ]; then echo "-static"; fi)
+# csc adds a run path, which a static PIE cannot have. Use the C linker for that case.
+CHICKEN_A := $(wildcard $(shell $(CSC) -ldflags 2>/dev/null | tr -d "'" | tr ' ' '\n' | sed -n 's/^-L//p' | head -n1)/libchicken.a)
+STATIC_PIE := -static-pie -Wl,-z,pack-relative-relocs
+LINK := $(CSC) $(if $(CHICKEN_A),-static)
+ifneq ($(CHICKEN_A),)
+ifeq ($(shell echo 'int main(void) { return 0; }' | $(CC) $(STATIC_PIE) -x c - -o /dev/null 2>/dev/null && echo yes),yes)
+LINK := $(CC) $(STATIC_PIE)
+LDLIBS := $(CHICKEN_A) -lm
+endif
+endif
 
 SRCS := \
 	src/sys.scm \
@@ -66,9 +74,10 @@ all: build
 # Everything that is built goes to $(BUILD_DIR); nothing is written beside the sources.
 build: $(BUILD_DIR)/collar
 
-$(BUILD_DIR)/collar: $(SRCS) VERSION src/spinners_data.h src/syntax.h
+$(BUILD_DIR)/collar: $(SRCS) Makefile VERSION src/bytes.h src/spinners_data.h src/syntax.h
 	@mkdir -p $(BUILD_DIR)
-	$(CSC) $(CSC_FLAGS) $(STATIC_FLAG) src/main.scm -o $(BUILD_DIR)/collar
+	$(CSC) $(CSC_FLAGS) -c src/main.scm -o $@.o
+	$(LINK) $@.o $(LDLIBS) -o $@
 
 test: $(BUILD_DIR)/collar
 	$(CSC) -O2 -I src -C -Isrc tests/mock-server.scm -o $(BUILD_DIR)/mock-server

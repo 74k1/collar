@@ -32,7 +32,7 @@
                   ;; Input decoder state
                   in-buf paste-mode? paste-buf esc-pending-ms
                   ;; Render cache
-                  prev-screen prev-cols prev-rows prev-title dirty? quit?
+                  prev-screen prev-cols prev-rows prev-top prev-title dirty? quit?
                   ;; The prompt as a shell, command completion, the run in progress, jobs, vcs root
                   shell-mode comp run jobs vcs
                   ;; The jobs panel, and the pastes and images standing in the prompt
@@ -103,6 +103,7 @@
   (prev-screen        ts-prev-screen        ts-prev-screen-set!)
   (prev-cols          ts-prev-cols          ts-prev-cols-set!)
   (prev-rows          ts-prev-rows          ts-prev-rows-set!)
+  (prev-top           ts-prev-top           ts-prev-top-set!)     ;; scroll-top of the painted frame
   (prev-title         ts-prev-title         ts-prev-title-set!)
   (dirty?             ts-dirty?             ts-dirty?-set!)
   (quit?              ts-quit?              ts-quit?-set!)
@@ -148,7 +149,7 @@
                   #f #f 'idle #f #f '() #f '() #f
                   80 #("⣾" "⣽" "⣻" "⢿" "⡿" "⣟" "⣯" "⣷") 0 0 "Thinking..." (now-ms)
                   "" #f "" #f
-                  #f 0 0 #f #t #f
+                  #f 0 0 0 #f #t #f
                   #f #f #f (cons 0 0) 'unknown
                   #f '() #f #f #f
                   #t 'clear #f #f '() #f '()
@@ -264,10 +265,27 @@
 ;; A click on a first row turns that one thing the other way (ts-flips).
 ;;
 ;; Rows are drawn part by part and kept until what a part is drawn from changes: the
-;; width, the palette, how it is folded, the item itself. A frame then costs what changed,
-;; not the length of the session.
-(define *row-cache* '())      ; (#(item part key rows handles) ...), in the order drawn
+;; width, the palette, how it is folded, the item itself. Of a text that has grown, only the
+;; end is drawn again. A frame starts at the first item that can still change, so it costs
+;; what changed, not the length of the session.
+(define *rows* (vector))      ; the rows of the last frame
+(define *row-cache* '())      ; (#(item part key rows handles text mark) ...), in the order drawn
 (define *row-handles* '())    ; ((row kind . item) ...): the rows a click acts on
+;; The items that cannot change any more, and where the frame stood after them:
+;; #(key how-many last-item rows entries-of-*row-cache*-before handles), or #f
+(define *row-settled* #f)
+
+;; The items after the first n, if the last of those is it, else #f.
+(define (items-after items n it)
+  (cond ((null? items) #f)
+        ((= n 1) (and (eq? (car items) it) (cdr items)))
+        (else (items-after (cdr items) (- n 1) it))))
+
+(define (item-settled? ts it)
+  (case (vector-ref it 0)
+    ((tool) (not (eq? (vector-ref it 5) 'pending)))
+    ((assistant) (not (and (ts-stream-sync ts) (eq? it (vector-ref (ts-stream-sync ts) 0)))))
+    (else #t)))
 
 (define (key=? a b)
   (cond ((and (null? a) (null? b)) #t)
@@ -282,20 +300,35 @@
              (loop (cdr fs))))))
 
 (define (tui-build-transcript-lines ts width)
-  (let ((flips (ts-flips ts))
-        (now (now-ms))
-        (old *row-cache*)
-        (kept '())
-        (rows '())                ; the rows so far, the last one first
-        (n 0)                     ; how many
-        (handles '())
-        (block '())               ; consecutive commands, newest first
-        (block-thoughts 0))       ; hidden thoughts folded into the current work block
-    (define (row! r) (set! rows (cons r rows)) (set! n (+ n 1)))
+  (let* ((flips (ts-flips ts))
+         (now (now-ms))
+         (all-key (list width *palette-name* *accent* *debug-view?* *detail* *show-thoughts?* flips *images-version*))
+         (last-settled *row-settled*)
+         (rest (and last-settled (key=? all-key (vector-ref last-settled 0))
+                    (items-after (ts-items ts) (vector-ref last-settled 1) (vector-ref last-settled 2))))
+         (settled (and rest last-settled))
+         (old (if (or settled (not last-settled))
+                  *row-cache*
+                  (append (reverse (vector-ref last-settled 4)) *row-cache*)))
+         (seen (if settled (vector-ref settled 1) 0))        ; items
+         (n (if settled (vector-ref settled 3) 0))           ; rows
+         (kept (if settled (vector-ref settled 4) '()))
+         (handles (if settled (vector-ref settled 5) '()))
+         (same n)                  ; how many rows from the top are those of the last frame
+         (rows '())                ; the rows after them, the last one first
+         (block '())               ; consecutive commands, newest first
+         (block-thoughts 0)        ; hidden thoughts folded into the current work block
+         (all-settled? #t))        ; so far
+    (define (row! r)
+      (if (and (= same n) (< n (vector-length *rows*)) (eq? r (vector-ref *rows* n)))
+          (set! same (+ n 1))
+          (set! rows (cons r rows)))
+      (set! n (+ n 1)))
     ;; The rows of one part of an item: kept ones when nothing they are drawn from has
     ;; changed, else what `draw` gives (rows, or rows and handle offsets/pairs).
     ;; Each handle entry in `hs` is either an integer row-offset (using `kind`) or (offset . handle-kind).
-    (define (part! it part kind key draw)
+    ;; With a text, `draw` takes a mark of markdown-rows and gives rows and mark; hs is `handles-of`.
+    (define (part! it part kind key draw #!optional text (handles-of '()))
       (let* ((key (cons width (cons *palette-name* (cons *accent* (cons *debug-view?* key)))))
              (hit (let scan ((o old))
                     (cond ((null? o) #f)
@@ -303,9 +336,17 @@
                            (set! old (cdr o))
                            (and (key=? (vector-ref (car o) 2) key) (car o)))
                           (else (scan (cdr o))))))
-             (e (or hit
-                    (receive (rs . hs) (draw)
-                      (vector it part key rs (if (pair? hs) (car hs) '()))))))
+             (e (cond
+                  ((and hit (eq? text (vector-ref hit 5))) hit)
+                  (text
+                   (let* ((mark (and hit (str-prefix? (vector-ref hit 5) text) (vector-ref hit 6))))
+                     (receive (rs new-mark) (draw mark)
+                       (vector it part key
+                               (if mark (append (take (vector-ref hit 3) (vector-ref mark 1)) rs) rs)
+                               handles-of text new-mark))))
+                  (else
+                   (receive (rs . hs) (draw)
+                     (vector it part key rs (if (pair? hs) (car hs) '()) #f #f))))))
         (set! kept (cons e kept))
         (for-each (lambda (h)
                     (if (pair? h)
@@ -327,9 +368,9 @@
                  (receive (rs hs) (tool-item-rows it mode width now)
                    (values rs (map (lambda (off) (if (= off 0) '(0 . tool) (cons off 'tool-all))) hs)))))))
     ;; A part that stands by itself, after a blank row.
-    (define (alone! it part key draw)
+    (define (alone! it part key draw #!optional text)
       (row! "")
-      (part! it part #f key draw))
+      (part! it part #f key draw text))
     (define (close-block!)
       (let ((hidden block-thoughts))
         (set! block-thoughts 0)
@@ -364,6 +405,7 @@
         (for-each row! (render-startup-header (cfg-name (ts-cfg ts)) width))
         (for-each
          (lambda (it)
+           (unless (item-settled? ts it) (set! all-settled? #f))
            (case (vector-ref it 0)
              ((tool)
               (if (tool-mine it)
@@ -382,21 +424,24 @@
                         (close-block!)
                         (row! "")
                         (let ((full? (not (flipped? flips 'thought it))))
-                          (part! it 'thought 'thought (list full? th)
-                                 (lambda () (values (thought-rows th full? width) '(0))))))
+                          (part! it 'thought 'thought (list full?)
+                                 (lambda (mark) (thought-rows th full? width mark)) th '(0))))
                       (set! block-thoughts (+ block-thoughts 1))))
                 (when (> (string-length text) 0)
                   (close-block!)
                   ;; Guaranteed blank padding row before the assistant answer (via alone!).
-                  (alone! it 'answer (list text (and (str-contains? text "![") *images-version*))
-                          (lambda () (render-markdown text width (gutter-width)))))))
+                  (alone! it 'answer (list (and (str-contains? text "![") *images-version*))
+                          (lambda (mark) (markdown-rows text width (gutter-width) mark)) text))))
              ((user)
               (close-block!)
               (alone! it 'user '() (lambda () (cdr (render-user-item (vector-ref it 1) (vector-ref it 2) width)))))
              ((notice)
               (close-block!)
-              (alone! it 'notice '() (lambda () (cdr (render-notice-item (vector-ref it 1) (vector-ref it 2) width)))))))
-         (ts-items ts)))
+              (alone! it 'notice '() (lambda () (cdr (render-notice-item (vector-ref it 1) (vector-ref it 2) width))))))
+           (set! seen (+ seen 1))
+           (when (and all-settled? (null? block) (= block-thoughts 0))
+             (set! settled (vector all-key seen it n kept handles))))
+         (or rest (ts-items ts))))
     (close-block!)
     (when (tui-working? ts)
       (let* ((frames (ts-sp-frames ts))
@@ -411,9 +456,19 @@
                               (theme-fg 'muted lbl)
                               (theme-fg 'dim (string-append " (" (tui-run-live-text ts now) ")")))
                width "…"))))
-    (set! *row-cache* (reverse kept))
+    (set! *row-settled* settled)
+    (set! *row-cache*
+      (let ((before (if settled (vector-ref settled 4) '())))
+        (let loop ((es kept) (acc '()))
+          (if (eq? es before) acc (loop (cdr es) (cons (car es) acc))))))
     (set! *row-handles* handles)
-    (list->vector (reverse rows))))
+    (unless (and (= same n) (= n (vector-length *rows*)))
+      (set! *rows* (vector-resize *rows* n ""))
+      (let loop ((i (- n 1)) (rs rows))
+        (when (pair? rs)
+          (vector-set! *rows* i (car rs))
+          (loop (- i 1) (cdr rs)))))
+    *rows*))
 
 ;; A click on a burst, command, or thought acts on it.
 (define (tui-click-row! ts row #!optional (col 0))
@@ -613,6 +668,25 @@
 ;; bar stays at the terminal's edge.
 (define (tui-text-width cols) (if *measure* (min cols *measure*) cols))
 
+;; `prev` after the terminal moved its first `h` rows up by `k` (down if negative). The rows
+;; that came in are not known: #f.
+(define (screen-scrolled prev k h)
+  (let ((v (make-vector (vector-length prev) #f)))
+    (do ((r 0 (+ r 1)))
+        ((= r (vector-length prev)) v)
+      (let ((from (if (< r h) (+ r k) r)))
+        (when (or (>= r h) (and (>= from 0) (< from h)))
+          (vector-set! v r (vector-ref prev from)))))))
+
+(define (screen-row-same? a b r)
+  (let ((x (vector-ref a r))
+        (y (vector-ref b r)))
+    (and x (string=? x y))))
+
+(define (screen-rows-same a b h)
+  (let loop ((r 0) (n 0))
+    (if (= r h) n (loop (+ r 1) (if (screen-row-same? a b r) (+ n 1) n)))))
+
 (define (tui-render-frame! ts #!optional (lead-seq #f))
   (let* ((frame-t0 (now-ms-f))
          (cols (max 10 (ts-cols ts)))
@@ -675,15 +749,14 @@
       (when sb
         (let ((ttop (vector-ref sb 0))
               (th (vector-ref sb 1))
-              (thumb-col (if (or (ts-sb-drag? ts) (ts-sb-hover? ts)) 'accent 'dim)))
+              (thumb (theme-fg (if (or (ts-sb-drag? ts) (ts-sb-hover? ts)) 'accent 'dim) "┃"))
+              (track (theme-fg 'bg-dim "│")))
           (do ((r 0 (+ r 1)))
               ((= r vp-h))
             (let* ((line (vector-ref screen r))
                    (lw (visible-width line))
                    (pad (make-string (max 0 (- (- cols 1) lw)) #\space))
-                   (glyph (if (and (>= r ttop) (< r (+ ttop th)))
-                              (theme-fg thumb-col "┃")
-                              (theme-fg 'bg-dim "│"))))
+                   (glyph (if (and (>= r ttop) (< r (+ ttop th))) thumb track)))
               (vector-set! screen r (string-append line pad glyph))))))
       ;; Scroll-to-end badge if scrolled up
       (when (and (not (ts-follow-end? ts)) (< st max-st) (>= vp-h 2))
@@ -717,52 +790,52 @@
              (same-cols? (and prev (= (ts-prev-cols ts) cols)))
              (full? (or (not prev) (not same-cols?) (not (= (ts-prev-rows ts) rows))))
              (need-clear? (or (not prev) (and use-bg? (not same-cols?))))
-             (buf
-              (call-with-output-string
-                (lambda (out)
-                  (when lead-seq (display lead-seq out))
-                  (display TERM-SYNC-BEGIN out)
-                  (for-each (lambda (s) (display s out)) (reverse *image-out*))
-                  (set! *image-out* '())
-                  (unless (and prev (equal? title (ts-prev-title ts)))
-                    (display (string-append "\x1b]2;" title "\x1b\\") out)
-                    (ts-prev-title-set! ts title))
-                  (when need-clear?
-                    (when use-bg? (display bg out))
-                    (display "\x1b[2J" out))
-                  (do ((r 0 (+ r 1)))
-                      ((= r rows))
-                    (let ((line (vector-ref screen r)))
-                      (when (or full?
-                                (not (string=? line (vector-ref prev r))))
-                        (display "\x1b[" out)
-                        (display (+ r 1) out)
-                        (display ";1H" out)
-                        (when (or use-fg? use-bg?) (display base out))
-                        (display "\x1b[2K" out)
-                        (when (> (string-length line) 0)
-                          (let* ((l1 (if use-fg? (str-replace-all line "\x1b[39m" fg) line))
-                                 (l2 (if use-bg? (str-replace-all l1 "\x1b[49m" bg) l1))
-                                 (l3 (if (or use-fg? use-bg?)
-                                         (str-replace-all l2 "\x1b[0m" reset-base)
-                                         l2)))
-                            (display l3 out)))
-                        (display "\x1b[0m" out))))
-                  (if (and ed-cur-r (cfg-show-hardware-cursor (ts-cfg ts)))
-                      (begin
-                        (display "\x1b[" out)
-                        (display (+ vp-h ed-cur-r 1) out)
-                        (display ";" out)
-                        (display (+ (min (- cols 1) ed-cur-c) 1) out)
-                        (display "H" out)
-                        (display TERM-CURSOR-SHOW out))
-                      (display TERM-CURSOR-HIDE out))
-                  (display TERM-SYNC-END out)))))
-        (tty-write-all buf)
+             ;; Rows that only moved are moved by the terminal, not drawn again
+             (k (- st (ts-prev-top ts)))
+             (scrolled (and (not full?) (not need-clear?) (not (= k 0)) (< (abs k) vp-h)
+                            (let ((moved (screen-scrolled prev k vp-h)))
+                              (and (> (screen-rows-same moved screen vp-h)
+                                      (screen-rows-same prev screen vp-h))
+                                   moved))))
+             (shown (or scrolled prev))
+             (start (out-length)))
+        (when lead-seq (out-add! lead-seq))
+        (out-add! TERM-SYNC-BEGIN)
+        (for-each out-add! (images-to-send screen))
+        (unless (and prev (equal? title (ts-prev-title ts)))
+          (out-add! (string-append "\x1b]2;" title "\x1b\\"))
+          (ts-prev-title-set! ts title))
+        (when need-clear?
+          (when use-bg? (out-add! bg))
+          (out-add! "\x1b[2J"))
+        (when scrolled
+          (out-add! (string-append "\x1b[1;" (number->string vp-h) "r\x1b["
+                                   (number->string (abs k)) (if (> k 0) "S" "T") "\x1b[r")))
+        (do ((r 0 (+ r 1)))
+            ((= r rows))
+          (let ((line (vector-ref screen r)))
+            (unless (and (not full?) (screen-row-same? shown screen r))
+              (out-add! (string-append "\x1b[" (number->string (+ r 1)) ";1H" base "\x1b[2K"))
+              (when (> (string-length line) 0)
+                (let* ((l1 (if use-fg? (str-replace-all line "\x1b[39m" fg) line))
+                       (l2 (if use-bg? (str-replace-all l1 "\x1b[49m" bg) l1))
+                       (l3 (if (or use-fg? use-bg?)
+                               (str-replace-all l2 "\x1b[0m" reset-base)
+                               l2)))
+                  (out-add! l3)))
+              (out-add! "\x1b[0m"))))
+        (if (and ed-cur-r (cfg-show-hardware-cursor (ts-cfg ts)))
+            (out-add! (string-append "\x1b[" (number->string (+ vp-h ed-cur-r 1)) ";"
+                                     (number->string (+ (min (- cols 1) ed-cur-c) 1)) "H"
+                                     TERM-CURSOR-SHOW))
+            (out-add! TERM-CURSOR-HIDE))
+        (out-add! TERM-SYNC-END)
+        (tty-write-all (out-take! start))
         (ts-last-frame-ms-set! ts (max 0.0 (- (now-ms-f) frame-t0)))
         (ts-prev-screen-set! ts screen)
         (ts-prev-cols-set! ts cols)
         (ts-prev-rows-set! ts rows)
+        (ts-prev-top-set! ts st)
         (ts-dirty?-set! ts #f)))))))
 
 ;;; ---------------------------------------------------------------------------
@@ -1352,13 +1425,16 @@
   (let ((sync (ts-stream-sync ts)))
     (when (and sync
                (or (vector-ref sync 1) (vector-ref sync 2))
-               (or force? (>= now (vector-ref sync 3))))
+               ;; a frame that is due anyway takes the text along
+               (or force? (ts-dirty? ts) (>= now (vector-ref sync 3))))
       (let ((asst (vector-ref sync 0)))
         (when (vector-ref sync 1)
           (vector-set! asst 1 (string-concat-rev (ps-text-acc ps)))
+          (ps-text-acc-set! ps (list (vector-ref asst 1)))
           (vector-set! sync 1 #f))
         (when (vector-ref sync 2)
           (vector-set! asst 2 (string-concat-rev (ps-thinking-acc ps)))
+          (ps-thinking-acc-set! ps (list (vector-ref asst 2)))
           (vector-set! sync 2 #f))
         (vector-set! sync 3 (+ now 33))
         (ts-dirty?-set! ts #t)))))
@@ -1546,7 +1622,7 @@
 
 (define (tui-saved-dir ts)
   (let ((ss (ts-session ts)))
-    (if (and ss (ss-last-hash ss)) (ss-dir ss) (ts-last-dir ts))))
+    (if (and ss (ss-written? ss)) (ss-dir ss) (ts-last-dir ts))))
 
 (define (tui-exit-note ts)
   (let ((dir (tui-saved-dir ts)))
@@ -1595,13 +1671,14 @@
       (begin
         ;; -c / --continue [id] reopen a session; --resume without an id asks which
         (let ((r (cfg-resume cfg)))
-          (cond ((eq? r 'pick) (tui-open-resume-picker! ts))
-                (r (let ((dir (session-find (if (string? r) r #t))))
-                     (if dir
-                         (tui-resume! ts dir)
-                         (tui-append-item! ts (vector 'notice "No session to continue." #t)))))))
-        (for-each (lambda (p) (tui-append-item! ts (vector 'notice p #t))) *config-problems*)
-        (tui-render-frame! ts (tui-enter-alt-seq cfg))
+          (define (first-frame!) (tui-render-frame! ts (tui-enter-alt-seq cfg)))
+          (cond ((not r) #f)
+                ((eq? r 'pick) (tui-open-resume-picker! ts))
+                ((session-find r) => (lambda (dir) (tui-resume! ts dir first-frame!)))
+                ((string? r)
+                 (tui-append-item! ts (vector 'notice (string-append "No session matches `" r "`") #t))))
+          (for-each (lambda (p) (tui-append-item! ts (vector 'notice p #t))) *config-problems*)
+          (unless (ts-prev-screen ts) (first-frame!)))
         ;; The thinking level needs the stops of the model, and those are a file
         (let* ((asked (cfg-thinking cfg))
                (ss (ts-session ts))

@@ -1619,16 +1619,21 @@
 (define syntax-language (foreign-lambda int "syntax_language" nonnull-c-string))
 (define syntax-line! (foreign-lambda void "syntax_line" int scheme-pointer scheme-pointer int scheme-pointer))
 
+;; -> a procedure that colours a line of code, and its state: what the lines before it left
+;; open. A copy of the state, given to it with a line, takes the place of its own.
+(define (make-code-state)
+  (make-string (foreign-value "sizeof(struct syntax_state)" int) #\nul))
+
 (define (code-styler lang)
   (let* ((tag (and lang (not (string=? lang "")) (<= (string-length lang) 32)
                    (substring lang 0 (or (str-index-of lang " ") (string-length lang)))))
          (id (if tag (syntax-language (string-append " " (string-downcase tag) " ")) -1)))
     (if (< id 0)
-        (lambda (s) (theme-fg 'text s))
+        (lambda (s #!optional state) (theme-fg 'text s))
         (let ((colours (list->vector (map (lambda (slot) (theme-code slot #f))
                                           '(text comment literal definition change muted))))
-              (state (make-string (foreign-value "sizeof(struct syntax_state)" int) #\nul)))
-          (lambda (s)
+              (own (make-code-state)))
+          (lambda (s #!optional (state own))
             (let* ((n (string-length s)) (classes (make-string n)) (out (open-output-string)))
               (syntax-line! id state s n classes)
               (let loop ((start 0))
@@ -1643,31 +1648,18 @@
                       (display "\x1b[39m" out)
                       (loop end))))))))))
 
-;; Fenced code block (`lines` style ONLY per user decision).
-(define (md-render-code-block lang code-text width)
-  (let* ((dim (lambda (s) (theme-fg 'dim s)))
-         (label (if (and lang (> (string-length lang) 0))
-                    (string-append "─ " lang " ")
-                    ""))
-         (top-rule (string-append CC-SKIP (dim (string-append label (str-repeat "─" (max 0 (- width (visible-width label))))))))
-         (bot-rule (string-append CC-SKIP (dim (str-repeat "─" width))))
-         (src-lines (str-split-lines code-text))
-         (style (code-styler lang))
-         (body
-          (append-map
-           (lambda (sline)
-             (let* ((styled (style sline))
-                    (parts (cc-hard-wrap styled width)))
-               (let loop ((ps parts) (idx 0) (acc '()))
-                 (if (null? ps)
-                     (reverse acc)
-                     (loop (cdr ps) (+ idx 1)
-                           (cons (string-append (if (= idx 0) CC-MARK (string-append CC-MARK CC-JOIN))
-                                                (car ps)
-                                                CC-END)
-                                 acc))))))
-           src-lines)))
-    (append (list top-rule CC-SKIP) body (list CC-SKIP bot-rule))))
+;; The rows of a fenced code block (`lines` style ONLY per user decision): the rule above
+;; it, a line of it, the rule below it.
+(define (md-code-top lang width)
+  (let ((label (if (string=? lang "") "" (string-append "─ " lang " "))))
+    (list (string-append CC-SKIP (theme-fg 'dim (string-append label (str-repeat "─" (max 0 (- width (visible-width label)))))))
+          CC-SKIP)))
+(define (md-code-line styled width)
+  (let ((parts (cc-hard-wrap styled width)))
+    (cons (string-append CC-MARK (car parts) CC-END)
+          (map (lambda (p) (string-append CC-MARK CC-JOIN p CC-END)) (cdr parts)))))
+(define (md-code-bottom width)
+  (list CC-SKIP (string-append CC-SKIP (theme-fg 'dim (str-repeat "─" width)))))
 
 (define (md-hr-line? line)
   (let ((t (str-trim line)))
@@ -1731,9 +1723,17 @@
 ;; Render Markdown text at `width` with horizontal `padding-x` margin (default 1).
 ;; Returns list of styled lines with clean-copy markers attached.
 (define (render-markdown text width #!optional (padding-x 1))
+  (receive (rows _) (markdown-rows text width padding-x #f) rows))
+
+;; An answer grows at its end. markdown-rows gives the rows of text, and a mark: the line up
+;; to which more text changes nothing, as #(offset rows-before fence). Given the mark of a
+;; shorter text that text begins with, it gives only the rows after those.
+;; fence is the code block that is open there, or #f: #(backticks styler state line?).
+(define (markdown-rows text width padding-x mark)
   (let* ((inner (max 4 (- width (* 2 padding-x))))
          (pad (make-string (max 0 padding-x) #\space))
-         (lines (list->vector (str-split-lines text)))
+         (from (if mark (vector-ref mark 0) 0))
+         (lines (list->vector (str-split-lines (substring text from))))
          (n (vector-length lines))
          (finish-line
           (lambda (l)
@@ -1744,41 +1744,63 @@
                (cc-mark-margin l 0))
               (else
                (cc-mark-margin (string-append pad l) padding-x))))))
-    (let loop ((i 0) (acc '()))
-      (if (>= i n)
-          (map finish-line (reverse acc))
+    (define (blank-line? i) (string=? (str-trim (vector-ref lines i)) ""))
+    (define (line-offset i)
+      (let next ((at from) (i i))
+        (if (= i 0) at (next (+ 1 (str-index-of text "\n" at)) (- i 1)))))
+    ;; settled: the last line this loop came to that has another one after it. What a block
+    ;; before a line looks like can depend on that line, and on nothing after it.
+    (let loop ((i 0) (acc '()) (fence (and mark (vector-ref mark 2))) (settled #f))
+      (define settled* (if (< i (- n 1)) (vector i acc fence) settled))
+      (define (go i acc #!optional fence) (loop i acc fence settled*))
+      (cond
+        ;; Code block, closed by a line of at least as many backticks, or by the end
+        ((and fence
+              (or (>= i n)
+                  (let ((c (str-trim (vector-ref lines i))))
+                    (and (>= (string-length c) (vector-ref fence 0)) (= (md-backtick-run c) (string-length c))))))
+         (let ((acc (append (reverse (md-code-bottom inner))
+                            (if (vector-ref fence 3) '() (md-code-line "" inner))
+                            acc))
+               (next (+ i 1)))
+           (go next (if (and (< next n) (not (blank-line? next))) (cons "" acc) acc))))
+        (fence
+         (let* ((state (string-copy (vector-ref fence 2)))
+                (styled ((vector-ref fence 1) (vector-ref lines i) state)))
+           (go (+ i 1)
+               (append (reverse (md-code-line styled inner)) acc)
+               (vector (vector-ref fence 0) (vector-ref fence 1) state #t))))
+        ((>= i n)
+         (values (map finish-line (reverse acc))
+                 (if settled
+                     (vector (line-offset (vector-ref settled 0))
+                             (+ (if mark (vector-ref mark 1) 0) (length (vector-ref settled 1)))
+                             (vector-ref settled 2))
+                     mark)))
+        (else
           (let* ((line (vector-ref lines i))
                  (trimmed (str-trim line)))
             (cond
               ;; Blank line
               ((string=? trimmed "")
-               (loop (+ i 1) (cons "" acc)))
-              ;; Fenced code block ```lang, closed by a line of at least as many backticks
+               (go (+ i 1) (cons "" acc)))
+              ;; Fenced code block ```lang
               ((str-prefix? "```" (str-trim-left line))
                (let* ((tl (str-trim-left line))
                       (k (md-backtick-run tl))
                       (lang (str-trim (substring tl k))))
-                 (let scan ((j (+ i 1)) (cacc '()))
-                   (if (or (>= j n)
-                           (let ((c (str-trim (vector-ref lines j))))
-                             (and (>= (string-length c) k) (= (md-backtick-run c) (string-length c)))))
-                       (let* ((code-txt (str-join (reverse cacc) "\n"))
-                              (rendered (md-render-code-block lang code-txt inner))
-                              (next-i (if (< j n) (+ j 1) j))
-                              (sep (if (and (< next-i n) (not (string=? (str-trim (vector-ref lines next-i)) "")))
-                                       (list "") '())))
-                         (loop next-i (append (reverse sep) (reverse rendered) acc)))
-                       (scan (+ j 1) (cons (vector-ref lines j) cacc))))))
+                 (go (+ i 1) (append (reverse (md-code-top lang inner)) acc)
+                     (vector k (code-styler lang) (make-code-state) #f))))
               ;; Heading
               ((md-heading-parse line)
                => (lambda (h)
                     (let* ((styled (string-append (theme-fg 'dim (string-append (make-string (car h) #\#) " "))
                                                   (theme-fg 'accent (theme-bold (render-inline-md (cdr h))))))
                            (wrapped (cc-wrap-prose styled inner)))
-                      (loop (+ i 1) (append (reverse wrapped) acc)))))
+                      (go (+ i 1) (append (reverse wrapped) acc)))))
               ;; Horizontal rule
               ((md-hr-line? line)
-               (loop (+ i 1) (cons (string-append CC-SKIP (theme-fg 'dim (str-repeat "─" inner))) acc)))
+               (go (+ i 1) (cons (string-append CC-SKIP (theme-fg 'dim (str-repeat "─" inner))) acc)))
               ;; Box-drawn Markdown table (GFM: separator column count must match header)
               ((and (str-contains? line "|")
                     (< (+ i 1) n)
@@ -1795,7 +1817,7 @@
                                  (str-contains? (vector-ref lines j) "|"))
                             (scan (+ j 1) (cons (md-split-table-row (vector-ref lines j)) bacc))
                             (let ((rendered (md-render-table hdr aligns (reverse bacc) inner)))
-                              (loop j (append (reverse rendered) acc))))))))
+                              (go j (append (reverse rendered) acc))))))))
               ;; Blockquote > ...
               ((md-quote-line? line)
                (let scan ((j i) (qacc '()))
@@ -1812,7 +1834,7 @@
                                                  (string-append (theme-fg 'dim "┃ ") ql)
                                                  (string-append bar (theme-fg 'comment ql))))
                                            inner-q)))
-                       (loop j (append (reverse prefixed) acc))))))
+                       (go j (append (reverse prefixed) acc))))))
               ;; Greentext >... or a reply <..., coloured again after each inline span that resets the
               ;; colour. A line with < and > is not a reply: it is a tag, a comment or a <link>.
               ((or (and (str-prefix? ">" trimmed) 'success)
@@ -1822,7 +1844,7 @@
                => (lambda (slot)
                     (let ((styled (theme-fg slot (str-replace-all (render-inline-md line) "\x1b[39m"
                                                                   (theme-code slot #f)))))
-                      (loop (+ i 1) (append (reverse (cc-wrap-prose styled inner)) acc)))))
+                      (go (+ i 1) (append (reverse (cc-wrap-prose styled inner)) acc)))))
               ;; List item
               ((md-list-prefix line)
                => (lambda (lp)
@@ -1847,13 +1869,13 @@
                                                (body (substring r (string-length wmark))))
                                           (rloop (cdr rs) #f
                                                  (cons (string-append wmark hang body) racc)))))))))
-                      (loop (+ i 1) (append (reverse rows) acc)))))
+                      (go (+ i 1) (append (reverse rows) acc)))))
               ;; An image on a line of its own
               ((md-image-line trimmed)
                => (lambda (img)
-                    (loop (+ i 1) (append (reverse (image-rows (car img) (cdr img) inner)) acc))))
+                    (go (+ i 1) (append (reverse (image-rows (car img) (cdr img) inner)) acc))))
               ;; Normal paragraph (collect consecutive non-block lines; preserve explicit line breaks)
               (else
                (let* ((styled (theme-fg 'text (render-inline-md line)))
                       (wrapped (cc-wrap-prose styled inner)))
-                 (loop (+ i 1) (append (reverse wrapped) acc))))))))))
+                 (go (+ i 1) (append (reverse wrapped) acc)))))))))))

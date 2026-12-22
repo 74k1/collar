@@ -50,6 +50,8 @@
     (set! *prices-asked* (now-epoch))
     tmp))
 
+(define long-command (string-append "printf %s '" (make-string 400000 #\x) "' | wc -c; exit 3"))
+
 ;; The rows of a command as the transcript draws them, after the blank row before a part.
 (define (tool-rows item mode)
   (receive (rows handles) (tool-item-rows item mode 60 0)
@@ -354,6 +356,25 @@
 (define (col-of lines r needle)
   (let ((plain (strip-terminal-sequences (list-ref lines r))))
     (visible-width (substring plain 0 (str-index-of plain needle)))))
+
+;; An answer that grows is drawn from its last mark on, with the rows a full draw gives.
+(let ((md (str-join
+           '("# Title" "" "A paragraph with **bold** and `code` that is long enough to wrap at this width." ""
+             "- one" "- two" "" "```sh" "echo 'open" "still open'" "```" "after" "" "| A | B |" "| --- | --- |"
+             "| 1 | 2 |" "| 3 | 4 |" "" "> quoted" "> more" "" "```" "never closed" "" "last")
+           "\n")))
+  (let loop ((i 1) (mark #f) (kept '()) (bad '()))
+    (if (> i (string-length md))
+        (check-equal "a growing answer draws the rows of a full draw" bad '())
+        (let ((text (substring md 0 i)))
+          (receive (rows next) (markdown-rows text 40 2 mark)
+            (let* ((before (if mark (vector-ref mark 1) 0))
+                   (all (append (take kept before) rows)))
+              (loop (+ i 3) next all
+                    (if (equal? all (render-markdown text 40 2)) bad (cons i bad)))))))))
+
+(check-equal "rows after the terminal scrolled up" (screen-scrolled (vector "a" "b" "c" "d") 1 3) (vector "b" "c" #f "d"))
+(check-equal "and down" (screen-scrolled (vector "a" "b" "c" "d") -1 3) (vector #f "a" "b" "d"))
 
 ;; Table alignment & compact rules
 (let* ((ls (map (lambda (l) (str-trim-right (strip-terminal-sequences l)))
@@ -2991,6 +3012,17 @@
         (check-true "of 5 MB, the log has both ends and says what it does not have"
                     (and (ends? log "y\nLAST\n") (str-contains? log " bytes were not kept]\n")
                          (< 1048576 (string-length log) 2200000)))))
+    (cond-expand
+      (linux
+       (let ((sj (shell-job-start! "t" "sh" long-command 10 '())))
+         (let wait () (unless (shell-job-pump! sj) (sleep-ms 5) (wait)))
+         (check-equal "a command larger than the Linux argument limit runs"
+                      (list (str-trim (shell-job-output-string sj)) (sj-exit-code sj)) '("400000" 3))))
+      (else))
+    (let ((sj (shell-job-start! "t" "/nonexistent/shell" "true" 10 '())))
+      (let wait () (unless (shell-job-pump! sj) (sleep-ms 5) (wait)))
+      (check-true "a shell that cannot start says why"
+                  (str-contains? (shell-job-output-string sj) "/nonexistent/shell: No such file")))
     (let ((sj (shell-job-start! "t" "sh" "(sleep 1 &); exit 3" 10 '())))
       (let wait () (unless (shell-job-pump! sj) (sleep-ms 20) (wait)))
       (check-equal "a command keeps its exit status while something it started holds its output"
@@ -3199,6 +3231,22 @@
                         (check-equal (format "no-tools omits tools for ~A" proto) (assoc "tools" req) #f))))
                 '(anthropic openai-chat openai-responses codex claude-code)))
 
+    ;; Sharing the encoded transcript must not change a provider's request.
+    (let ((path (make-pathname tmp "request.json"))
+          (user '(("role" . "user") ("content" . "one\nline")))
+          (reply '(("role" . "assistant") ("content" . "two"))))
+      (for-each
+       (lambda (proto)
+         (for-each
+          (lambda (items)
+            (let ((req (prov-build-request proto "m" "sys" items "bash" no-tools?: (zero? (vector-length items)))))
+              (prov-write-request! path proto req)
+              (let ((sent (json-parse (read-file-string path))))
+                (check-equal (format "~A request with ~A items" proto (vector-length items))
+                             (map (lambda (kv) (assoc (car kv) sent)) req) req))))
+          (list #() (vector user) (vector user reply) (vector user))))
+       '(anthropic openai-chat openai-responses codex)))
+
     ;; OSC-8 links + wrap safety + Kitty CSI keyboard decoder
     (let* ((md-link (render-inline-md "read [docs](https://example.com/guide)"))
            (wrapped (wrap-text-with-ansi (osc8-link "https://example.com/a/very/long/path" "clickable-very-long-label-text") 14)))
@@ -3256,15 +3304,13 @@
                   (str-contains? (strip-terminal-sequences (car (image-rows "" (string-append dir "/no.png") 60)))
                                  "(not found)"))
       (set! *terminal-images?* #t)
-      (set! *image-out* '())
-      (let ((rows (image-rows "plot" png 60)))
-        (check-equal "a 200x100 image is 5 rows and the path" (length rows) 6)
-        (check-equal "the image is sent and placed before the frame" (length *image-out*) 2))
-      (set! *image-out* '())
-      (image-rows "plot" png 60)
-      (check-equal "an image is sent once" *image-out* '())
-      (image-rows "plot" png 10)
-      (check-equal "a narrower answer places it again" (length *image-out*) 1)
+      (let ((screen (list->vector (image-rows "plot" png 60))))
+        (check-equal "a 200x100 image is 5 rows and the path" (vector-length screen) 6)
+        (check-equal "an image off the screen is not sent" (images-to-send (vector "text")) '())
+        (check-equal "the image is sent and placed before the frame" (length (images-to-send screen)) 2)
+        (check-equal "an image is sent once" (images-to-send screen) '()))
+      (check-equal "a narrower answer places it again"
+                   (length (images-to-send (list->vector (image-rows "plot" png 10)))) 1)
       (images-forget!)
       (set! *terminal-images?* seen)
       (delete-directory dir #t))
@@ -3699,7 +3745,7 @@
           (check-equal "and the file is written whole again"
                        (read-file-string (make-pathname d "tree.jsonl")) log))
         (let* ((doc (json->string `(("version" . 1) ("head" . 5) ("next_id" . 6)
-                                    ("nodes" . ,(list->vector (map tree-node->json (ss-tree-nodes ss)))))))
+                                    ("nodes" . ,(list->vector (map json-parse (filter (lambda (l) (str-prefix? "{" l)) (str-split-lines log))))))))
                (d (copy-session "old-tree" "tree.json" doc))
                (s3 (session-load! cfg d #f)))
           (check-equal "an old tree.json loads" (map tn-kind (ss-tree-nodes s3)) '(user tool assistant user assistant))
@@ -4014,6 +4060,11 @@
              (ss (session-load! cfg d #f)))
         (check-true "sessions-list includes session with truncated meta.json"
                     (and (assoc d listed) #t))
+        (check-equal "a directory without a session has none to continue"
+                     (let ((here (current-directory)))
+                       (change-directory "/")
+                       (let ((hit (session-find #t))) (change-directory here) hit))
+                     #f)
         (check-true "session-load! opens session with truncated meta.json and 0-byte tree.jsonl" (and ss #t))
         (when ss
           (check-equal "transcript content survives truncated meta.json"
@@ -4135,6 +4186,9 @@
           (write-file-atomic! auth-f "SECRET_AUTH_TOKEN\n" #o600)
           (check-true "session-sandbox-spec creates empty memory.md inode for Landlock"
                       (file-exists? mem))
+          (let ((sj (shell-job-start! "ll-long" "sh" long-command 5 '() spec)))
+            (let w ((n 0)) (unless (or (shell-job-pump! sj) (> n 200)) (sleep-ms 15) (w (+ n 1))))
+            (check-equal "a long command runs on a leash" (str-trim (shell-job-output-string sj)) "400000"))
           (let ((sj (shell-job-start!
                      "ll-mem" "sh"
                      (string-append "printf 'MEM_OK\\n' > '" mem "' && cat '" mem

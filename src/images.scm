@@ -115,19 +115,23 @@
     (cons (max 1 (min max-cols (inexact->exact (round (* nc f)))))
           (max 1 (min max-rows (inexact->exact (round (* nr f))))))))
 
+;; What each row of image `id` begins with.
+(define (image-row-start id)
+  (string-append "\x1b[38;2;" (number->string (quotient id 65536)) ";"
+                 (number->string (modulo (quotient id 256) 256)) ";"
+                 (number->string (modulo id 256)) "m" (utf8-encode-cp #x10EEEE)))
+
 ;; The rows of cells that show image `id` as a box of cols x rows. The first cell of a
 ;; row names its row and column; the cells after it continue the row.
 (define (image-placeholder-rows id cols rows)
-  (let ((fg (string-append "\x1b[38;2;" (number->string (quotient id 65536)) ";"
-                           (number->string (modulo (quotient id 256) 256)) ";"
-                           (number->string (modulo id 256)) "m"))
+  (let ((start (image-row-start id))
         (cell (utf8-encode-cp #x10EEEE))
         (col0 (utf8-encode-cp (vector-ref *placeholder-marks* 0))))
     (let loop ((r (- rows 1)) (acc '()))
       (if (< r 0)
           acc
           (loop (- r 1)
-                (cons (string-append fg cell (utf8-encode-cp (vector-ref *placeholder-marks* r)) col0
+                (cons (string-append start (utf8-encode-cp (vector-ref *placeholder-marks* r)) col0
                                      (str-repeat cell (- cols 1)) "\x1b[39m")
                       acc))))))
 

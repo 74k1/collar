@@ -687,6 +687,50 @@
                                       on-text on-thinking #f
                                       rwfd '() (make-claude-state shell-name overage-path)))))))))))
 
+;;; The items of the transcript are kept encoded (bytes.h), as transcript.json holds them.
+;;; Items are immutable. Reuse the common prefix on disk and on the wire.
+(define *encoded-items* (vector))
+(define *encoded-ends* (vector))         ; where each of them ends
+
+(define (items-encode! items)
+  (let* ((n (vector-length items))
+         (known (min n (vector-length *encoded-items*)))
+         (keep (let loop ((i 0))
+                 (if (and (< i known) (eq? (vector-ref items i) (vector-ref *encoded-items* i)))
+                     (loop (+ i 1))
+                     i)))
+         (base (if (= keep 0) 0 (vector-ref *encoded-ends* (- keep 1))))
+         (ends (make-vector n 0))
+         (start (out-length)))
+    (do ((i 0 (+ i 1))) ((= i keep))
+      (vector-set! ends i (vector-ref *encoded-ends* i)))
+    (do ((i keep (+ i 1))) ((= i n))
+      (json-add-element! (vector-ref items i) i #t 2)
+      (vector-set! ends i (+ base (- (out-length) start))))
+    (items-replace-tail! base start)
+    (set! *encoded-items* items)
+    (set! *encoded-ends* ends)))
+
+;; Write the message array last so the file and the request share the encoded items.
+;; Only Anthropic carries the system prompt outside the array.
+(define (prov-write-request! path proto req)
+  (let* ((key (if (memq proto '(codex openai-responses)) "input" "messages"))
+         (field (assoc key req))
+         (messages (cdr field))
+         (system? (not (eq? proto 'anthropic)))
+         (items (if system? (subvector messages 1 (vector-length messages)) messages))
+         (start (out-length)))
+    (items-encode! items)
+    (out-add! "{")
+    (json-add-fields! (filter (lambda (p) (not (eq? p field))) req) #f 1)
+    (out-add! ",")
+    (out-add-json-string! key)
+    (out-add! ":[")
+    (when system?
+      (json-add! (vector-ref messages 0) #f 2)
+      (unless (zero? (vector-length items)) (out-add! ",")))
+    (write-items-atomic! path (out-take! start) "]}" #o600)))
+
 ;; Spawn non-blocking streaming request (curl SSE or Claude Code CLI).
 (define (prov-start-stream! proto base-url api-key req-obj work-dir
                             #!key (on-text #f) (on-thinking #f) (extra-headers '()))
@@ -731,9 +775,8 @@
                auth-hdr
                extra-hdr-str
                "write-out = \"\\n__COLLAR_HTTP_STATUS__:%{http_code}\\n\"\n"))
-             (body-json (json->string req-obj))
              (curl-bin (or (get-environment-variable "COLLAR_CURL") (sys-default-curl))))
-        (write-file-atomic! req-path body-json #o600)
+        (prov-write-request! req-path proto req-obj)
         (write-file-atomic! cfg-path cfg-text #o600)
         (let ((proc (proc-spawn
                      (list curl-bin "-sS" "-N" "--no-buffer"
@@ -1279,20 +1322,16 @@
             ((string=? chunk "")
              #f)
             (else
-             (let* ((combined (string-append (ps-line-buf ps) chunk))
-                    (len (string-length combined)))
-               (let scan ((start 0) (i 0))
-                 (cond
-                   ((ps-done? ps)
-                    (ps-line-buf-set! ps ""))
-                   ((>= i len)
-                    (ps-line-buf-set! ps (substring combined start len)))
-                   ((char=? (string-ref combined i) #\newline)
-                    (ps-process-sse-line! ps (substring combined start i))
-                    (if (ps-done? ps)
-                        (ps-line-buf-set! ps "")
-                        (scan (+ i 1) (+ i 1))))
-                   (else (scan start (+ i 1))))))
+             (let* ((before (ps-line-buf ps))
+                    (combined (string-append before chunk)))
+               (let next ((start 0) (from (string-length before)))
+                 (let ((nl (and (not (ps-done? ps)) (str-index-of combined "\n" from))))
+                   (cond
+                     (nl
+                      (ps-process-sse-line! ps (substring combined start nl))
+                      (next (+ nl 1) (+ nl 1)))
+                     (else
+                      (ps-line-buf-set! ps (if (ps-done? ps) "" (substring combined start))))))))
              (loop))))))))
 
 ;; Extract finalized result from completed prov-stream.

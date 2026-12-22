@@ -198,8 +198,16 @@
 ;;; Mutable native transcript.json + resource meter (Freehand Appendix B)
 ;;; ---------------------------------------------------------------------------
 
+;; Keep a node's items in memory until they have been appended to the log.
+(define-record-type tree-span
+  (make-tree-span path offset length)
+  tree-span?
+  (path span-path)
+  (offset span-offset)
+  (length span-length))
+
 (define-record-type tree-node
-  (make-tree-node id parent kind label text err? snapshot? proto ts items vcs-tree)
+  (make-tree-node id parent kind label text err? snapshot? proto ts items-at vcs-tree)
   tree-node?
   (id        tn-id)
   (parent    tn-parent)
@@ -210,13 +218,13 @@
   (snapshot? tn-snapshot?)
   (proto     tn-proto)
   (ts        tn-ts)
-  (items     tn-items)
+  (items-at  tn-items-at  tn-items-at-set!)
   (vcs-tree  tn-vcs-tree))
 
 (define-record-type session-state
   (make-session-state dir transcript-path proto model provider base-url api-key
                       extra-headers thinking
-                      shell-name start-ms turn-count items-vec last-hash prev-items-vec
+                      shell-name start-ms turn-count items-vec written? prev-items-vec
                       context-tokens total-in total-cached total-out total-cost
                       cmd-seq interactive? name named? created budget
                       forked-from tree-head tree-next-id tree-nodes tree-pending tree-edited? prev-tree-head
@@ -235,7 +243,7 @@
   (start-ms        ss-start-ms)
   (turn-count      ss-turn-count      ss-turn-count-set!)
   (items-vec       ss-items-vec       ss-items-vec-set!)
-  (last-hash       ss-last-hash       ss-last-hash-set!)
+  (written?        ss-written?        ss-written?-set!)
   (prev-items-vec  ss-prev-items-vec  ss-prev-items-vec-set!)
   (context-tokens  ss-context-tokens  ss-context-tokens-set!)
   (total-in        ss-total-in        ss-total-in-set!)
@@ -428,13 +436,16 @@
                          (string? (json-alist-ref it "role" #f))))
                       (loop (+ i 1)))))))))
 
-;; Write transcript.json atomically and record its hash.
+;; What stands before and after the items in transcript.json.
+(define *transcript-head* "{\n  \"items\": [")
+(define (transcript-foot items)
+  (if (= (vector-length items) 0) "]\n}\n" "\n  ]\n}\n"))
+
 (define (session-write-transcript! ss)
-  (let* ((doc `(("items" . ,(ss-items-vec ss))))
-         (json-str (string-append (json->pretty-string doc) "\n")))
-    (write-file-atomic! (ss-transcript-path ss) json-str #o600)
-    (ss-last-hash-set! ss (fnv1a-hash json-str))
-    (session-write-meta! ss)))
+  (items-encode! (ss-items-vec ss))
+  (write-items-atomic! (ss-transcript-path ss) *transcript-head* (transcript-foot (ss-items-vec ss)) #o600)
+  (ss-written?-set! ss #t)
+  (session-write-meta! ss))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Sessions are directories. transcript.json is the memory; meta.json is small
@@ -506,10 +517,11 @@
     (and (json-object? m) m)))
 
 (define (session-recover-items-from-tree dir default-proto)
-  (let* ((log (read-file-string (make-pathname dir "tree.jsonl")))
+  (let* ((path (make-pathname dir "tree.jsonl"))
+         (log (read-tree-index path))
          (old (make-pathname dir "tree.json"))
          (parsed (cond
-                   ((and log (> (string-length log) 0)) (tree-log-parse log default-proto))
+                   ((and log (> (string-length log) 0)) (tree-log-parse log path default-proto))
                    ((file-exists? old)
                     (let ((raw (read-file-string old)))
                       (and raw (> (string-length raw) 0) (tree-doc-parse raw default-proto))))
@@ -529,27 +541,27 @@
                           (directory root))
               (lambda (a b) (> (meta-int (cdr a) "updated" 0) (meta-int (cdr b) "updated" 0)))))))
 
-;; which: #t is the latest session of this directory (else the latest anywhere);
-;; a string is an id, the tail of an id, a name, or an absolute --session directory.
+;; which: #t is the latest session of this directory; a string is an id, the tail of an id,
+;; a name, or an absolute --session directory. #f when there is none.
 (define (session-find which)
   (let ((all (sessions-list)) (cwd (current-directory)))
     (cond
       ((and (string? which) (absolute-pathname? which) (session-dir? which)) which)
-      ((null? all) #f)
-      ((string? which)
-       (let ((hit (find (lambda (e)
-                          (let ((id (meta-str (cdr e) "id")) (nm (meta-str (cdr e) "name")))
-                            (or (string=? id which) (string=? nm which) (str-suffix? which id))))
-                        all)))
-         (and hit (car hit))))
       (else
-       (car (or (find (lambda (e) (string=? (meta-str (cdr e) "cwd") cwd)) all) (car all)))))))
+       (let ((hit (find (if (string? which)
+                            (lambda (e)
+                              (let ((id (meta-str (cdr e) "id")) (nm (meta-str (cdr e) "name")))
+                                (or (string=? id which) (string=? nm which) (str-suffix? which id))))
+                            (lambda (e) (string=? (meta-str (cdr e) "cwd") cwd)))
+                        all)))
+         (and hit (car hit)))))))
 
 ;; Open a stored session with the provider, model and base URL it last ran, unless the
 ;; command line named one. If the wire format changed since (another provider), the
 ;; transcript is converted the way a model switch does it. Truncated or empty state
-;; JSON degrades cleanly instead of failing.
-(define (session-load! cfg dir interactive?)
+;; JSON degrades cleanly instead of failing. show, if given, gets the session as soon as its
+;; conversation is known: the tree, which can be many times its size, is read after that.
+(define (session-load! cfg dir interactive? #!optional show)
   (and (session-dir? dir)
        (let* ((meta (or (session-read-meta dir) (session-fallback-meta dir)))
               (_ (let ((sp (meta-str meta "provider")) (sm (meta-str meta "model"))
@@ -593,6 +605,7 @@
              (ss-total-cached-set! ss (meta-int meta "cached" 0))
              (ss-total-out-set! ss (meta-int meta "out" 0))
              (ss-total-cost-set! ss (let ((v (json-alist-ref meta "usd" 0.0))) (if (number? v) (exact->inexact v) 0.0)))
+             (when show (show ss))
              (session-tree-load! ss)
              (session-refresh-endpoint! ss cfg)
              (session-write-transcript! ss)
@@ -641,7 +654,28 @@
 (define (tree-node-find nodes id)
   (find (lambda (n) (= (tn-id n) id)) nodes))
 
-(define (tree-node->json n)
+(define (tn-items n)
+  (let ((at (tn-items-at n)))
+    (if (vector? at)
+        at
+        (let ((items (json-parse (file-span (span-path at) (span-offset at) (span-length at)))))
+          (unless (vector? items) (error "tn-items: not an array" (tn-id n)))
+          items))))
+
+;; Return the log line and the range of its items array within that line.
+(define (tree-node-line n moved?)
+  (let ((start (out-length)))
+    (out-add! "{")
+    (json-add-fields! (tree-node-fields n) #f 1)
+    (when moved? (out-add! ",\"moved\":true"))
+    (out-add! ",\"items\":")
+    (let ((pos (out-length)))
+      (json-add! (tn-items n) #f 1)
+      (let ((len (- (out-length) pos)))
+        (out-add! "}\n")
+        (values (out-take! start) (- pos start) len)))))
+
+(define (tree-node-fields n)
   (append
    `(("id" . ,(tn-id n))
      ("parent" . ,(tn-parent n))
@@ -650,12 +684,12 @@
      ("err" . ,(if (tn-err? n) #t #f))
      ("snapshot" . ,(if (tn-snapshot? n) #t #f))
      ("proto" . ,(symbol->string (tn-proto n)))
-     ("ts" . ,(tn-ts n))
-     ("items" . ,(tn-items n)))
+     ("ts" . ,(tn-ts n)))
    (if (string? (tn-text n)) `(("text" . ,(tn-text n))) '())
    (if (vcs-id? (tn-vcs-tree n)) `(("tree" . ,(tn-vcs-tree n))) '())))
 
-(define (json->tree-node obj default-proto)
+;; path: the log, when obj is from its index (read-tree-index).
+(define (json->tree-node obj path default-proto)
   (and (json-object? obj)
        (let* ((id (json-alist-ref obj "id" #f))
               (parent (json-alist-ref obj "parent" #f))
@@ -666,13 +700,18 @@
               (snap? (eq? (json-alist-ref obj "snapshot" #f) #t))
               (proto-s (json-alist-ref obj "proto" #f))
               (ts (json-alist-ref obj "ts" 0))
-              (items (json-alist-ref obj "items" #f))
+              (items (let ((v (json-alist-ref obj "items" #f)))
+                       (if (and path (vector? v) (= (vector-length v) 2)
+                                (exact-integer? (vector-ref v 0)) (> (vector-ref v 0) 0)
+                                (exact-integer? (vector-ref v 1)) (>= (vector-ref v 1) 2))
+                           (make-tree-span path (vector-ref v 0) (vector-ref v 1))
+                           v)))
               (wt (json-alist-ref obj "tree" #f)))
          (and (integer? id) (> id 0)
               (integer? parent) (>= parent 0)
               (string? kind-s) (member kind-s '("user" "tool" "assistant" "edit"))
               (string? label)
-              (vector? items)
+              (or (vector? items) (tree-span? items))
               (make-tree-node id parent (string->symbol kind-s) label
                               (and (string? text) text)
                               err? snap?
@@ -684,28 +723,23 @@
                               (and (vcs-id? wt) wt))))))
 
 ;; Collect ancestor chain from root (or nearest snapshot when stop-at-snapshot? is #t) down to head-id.
-;; Returns list of tree-nodes in root->leaf order, or #f on broken/cyclic chain.
+;; Returns list of tree-nodes in root->leaf order, or #f on a broken chain. A node stands
+;; after its parent in the log, so one pass from the end meets them all.
 (define (tree-chain nodes head-id #!optional (stop-at-snapshot? #f))
-  (if (<= head-id 0)
-      '()
-      (let loop ((cur head-id) (seen '()) (acc '()) (steps 0))
-        (cond
-          ((= cur 0) acc)
-          ((or (> steps 10000) (memv cur seen)) #f)
-          (else
-           (let ((n (tree-node-find nodes cur)))
-             (if (not n)
-                 #f
-                 (let ((acc2 (cons n acc)))
-                   (if (and stop-at-snapshot? (tn-snapshot? n))
-                       acc2
-                       (loop (tn-parent n) (cons cur seen) acc2 (+ steps 1)))))))))))
+  (let loop ((ns (reverse nodes)) (cur head-id) (acc '()))
+    (cond
+      ((<= cur 0) acc)
+      ((null? ns) #f)
+      ((not (= (tn-id (car ns)) cur)) (loop (cdr ns) cur acc))
+      ((and stop-at-snapshot? (tn-snapshot? (car ns))) (cons (car ns) acc))
+      (else (loop (cdr ns) (tn-parent (car ns)) (cons (car ns) acc))))))
 
 ;; Reconstruct native items vector at `head-id`, or #f if the chain is broken.
 (define (tree-reconstruct-items nodes head-id)
   (let ((chain (tree-chain nodes head-id #t)))
     (and chain
-         (list->vector (append-map (lambda (n) (vector->list (tn-items n))) chain)))))
+         (handle-exceptions _ #f
+           (list->vector (append-map (lambda (n) (vector->list (tn-items n))) chain))))))
 
 (define (tree-item-text content)
   (cond
@@ -844,20 +878,17 @@
                (emit! 'edit (tree-one-line (or (and (string? role) role) (and (string? type) type) "item") 80)
                       #f #f (list it) (+ i 1)))))))))
 
-(define (tree-line obj moved?)
-  (string-append (json->string (if moved? (append obj '(("moved" . #t))) obj)) "\n"))
-
 (define (tree-head-line head moved?)
-  (tree-line `(("head" . ,head)) moved?))
+  (string-append (json->string `(("head" . ,head) ,@(if moved? '(("moved" . #t)) '()))) "\n"))
 
 ;; The whole log: each node, then a head line when the head is not the last node
 ;; or the conversation was moved.
 (define (tree-log-string nodes head moved?)
-  (call-with-output-string
-    (lambda (o)
-      (for-each (lambda (n) (display (tree-line (tree-node->json n) #f) o)) nodes)
-      (when (or moved? (not (= head (if (null? nodes) 0 (tn-id (last nodes))))))
-        (display (tree-head-line head moved?) o)))))
+  (string-append
+   (apply string-append (map (lambda (n) (receive (line offset len) (tree-node-line n #f) line)) nodes))
+   (if (or moved? (not (= head (if (null? nodes) 0 (tn-id (last nodes))))))
+       (tree-head-line head moved?)
+       "")))
 
 (define (session-tree-rewrite! ss)
   (handle-exceptions _ #f
@@ -865,6 +896,7 @@
                         (tree-log-string (ss-tree-nodes ss) (ss-tree-head ss) (ss-moved? ss))
                         #o600)))
 
+;; Returns where in the log the line begins, or #f.
 (define (session-tree-append! ss line)
   (handle-exceptions _ #f
     (file-append! (session-tree-path ss) line #o600)))
@@ -879,7 +911,10 @@
     (ss-tree-nodes-set! ss (append (ss-tree-nodes ss) (list node)))
     (ss-tree-head-set! ss id)
     (ss-tree-next-id-set! ss (+ id 1))
-    (session-tree-append! ss (tree-line (tree-node->json node) (ss-moved? ss)))
+    (receive (line offset len) (tree-node-line node (ss-moved? ss))
+      (let ((at (session-tree-append! ss line)))
+        (when at
+          (tn-items-at-set! node (make-tree-span (session-tree-path ss) (+ at offset) len)))))
     id))
 
 ;; Nearest Git tree snapshot for `node`: for a 'user node, its own pre-turn snapshot;
@@ -895,11 +930,10 @@
                           ((tn-vcs-tree (car rs)) => identity)
                           (else (loop (cdr rs))))))))))
 
-;; tree.jsonl text replayed: #(nodes head moved? whole?), or #f if a complete line
-;; is neither a node nor a head line, or there is no node. A last line without its
-;; newline is an append that did not finish: it is dropped, and whole? is #f so the
-;; loader writes the file again.
-(define (tree-log-parse s default-proto)
+;; The index of tree.jsonl at path replayed: #(nodes head moved? torn), or #f if a complete
+;; line is neither a node nor a head line, or there is no node. A last line without its
+;; newline is an append that did not finish: it is dropped, and torn is how long it is.
+(define (tree-log-parse s path default-proto)
   (let* ((len (string-length s))
          (cut (let loop ((i (- len 1)))
                 (cond ((< i 0) 0)
@@ -909,20 +943,20 @@
                (nodes '()) (head 0) (moved? #f))
       (cond
         ((null? lines)
-         (and (pair? nodes) (vector (reverse nodes) head moved? (= cut len))))
+         (and (pair? nodes) (vector (reverse nodes) head moved? (- len cut))))
         ((string=? (car lines) "") (loop (cdr lines) nodes head moved?))
         (else
          (let* ((o (json-parse-safe (car lines)))
                 (obj? (json-object? o))
                 (h (and obj? (not (json-alist-ref o "id" #f)) (json-alist-ref o "head" #f)))
-                (n (and obj? (not h) (json->tree-node o default-proto)))
+                (n (and obj? (not h) (json->tree-node o path default-proto)))
                 (m (and obj? (eq? (json-alist-ref o "moved" #f) #t))))
            (cond (n (loop (cdr lines) (cons n nodes) (tn-id n) m))
                  ((and (integer? h) (>= h 0)) (loop (cdr lines) nodes h m))
                  (else #f))))))))
 
-;; tree.json, the format before tree.jsonl, as tree-log-parse answers. whole? is
-;; #f, so the loader writes it as tree.jsonl.
+;; tree.json, the format before tree.jsonl, as tree-log-parse answers, with #f for torn: the
+;; loader writes it as tree.jsonl.
 (define (tree-doc-parse raw default-proto)
   (let ((parsed (json-parse-safe raw)))
     (and (json-object? parsed)
@@ -931,7 +965,7 @@
          (>= (json-alist-ref parsed "head" -1) 0)
          (vector? (json-alist-ref parsed "nodes" #f))
          (let* ((raw-nodes (vector->list (json-alist-ref parsed "nodes" #())))
-                (nodes (filter-map (lambda (o) (json->tree-node o default-proto)) raw-nodes)))
+                (nodes (filter-map (lambda (o) (json->tree-node o #f default-proto)) raw-nodes)))
            (and (= (length nodes) (length raw-nodes))
                 (vector nodes (json-alist-ref parsed "head" 0)
                         (eq? (json-alist-ref parsed "moved" #f) #t) #f))))))
@@ -945,19 +979,21 @@
 
 (define (session-tree-load! ss)
   (let* ((old (make-pathname (ss-dir ss) "tree.json"))
-         (log (read-file-string (session-tree-path ss)))
+         (path (session-tree-path ss))
+         (log (read-tree-index path))
          (parsed (if log
-                     (tree-log-parse log (ss-proto ss))
+                     (tree-log-parse log path (ss-proto ss))
                      (let ((raw (read-file-string old)))
                        (and raw (tree-doc-parse raw (ss-proto ss))))))
          (recon (and parsed (tree-reconstruct-items (vector-ref parsed 0) (vector-ref parsed 1)))))
     (if recon
-        (let ((nodes (vector-ref parsed 0)))
+        (let ((nodes (vector-ref parsed 0)) (torn (vector-ref parsed 3)))
           (ss-tree-nodes-set! ss nodes)
           (ss-tree-head-set! ss (vector-ref parsed 1))
           (ss-tree-next-id-set! ss (+ 1 (list-max (map tn-id nodes) 0)))
           (ss-moved?-set! ss (vector-ref parsed 2))
-          (unless (vector-ref parsed 3) (session-tree-rewrite! ss))
+          (cond ((not torn) (session-tree-rewrite! ss))
+                ((> torn 0) (file-truncate path (- (file-size path) torn))))
           (unless (equal? recon (ss-items-vec ss))
             (session-tree-push! ss 'edit "transcript edited" #f #f #t (ss-items-vec ss))))
         (session-tree-synthesize! ss))
@@ -1163,9 +1199,11 @@
 ;; at every other time. A request that is rejected with HTTP 400 goes back to it, once;
 ;; a rejection with no edit pending is the provider's answer and is reported as that.
 (define (session-check-transcript-edit! ss)
-  (let* ((raw (read-file-string (ss-transcript-path ss)))
-         (hash (and raw (fnv1a-hash raw))))
-    (if (or (not raw) (equal? hash (ss-last-hash ss)))
+  (items-encode! (ss-items-vec ss))
+  (let ((raw (and (not (items-file-same? (ss-transcript-path ss) *transcript-head*
+                                         (transcript-foot (ss-items-vec ss))))
+                  (read-file-string (ss-transcript-path ss)))))
+    (if (not raw)
         #f
         (let* ((parsed (json-parse-safe raw))
                (candidate (if (json-object? parsed) (json-alist-ref parsed "items" #f) parsed)))
@@ -1175,7 +1213,7 @@
                   (ss-prev-items-vec-set! ss (ss-items-vec ss))
                   (ss-prev-tree-head-set! ss (ss-tree-head ss)))
                 (ss-items-vec-set! ss candidate)
-                (ss-last-hash-set! ss hash)
+                (session-write-transcript! ss)     ; in the form the next check compares with
                 (if (ss-tree-pending ss)
                     (ss-tree-edited?-set! ss #t)
                     (session-tree-push! ss 'edit "transcript edited" #f #f #t candidate))
@@ -1575,11 +1613,12 @@
 (define (agent-run-headless! cfg prompt)
   (let* ((ephemeral? (and (cfg-ephemeral? cfg) (not (cfg-session-dir cfg)) (not (cfg-resume cfg))))
          (asked (cfg-thinking cfg))
-         (ss (if (cfg-resume cfg)
-                 (let ((dir (session-find (if (string? (cfg-resume cfg)) (cfg-resume cfg) #t))))
-                   (or (and dir (session-load! cfg dir #f))
-                       (begin (fprintf (current-error-port) "collar: no session to continue\n") (exit 1))))
-                 (session-create! cfg #f))))
+         (dir (and (cfg-resume cfg) (session-find (cfg-resume cfg))))
+         (ss (cond ((and dir (session-load! cfg dir #f)))
+                   ((string? (cfg-resume cfg))
+                    (fprintf (current-error-port) "collar: no session matches ~a\n" (cfg-resume cfg))
+                    (exit 1))
+                   (else (session-create! cfg #f)))))
     (when (and asked (not (equal? asked (ss-thinking ss))))
       (fprintf (current-error-port) "collar: ~a has no thinking level ~a; it has: ~a\n"
                (ss-model ss) asked

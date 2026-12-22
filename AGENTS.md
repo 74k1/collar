@@ -4,9 +4,10 @@
 
 ## Architecture & Module Layout
 
-All modules are whole-program `include`d from [src/main.scm](src/main.scm) into a single static native ELF binary (`csc -O3 -d0 -no-trace -static`) linking only `libc`, `libm`, and `libdl`:
+All modules are whole-program `include`d from [src/main.scm](src/main.scm) into a single static native ELF binary (`csc -block -inline -specialize -d0 -no-trace`, linked `-static-pie`; do not add `-O3`, see [Makefile](Makefile)):
 
 - `src/sys.scm` — Audited POSIX/TTY/poll(2)/process-group/`SIGWINCH`/wcwidth/SHA-256/loopback-socket/FIFO/Landlock C FFI, the detached-job supervisor, and async-signal-safe VT restoration.
+- `src/bytes.h` — Text kept outside the Scheme heap: the encoded transcript, JSON strings, terminal-safe text, and the offset index of `tree.jsonl`.
 - `src/text.scm` — Zero-egg list/hash helpers, UTF-8, `visible-width`, ANSI/SGR + OSC-8 hyperlink slicing & wrapping, Base64/Base64url, URL encoding, RFC 8259 JSON parser/encoder.
 - `src/config.scm` — Layered S-expression config (Nix `COLLAR_DECLARED_CONFIG` → `~/.config/collar/config.sexp` → env → CLI), lazy in-memory secret loading (never exported into child env), lazy `AGENTS.md` discovery, budget/leash/VT settings, the shell collar was started from, and the Freehand system prompt.
 - `src/auth.scm` — `/login` & `/logout` credential store (`0600` `~/.local/state/collar/auth.sexp`), PKCE OAuth (`openrouter`, `codex`), `claude` CLI auth (`claude-code`), token refresh, and live model catalog discovery.
@@ -32,7 +33,7 @@ All modules are whole-program `include`d from [src/main.scm](src/main.scm) into 
 ## Hard Invariants
 
 1. **Zero external CHICKEN eggs**: Use only CHICKEN 5 core units and standard POSIX C FFI. Keep `Makefile` and `nix/collar.nix` dependency-free.
-2. **Cold startup (~3–5ms)**: Never spawn subprocesses, make network calls, read secret files, read `auth.sexp`, or scan `AGENTS.md` before frame 0 paints.
+2. **Cold startup (under 5 ms)**: Never spawn subprocesses, make network calls, read secret files, read `auth.sexp`, or scan `AGENTS.md` before frame 0 paints. A resumed session paints its last screen first and reads the rest after it.
 3. **Freehand purity**: Expose strictly **one** shell tool (the shell collar was started from, swappable via `--shell`) to the LLM. Anything else the model can do is a program on that shell (`collar secret`, `collar bg`, ...), never a second tool. Do not add MCP client machinery, a skill framework, or harness mode states.
 4. **OpenBSD/IBM engineering discipline**: Check every syscall return value, bound buffers, fail closed on malformed inputs, never pass secrets on command lines or into the Nix store, write state/secrets atomically with `0600` inside `0700` dirs, prefer flat simple code (YAGNI).
 5. **TTY safety**: Any fatal path in interactive mode must restore raw termios and leave alt-screen before printing diagnostics.

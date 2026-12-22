@@ -103,11 +103,22 @@
   (ts-follow-end?-set! ts #t)
   (ts-dirty?-set! ts #t))
 
-(define (tui-resume! ts dir)
-  (let ((ss (handle-exceptions _ #f (session-load! (ts-cfg ts) dir #t))))
-    (if (not ss)
-        (tui-append-item! ts (vector 'notice "Could not open that session." #t))
-        (tui-install-session! ts ss))))
+(define (tui-resume! ts dir #!optional paint)
+  ;; At startup, draw the conversation before loading the tree. Inside the TUI,
+  ;; keep the current session until the new one has loaded successfully.
+  (let ((shown #f))
+    (define (preview ss)
+      (set! shown (ss-items-vec ss))
+      (tui-install-session! ts ss)
+      (paint))
+    (let ((ss (handle-exceptions _ #f (session-load! (ts-cfg ts) dir #t (and paint preview)))))
+      (cond ((not ss)
+             (when shown
+               (ts-session-set! ts #f)
+               (ts-items-set! ts '()))
+             (tui-append-item! ts (vector 'notice "Could not open that session." #t)))
+            ((not (eq? shown (ss-items-vec ss))) (tui-install-session! ts ss))
+            (else (ts-dirty?-set! ts #t))))))
 
 (define (tui-fork-from-dir! ts orig-dir)
   (let ((ss (handle-exceptions _ #f (session-fork-from-dir! (ts-cfg ts) orig-dir #t))))

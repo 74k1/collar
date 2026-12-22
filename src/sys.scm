@@ -16,6 +16,7 @@
         (chicken port)
         (chicken io)
         (chicken file)
+        (only (chicken file posix) file-size set-file-position!)
         (chicken pathname)
         (srfi 4))
 
@@ -36,6 +37,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -44,6 +46,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <wchar.h>
+#include \"bytes.h\"
 #ifdef __linux__
 #include <sys/prctl.h>
 #include <sys/syscall.h>
@@ -491,6 +494,8 @@ static int collar_landlock_supported(void) {
 #endif
 }
 
+static int collar_write_all(int fd, const char *p, size_t n);
+
 /* Spawn child in its own process group.
  * argv_blob: NUL-separated strings, argc entries.
  * env_blob:  NUL-separated KEY=VAL strings, envc entries.
@@ -588,7 +593,24 @@ static int collar_proc_spawn_ex(const char *argv_blob, int argv_len, int argc,
             dprintf(STDERR_FILENO, \"collar: leash: Landlock cannot confine this command, so it did not run\\n\");
             _exit(126);
         }
+#ifdef __linux__
+        /* Linux limits an argument to 32 pages. Pass long commands as scripts. */
+        char script[32];
+        if (argc > 2 && strcmp(argv[argc - 2], \"-c\") == 0 && strlen(argv[argc - 1]) >= 128 * 1024) {
+            int fd = (int)syscall(SYS_memfd_create, \"command\", 0);
+            if (fd < 0 || collar_write_all(fd, argv[argc - 1], strlen(argv[argc - 1])) < 0 ||
+                lseek(fd, 0, SEEK_SET) < 0) {
+                dprintf(STDERR_FILENO, \"collar: cannot prepare script: %s\\n\", strerror(errno));
+                _exit(126);
+            }
+            int n = snprintf(script, sizeof(script), \"/dev/fd/%d\", fd);
+            if (n < 0 || (size_t)n >= sizeof(script)) _exit(126);
+            argv[argc - 2] = script;
+            argv[argc - 1] = NULL;
+        }
+#endif
         execvp(argv[0], argv);
+        dprintf(STDERR_FILENO, \"collar: %s: %s\\n\", argv[0], strerror(errno));
         _exit(127);
     }
 
@@ -663,40 +685,43 @@ static double collar_file_mtime_ms(const char *path) {
 #endif
 }
 
-static int collar_write_atomic(const char *path, const char *data, int len, int mode) {
+static int collar_write_all(int fd, const char *p, size_t n) {
+    while (n > 0) {
+        ssize_t w = write(fd, p, n);
+        if (w > 0) { p += w; n -= (size_t)w; }
+        else if (w < 0 && errno == EINTR) continue;
+        else return -1;
+    }
+    return 0;
+}
+
+/* Replace the file at path by head, the encoded items when with_items, and foot. */
+static int collar_write_atomic(const char *path, const char *head, long head_len, int with_items,
+                               const char *foot, long foot_len, int mode) {
     size_t plen = strlen(path);
     char *tmp = (char *)malloc(plen + 16);
     if (!tmp) return -1;
     snprintf(tmp, plen + 16, \"%s.tmp.XXXXXX\", path);
     int fd = mkstemp(tmp);
     if (fd < 0) { free(tmp); return -1; }
-    if (fchmod(fd, (mode_t)mode) < 0) {
-        close(fd); unlink(tmp); free(tmp); return -1;
-    }
-    int off = 0;
-    while (off < len) {
-        ssize_t n = write(fd, data + off, (size_t)(len - off));
-        if (n > 0) off += (int)n;
-        else if (n < 0 && errno == EINTR) continue;
-        else { close(fd); unlink(tmp); free(tmp); return -1; }
-    }
-    if (close(fd) < 0) { unlink(tmp); free(tmp); return -1; }
-    if (rename(tmp, path) < 0) { unlink(tmp); free(tmp); return -1; }
+    int rc = fchmod(fd, (mode_t)mode);
+    if (rc == 0) rc = collar_write_all(fd, head, (size_t)head_len);
+    if (rc == 0 && with_items) rc = collar_write_all(fd, collar_items.p, collar_items.len);
+    if (rc == 0) rc = collar_write_all(fd, foot, (size_t)foot_len);
+    if (close(fd) < 0) rc = -1;
+    if (rc == 0) rc = rename(tmp, path);
+    if (rc < 0) unlink(tmp);
     free(tmp);
-    return 0;
+    return rc < 0 ? -1 : 0;
 }
 
-static int collar_append_file(const char *path, const char *data, int len, int mode) {
+/* Returns where in the file the data begins, or -1. */
+static long collar_append_file(const char *path, const char *data, long len, int mode) {
     int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, (mode_t)mode);
     if (fd < 0) return -1;
-    int off = 0;
-    while (off < len) {
-        ssize_t n = write(fd, data + off, (size_t)(len - off));
-        if (n > 0) off += (int)n;
-        else if (n < 0 && errno == EINTR) continue;
-        else { close(fd); return -1; }
-    }
-    return close(fd) < 0 ? -1 : 0;
+    off_t end = collar_write_all(fd, data, (size_t)len) == 0 ? lseek(fd, 0, SEEK_CUR) : -1;
+    if (close(fd) < 0 || end < len) return -1;
+    return (long)end - len;
 }
 
 static int collar_mkdir_p(const char *path, int mode) {
@@ -812,22 +837,7 @@ static int collar_visible_width(const char *s, int len) {
             w++;
             i++;
         } else if (b == 0x1b && i + 1 < len) {
-            unsigned char c1 = u[i + 1];
-            if (c1 == '[') {
-                int j = i + 2;
-                while (j < len && !(u[j] >= 0x40 && u[j] <= 0x7e)) j++;
-                i = (j < len) ? (j + 1) : len;
-            } else if (c1 == ']' || c1 == '_') {
-                int j = i + 2;
-                while (j < len) {
-                    if (u[j] == 0x07) { j++; break; }
-                    if (u[j] == 0x1b && j + 1 < len && u[j + 1] == 0x5c) { j += 2; break; }
-                    j++;
-                }
-                i = j;
-            } else {
-                i += 2;
-            }
+            i = collar_sequence_end(u, i, len);
         } else if (b < 0x80) {
             i++;
         } else {
@@ -1595,25 +1605,110 @@ static const char *COLLAR_VERSION_fn(void) { return COLLAR_VERSION; }
 (define (mkdir-p-mode! path mode)
   (= 0 ((foreign-lambda int "collar_mkdir_p" c-string int) path mode)))
 
+(define write-atomic
+  (foreign-lambda int "collar_write_atomic" nonnull-c-string scheme-pointer long bool scheme-pointer long int))
+
 (define (write-file-atomic! path content #!optional (mode #o644))
-  (let ((rc ((foreign-lambda int "collar_write_atomic" c-string scheme-pointer int int)
-             path content (string-length content) mode)))
+  (let ((rc (write-atomic path content (string-length content) #f "" 0 mode)))
     (unless (= rc 0)
       (error "write-file-atomic!: failed" path))))
 
+;; Returns where in the file the content begins.
 (define (file-append! path content #!optional (mode #o600))
-  (let ((rc ((foreign-lambda int "collar_append_file" c-string scheme-pointer int int)
+  (let ((at ((foreign-lambda long "collar_append_file" nonnull-c-string scheme-pointer long int)
              path content (string-length content) mode)))
-    (unless (= rc 0)
-      (error "file-append!: failed" path))))
+    (if (< at 0)
+        (error "file-append!: failed" path)
+        at)))
 
 (define (read-file-string path)
-  (if (not (file-exists? path))
-      #f
-      (call-with-input-file path
-        (lambda (p)
-          (let ((s (read-string #f p)))
-            (if (eof-object? s) "" s))))))
+  (and (file-exists? path)
+       (call-with-input-file path
+         (lambda (p)
+           (let* ((size (file-size p)) (s (read-string size p)))
+             (unless (and (string? s) (= size (string-length s)))
+               (error "read-file-string: short read" path))
+             s)))))
+
+;; The log of a session tree without the items of its nodes: each is [offset,length], which
+;; file-span reads. #f when there is no such file.
+(define (read-tree-index path)
+  (let* ((start (out-length))
+         (rc ((foreign-lambda int "collar_out_add_tree_index" nonnull-c-string) path)))
+    (cond ((= rc 0) (out-take! start))
+          ((= rc -2) #f)
+          (else (error "read-tree-index: failed" path)))))
+
+(define (file-span path offset length)
+  (call-with-input-file path
+    (lambda (p)
+      (unless (<= 0 offset (+ offset length) (file-size p))
+        (error "file-span: invalid range" path))
+      (set-file-position! p offset)
+      (let ((s (read-string length p)))
+        (unless (= (string-length s) length) (error "file-span: short read" path))
+        s))))
+
+;;; Text outside the Scheme heap (bytes.h). What is under construction is a stack: take
+;;; what you added, from the length there was before.
+
+(define out-length
+  (foreign-lambda* long () "C_return((long)collar_out.len);"))
+
+;; What a command printed, made safe to draw (bytes.h).
+(define (display-safe-text s)
+  (let ((start (out-length)))
+    ((foreign-lambda void "collar_out_add_safe_text" scheme-pointer int) s (string-length s))
+    (out-take! start)))
+
+;; The end of the escape sequence at str[i], or #f.
+(define (ansi-seq-end str i)
+  (let ((end ((foreign-lambda int "collar_sequence_end" scheme-pointer int int) str i (string-length str))))
+    (and (> end 0) end)))
+
+(define (out-add! str)
+  ((foreign-lambda* void ((scheme-object s) (long n)) "collar_bytes_add(&collar_out, C_c_string(s), (size_t)n);")
+   str (string-length str)))
+
+(define (out-add-char! c #!optional (times 1))
+  ((foreign-lambda* void ((char c) (int times)) "collar_bytes_add_char(&collar_out, c, (size_t)times);")
+   c times))
+
+(define (out-add-json-string! str)
+  ((foreign-lambda* void ((scheme-object s) (long n))
+     "collar_json_add_string((const unsigned char *)C_c_string(s), (size_t)n);")
+   str (string-length str)))
+
+(define (out-take! start)
+  (let ((str (make-string (- (out-length) start))))
+    ((foreign-lambda* void ((scheme-object s) (long start))
+       "size_t n = collar_out.len - (size_t)start;
+        if (n > 0) memcpy(C_c_string(s), collar_out.p + start, n);
+        collar_out.len = (size_t)start;")
+     str start)
+    str))
+
+;; The end of the string starting just after the opening quote, or -1.
+(define json-string-end
+  (foreign-lambda long "collar_json_string_end" scheme-pointer size_t size_t))
+
+;;; The encoded items of the transcript
+
+;; Keep the first n bytes, and add what was put under construction since start.
+(define items-replace-tail!
+  (foreign-lambda* void ((long n) (long start))
+    "collar_items.len = (size_t)n;
+     if (collar_out.len > (size_t)start)
+         collar_bytes_add(&collar_items, collar_out.p + start, collar_out.len - (size_t)start);
+     collar_out.len = (size_t)start;"))
+
+(define (write-items-atomic! path head foot mode)
+  (unless (zero? (write-atomic path head (string-length head) #t foot (string-length foot) mode))
+    (error "write-items-atomic!: failed" path)))
+
+(define (items-file-same? path head foot)
+  ((foreign-lambda bool "collar_items_file_same" nonnull-c-string scheme-pointer size_t scheme-pointer size_t)
+   path head (string-length head) foot (string-length foot)))
 
 ;; Requests from a child must be bounded regular files, never symlinks or FIFOs.
 (define (read-request-file path limit)
@@ -1803,35 +1898,12 @@ static const char *COLLAR_VERSION_fn(void) { return COLLAR_VERSION; }
      const char *p = memmem(h + start, slen - start, C_c_string(sub), nlen);
      C_return(p ? p - h : -1);"))
 
-;; The first byte at or after `i` that JSON must escape or replace (control, ", \, or
-;; invalid UTF-8), or `len`. Valid UTF-8 runs (RFC 3629) pass through verbatim.
-(define json-plain-run-end
-  (foreign-lambda* long ((scheme-object s) (long i) (long len))
-    "const unsigned char *p = (const unsigned char *)C_c_string(s);
-     while (i < len) {
-       unsigned char b = p[i];
-       if (b < 0x80) {
-         if (b < 0x20 || b == 0x22 || b == 0x5c) break;
-         i++;
-       } else if (b >= 0xc2 && b <= 0xdf) {
-         if (len - i < 2 || (p[i + 1] & 0xc0) != 0x80) break;
-         i += 2;
-       } else if (b >= 0xe0 && b <= 0xef) {
-         if (len - i < 3) break;
-         unsigned char b1 = p[i + 1], b2 = p[i + 2];
-         if ((b1 & 0xc0) != 0x80 || (b2 & 0xc0) != 0x80) break;
-         if ((b == 0xe0 && b1 < 0xa0) || (b == 0xed && b1 >= 0xa0)) break;
-         i += 3;
-       } else if (b >= 0xf0 && b <= 0xf4) {
-         if (len - i < 4) break;
-         unsigned char b1 = p[i + 1], b2 = p[i + 2], b3 = p[i + 3];
-         if ((b1 & 0xc0) != 0x80 || (b2 & 0xc0) != 0x80 || (b3 & 0xc0) != 0x80) break;
-         if ((b == 0xf0 && b1 < 0x90) || (b == 0xf4 && b1 > 0x8f)) break;
-         i += 4;
-       } else {
-         break;
-       }
-     }
+;; Where `sub` last begins in `str`, or -1.
+(define string-search-back
+  (foreign-lambda* long ((scheme-object s) (long slen) (scheme-object sub) (long nlen))
+    "const char *h = C_c_string(s), *n = C_c_string(sub);
+     long i = slen - nlen;
+     while (i >= 0 && (h[i] != n[0] || memcmp(h + i, n, nlen) != 0)) i--;
      C_return(i);"))
 
 (define (fnv1a-hex str)
@@ -1899,7 +1971,3 @@ static const char *COLLAR_VERSION_fn(void) { return COLLAR_VERSION; }
                        #f
                        (loop off)))))
               (else #f)))))))
-
-;; Unlock dynamic heap growth after the 4 MiB startup reservation (`csc -heap-size 4M`).
-;; Avoids the ~2ms major GC during top-level init while keeping large transcripts unbounded.
-((foreign-lambda* void () "C_heap_size_is_fixed = 0;"))

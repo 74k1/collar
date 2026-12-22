@@ -23,6 +23,7 @@ stdenv.mkDerivation {
   };
 
   nativeBuildInputs = [ chicken ];
+  buildInputs = lib.optional (stdenv.cc.libc ? static) stdenv.cc.libc.static;
 
   buildPhase = ''
     runHook preBuild

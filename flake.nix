@@ -58,6 +58,7 @@
               jq
               util-linux
             ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ wl-clipboard ];
+            inherit (self.packages.${system}.collar-core) buildInputs;
           };
         });
 

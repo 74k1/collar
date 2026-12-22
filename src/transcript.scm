@@ -116,35 +116,6 @@
                     (if (string=? next cur) cur (loop next))))))
     (head-truncate-to-width clean max-w)))
 
-;; What a command printed, made safe to draw. Colour (SGR) stays; every other escape
-;; sequence and control byte goes; a carriage return does what it does on a terminal,
-;; so of a progress bar only its last state is left.
-(define (display-safe-text s)
-  (let ((len (string-length s)))
-    (let loop ((i 0) (line '()) (acc '()))
-      (define (line-so-far) (string-concat-rev line))
-      (if (>= i len)
-          (string-concat-rev (cons (line-so-far) acc))
-          (let ((b (char->integer (string-ref s i))))
-            (cond
-              ((= b 10) (loop (+ i 1) '() (cons "\n" (cons (line-so-far) acc))))
-              ((= b 13)
-               (if (and (< (+ i 1) len) (char=? (string-ref s (+ i 1)) #\newline))
-                   (loop (+ i 1) line acc)
-                   (loop (+ i 1) '() acc)))
-              ((= b 27)
-               (let* ((end (min len (or (ansi-seq-end s i) (+ i 1))))
-                      (seq (substring s i end)))
-                 (loop end (if (ansi-sgr? seq) (cons seq line) line) acc)))
-              ((= b 9) (loop (+ i 1) (cons "   " line) acc))
-              ((or (< b 32) (= b 127)) (loop (+ i 1) line acc))
-              (else
-               (let scan ((j (+ i 1)))
-                 (if (and (< j len)
-                          (let ((c (char->integer (string-ref s j)))) (and (>= c 32) (not (= c 127)))))
-                     (scan (+ j 1))
-                     (loop j (cons (substring s i j) line) acc))))))))))
-
 ;; Without the blank lines a command leaves at the end of what it prints.
 (define (drop-trailing-blank s)
   (let loop ((i (string-length s)))
@@ -368,24 +339,27 @@
 
 ;; Thoughts: strictly 2 global states (shown dimmed/italicized in full with ~, or hidden).
 ;; Clicking an individual thought folds/restores that one thought.
-(define (thought-rows thinking full? width)
-  (let ((t (if (string? thinking) (str-trim thinking) "")))
-    (if (string=? t "")
-        '()
-        (let ((raw (str-split-lines t)))
-          (if full?
-              (let* ((inner (max 8 (- width (gutter-width) 1)))
-                     (paint (lambda (l) (theme-fg 'thinking (theme-italic l))))
-                     (wrapped (append-map (lambda (l)
-                                            (if (string=? (str-trim l) "")
-                                                (list "")
-                                                (wrap-text-with-ansi l inner)))
-                                          raw)))
-                (if (null? wrapped)
-                    '()
-                    (cons (string-append (gutter 'thought) (paint (car wrapped)))
-                          (map (lambda (l) (string-append (gutter-pad) (paint l))) (cdr wrapped)))))
-              (list (string-append (gutter 'shut) (theme-fg 'dim "thought"))))))))
+;; -> rows and mark, as markdown-rows gives them. A mark is the start of the last line.
+(define (thought-rows thinking full? width #!optional mark)
+  (let* ((t (str-trim thinking))
+         (from (if mark (vector-ref mark 0) 0))
+         (inner (max 8 (- width (gutter-width) 1))))
+    (define (rows-of text first?)
+      (let ((rows (append-map (lambda (l) (if (string=? (str-trim l) "") (list "") (wrap-text-with-ansi l inner)))
+                              (str-split-lines text))))
+        (define (row head l) (string-append head (theme-fg 'thinking (theme-italic l))))
+        (cons (row (if first? (gutter 'thought) (gutter-pad)) (car rows))
+              (map (lambda (l) (row (gutter-pad) l)) (cdr rows)))))
+    (cond
+      ((string=? t "") (values '() #f))
+      ((not full?) (values (list (string-append (gutter 'shut) (theme-fg 'dim "thought"))) #f))
+      ((str-last-index-of t "\n")
+       => (lambda (nl)
+            (let* ((last (+ nl 1))
+                   (more (if (> last from) (rows-of (substring t from nl) (= from 0)) '())))
+              (values (append more (rows-of (substring t last) #f))
+                      (vector last (+ (if mark (vector-ref mark 1) 0) (length more)) #f)))))
+      (else (values (rows-of t #t) #f)))))
 
 ;; Collapsed work burst row; joins thought count when thoughts are also hidden.
 (define (block-row tools thought-cnt open? width)
