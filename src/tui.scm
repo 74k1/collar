@@ -1350,7 +1350,8 @@
              ((and (= (string-length (ed-text ed)) 0) (tui-has-queued? ts))
               (tui-dequeue-to-editor! ts))
              ((= (editor-line-start ed) 0)
-              (tui-history! ts editor-history-prev!))
+              (let ((entries (tui-history-entries ts)))
+                (tui-history! ts (lambda (ed) (editor-history-prev! ed entries)))))
              (else
               (editor-move-line! ed -1)
               (ts-dirty?-set! ts #t))))
@@ -1369,6 +1370,8 @@
            (editor-insert! ed key)
            (tui-absorb-shell-prefix! ts)
            (ts-dirty?-set! ts #t)))
+        ;; an emptied prompt starts the next walk from the newest entry
+        (when (= (string-length (ed-text ed)) 0) (ed-hist-idx-set! ed -1))
         (editor-note-change! ed key before before-cursor)))))
 
 

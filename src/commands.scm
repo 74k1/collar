@@ -97,6 +97,7 @@
   (ts-wake-queue-set! ts '())
   (ts-wake-after-queue-set! ts '())
   (ts-session-set! ts ss)
+  (ed-hist-idx-set! (ts-editor ts) -1)
   (ts-flips-set! ts '())
   (ts-items-set! ts (transcript->display-items (ss-items-vec ss) (ss-shell-name ss)))
   (tui-clear-selection! ts)
@@ -301,6 +302,24 @@
 (define (tui-shell-mode-step-out! ts)
   (ts-shell-mode-set! ts (if (eq? (ts-shell-mode ts) 'private) 'shared #f))
   (ts-dirty?-set! ts #t))
+
+;; What Up walks, newest first. In shell mode: your ! commands, from this run and earlier
+;; ones. Else the messages of this session, along its current branch. A message sent in
+;; this run comes back with its pills.
+(define (tui-history-entries ts)
+  (let ((ed (ts-editor ts)) (ss (ts-session ts)))
+    (editor-history-ensure! ed)
+    (cond
+      ((not *session-history?*) (ed-history ed))
+      ((ts-shell-mode ts) (filter (lambda (h) (str-prefix? "!" h)) (ed-history ed)))
+      ((not ss) '())
+      (else
+       (let ((pilled (filter-map (lambda (h)
+                                   (let ((sent (tui-pills-expand ts h 'model)))
+                                     (and (not (string=? sent h)) (cons sent h))))
+                                 (ed-history ed))))
+         (map (lambda (p) (cond ((assoc p pilled) => cdr) (else p)))
+              (session-prompts ss)))))))
 
 ;; History keeps a command with its mark, so an old command comes back as a command and
 ;; a draft comes back as the draft it was.

@@ -144,7 +144,10 @@
                 cfg-kitty-keys? cfg-kitty-keys?-set!
                 (lambda (ts on?)
                   (tty-set-kitty-active! on?)
-                  (tty-write-all (if on? TERM-KITTY-ON TERM-KITTY-OFF))))))
+                  (tty-write-all (if on? TERM-KITTY-ON TERM-KITTY-OFF))))
+        (toggle "session history" "sessionHistory" "Up recalls the messages of this session; off: all you sent, in every session"
+                (lambda (cfg) *session-history?*)
+                (lambda (cfg on?) (set! *session-history?* on?)))))
       ((3) ;; Agent & Safety
        (list
         (vector "model"

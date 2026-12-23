@@ -908,6 +908,7 @@
             (if (not (handle-exceptions _ #f (session-tree-checkout! ss target-id (not restore-tree))))
                 (tui-append-item! ts (vector 'notice "Could not switch to that turn." #t))
                 (begin
+                  (ed-hist-idx-set! ed -1)
                   (ts-flips-set! ts '())
                   (ts-items-set! ts (transcript->display-items (ss-items-vec ss) (ss-shell-name ss)))
                   (tui-clear-selection! ts)

@@ -165,7 +165,8 @@
             ("budget" . ,parse-positive-number)
             ("leash" . ,valid-leash-mode?) ("egressGate" . ,valid-egress-gate-mode?)
             ("bell" . ,valid-notify-mode?) ("notify" . ,valid-notify-mode?)
-            ("progress" . ,boolean?) ("kittyKeys" . ,boolean?)))
+            ("progress" . ,boolean?) ("kittyKeys" . ,boolean?)
+            ("sessionHistory" . ,boolean?)))
          (check (lambda (entries known where)
                   (let loop ((es entries) (acc '()))
                     (cond
@@ -264,6 +265,8 @@
                 ((or (string=? dv "expanded")  (string=? dv "output"))   (set! *detail* 2)))))
           (let ((tv (assoc "showThoughts" st)))
             (when (and tv (boolean? (cdr tv))) (set! *show-thoughts?* (cdr tv))))
+          (let ((sh (assoc "sessionHistory" st)))
+            (when (and sh (boolean? (cdr sh))) (set! *session-history?* (cdr sh))))
           (let ((fv (sexp-ref st "favourites" #f)))
             (when (and (list? fv) (null? (filter (lambda (x) (not (string? x))) fv)))
               (set! *favourites* fv)))
@@ -306,6 +309,7 @@
 (define *detail-names* '("collapsed" "compact" "expanded"))
 (define *detail* 1)             ; 0 collapsed burst, 1 compact ($ cmd, zero output), 2 expanded (+ output)
 (define *show-thoughts?* #t)    ; #t dimmed in full, #f hidden (strictly 2 states)
+(define *session-history?* #t)  ; Up recalls: #t this session's messages, #f all you sent, in every session
 (define *measure* #f)           ; the widest a line of text may be; #f: as wide as the terminal
 (define *panel-style* 'frameless) ; 'frameless | 'hairline (─) | 'dotted (┄) | 'recessed
 (define *theme-bg?* #f)         ; #f transparent terminal bg (btop-style), #t paint theme base00 bg

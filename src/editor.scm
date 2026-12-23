@@ -14,12 +14,14 @@
 ;;; ---------------------------------------------------------------------------
 
 (define-record-type editor-state
-  (make-editor-state text cursor history hist-idx saved-draft scroll-top
+  (make-editor-state text cursor history walk hist-idx saved-draft scroll-top
                      undo typing? kill history-loaded?)
   editor-state?
   (text        ed-text        ed-text-set!)
   (cursor      ed-cursor      ed-cursor-set!)
   (history     ed-history     ed-history-set!)
+  ;; what Up and Down walk, newest first, and where in it; -1 is the draft
+  (walk        ed-walk        ed-walk-set!)
   (hist-idx    ed-hist-idx    ed-hist-idx-set!)
   (saved-draft ed-saved-draft ed-saved-draft-set!)
   (scroll-top  ed-scroll-top  ed-scroll-top-set!)
@@ -32,7 +34,7 @@
   (history-loaded? ed-history-loaded? ed-history-loaded?-set!))
 
 (define (editor-new)
-  (make-editor-state "" 0 '() -1 "" 0 '() #f "" #f))
+  (make-editor-state "" 0 '() '() -1 "" 0 '() #f "" #f))
 
 (define (editor-insert! ed s)
   (let* ((t (ed-text ed))
@@ -209,9 +211,10 @@
       (when (mkdir-p-mode! (collar-state-dir) #o700)
         (file-append! (prompt-history-path) (string-append (json->string file-text) "\n"))))))
 
-(define (editor-history-prev! ed)
-  (editor-history-ensure! ed)
-  (let ((hist (ed-history ed)))
+;; One entry back. The first step fixes the list, newest first, for the whole walk.
+(define (editor-history-prev! ed entries)
+  (when (= (ed-hist-idx ed) -1) (ed-walk-set! ed entries))
+  (let ((hist (ed-walk ed)))
     (when (pair? hist)
       (when (= (ed-hist-idx ed) -1)
         (ed-saved-draft-set! ed (ed-text ed)))
@@ -225,7 +228,7 @@
   (when (>= (ed-hist-idx ed) 0)
     (let ((next (- (ed-hist-idx ed) 1)))
       (ed-hist-idx-set! ed next)
-      (let ((txt (if (< next 0) (ed-saved-draft ed) (list-ref (ed-history ed) next))))
+      (let ((txt (if (< next 0) (ed-saved-draft ed) (list-ref (ed-walk ed) next))))
         (ed-text-set! ed txt)
         (ed-cursor-set! ed (string-length txt))))))
 

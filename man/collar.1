@@ -509,11 +509,15 @@ The message is delivered after the command that is running.
 Queue the message for when the run is over.
 .It Up
 In an empty prompt: take queued messages back.
-With none queued: the prompts sent before, from this run and earlier ones
+With none queued: the messages of this session, along the current branch of its tree.
+In shell mode: your commands, from this run and earlier ones
 .Pq Pa ~/.local/state/collar/history.jsonl ,
-the last 100, without
+without the
 .Sq \&!!
-commands.
+commands of earlier runs.
+If
+.Li sessionHistory
+is off, Up recalls the last 100 messages and commands of all sessions.
 In a prompt of more than one line, Up and Down move between lines and keep the column.
 .It Ctrl+W
 Delete back to the last space.
@@ -742,7 +746,8 @@ or ANSI-16
 mode), transparent vs. theme background
 .Pq Li themeBackground ,
 panel chrome, diff renderer and inline limit, debug view, bell/notification/progress/Kitty
-keyboard toggles, cost budget, outbound egress secret gate, and Linux Landlock
+keyboard toggles, session history
+.Pq Li sessionHistory , cost budget, outbound egress secret gate, and Linux Landlock
 leash mode.
 .Pp
 The theme uses the existing

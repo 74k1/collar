@@ -734,6 +734,18 @@
       ((and stop-at-snapshot? (tn-snapshot? (car ns))) (cons (car ns) acc))
       (else (loop (cdr ns) (tn-parent (car ns)) (cons (car ns) acc))))))
 
+;; The messages you sent on the way to the head, newest first. The output of a ! command
+;; and the end of a job are recorded as yours too, and are left out.
+(define (session-prompts ss)
+  (filter-map (lambda (n)
+                (let ((t (tn-text n)))
+                  (and (eq? (tn-kind n) 'user)
+                       (string? t)
+                       (not (str-prefix? "I ran this myself:\n```\n$ " t))
+                       (not (str-prefix? "[job #" t))
+                       t)))
+              (reverse (or (tree-chain (ss-tree-nodes ss) (ss-tree-head ss)) '()))))
+
 ;; Reconstruct native items vector at `head-id`, or #f if the chain is broken.
 (define (tree-reconstruct-items nodes head-id)
   (let ((chain (tree-chain nodes head-id #t)))
