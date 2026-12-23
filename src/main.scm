@@ -28,6 +28,7 @@
 (include "vt.scm")
 (include "transcript.scm")
 (include "editor.scm")
+(include "completion.scm")
 (include "panels.scm")
 (include "settings.scm")
 (include "commands.scm")

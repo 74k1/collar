@@ -283,7 +283,7 @@
         (mkdir-p-mode! (collar-state-dir) #o700)
         (ensure-file-mode! (collar-memory-path) #o600)))
     (and (> mode 0)
-         (vector mode (current-directory) (ss-dir ss) (jobs-dir)))))
+         (vector mode (current-directory) (and ss (ss-dir ss)) (jobs-dir)))))
 
 (define (proto-schema-family proto)
   (case proto

@@ -638,10 +638,13 @@
                                             cols (max 3 (quotient rows 3))))
             (matches (tui-completions ts))
             (steps (tui-path-steps ts))
+            (bash-rows (tui-bash-match-rows ts))
             (crows (cond
                      ((pair? matches)
                       (render-completion-rows matches (tui-completion-index ts matches) cols
                                               (max 3 (min 8 (quotient rows 3)))))
+                     ((pair? bash-rows)
+                      (render-bash-matches bash-rows cols (max 3 (min 8 (quotient rows 3)))))
                      (steps
                       ;; each path by what follows the directory they share
                       (let ((dir (let ((s (str-last-index-of (common-prefix (vector-ref steps 2)) "/"))) (if s (+ s 1) 0))))
@@ -1211,7 +1214,7 @@
       (let* ((ed (ts-editor ts))
              (before (ed-text ed))
              (before-cursor (ed-cursor ed)))
-        (unless (memq key '(tab shift-tab)) (set! *path-steps* #f))
+        (unless (memq key '(tab shift-tab)) (set! *path-steps* #f) (set! *bash-matches* #f))
         (cond
           ((eq? key 'ctrl-c)
            (cond
@@ -1264,12 +1267,8 @@
            (tui-cycle-model! ts))
           ((eq? key 'ctrl-v)
            (tui-paste-clipboard! ts))
-          ((and (eq? key 'tab) (ts-shell-mode ts))
-           (let ((c (tui-shell-history-match ts (ed-text ed))))
-             (when c
-               (ed-text-set! ed c)
-               (ed-cursor-set! ed (string-length c))
-               (ts-dirty?-set! ts #t))))
+          ((and (eq? key 'tab) (tui-bash-prompt? ts))
+           (tui-bash-complete! ts))
           ((eq? key 'tab)
            (let ((matches (tui-completions ts)))
              (if (pair? matches)
@@ -1280,7 +1279,7 @@
                    (ts-comp-set! ts #f)
                    (ts-dirty?-set! ts #t))
                  (tui-complete-path! ts 1))))
-          ((and (eq? key 'shift-tab) (not (ts-shell-mode ts)))
+          ((and (eq? key 'shift-tab) (not (tui-bash-prompt? ts)))
            (tui-complete-path! ts -1))
           ((eq? key 'ctrl-o)
            ;; 3 stages: collapsed (0), compact (1, default), expanded (2); persisted in config.sexp
@@ -1395,6 +1394,7 @@
     (when (ts-jobs-panel ts) (add-deadline! (+ now 500)))
     (when (and (ts-usage-panel ts) (usage-pending? (ts-usage-panel ts))) (add-deadline! (+ now 100)))
     (when (images-pending?) (add-deadline! (+ now 50)))
+    (when *bash-completion* (add-deadline! (vector-ref *bash-completion* 6)))
     (when (ts-away ts) (add-deadline! (+ now 100)))
     (when (or (mp-slider-moving? (ts-model-panel ts))
               (tp-slider-moving? (ts-thinking-panel ts)))
@@ -1479,6 +1479,7 @@
       (ts-dirty?-set! ts #t))
     (when (and (ts-usage-panel ts) (usage-pump! (ts-usage-panel ts)))
       (ts-dirty?-set! ts #t))
+    (when *bash-completion* (tui-bash-completion-pump! ts))
     (when (images-pump!)
       (set! *images-version* (+ *images-version* 1))
       (ts-dirty?-set! ts #t))
@@ -1715,6 +1716,8 @@
                   (add-poll-fd! (sj-fd (car (ts-tool-job ts)))))
                 (when (ts-user-job ts)
                   (add-poll-fd! (sj-fd (vector-ref (ts-user-job ts) 0))))
+                (when *bash-completion*
+                  (add-poll-fd! (vector-ref *bash-completion* 3)))
                 ;; Active OAuth callback listener fd
                 (when (ts-login-session ts)
                   (add-poll-fd! (ls-listen-fd (ts-login-session ts))))

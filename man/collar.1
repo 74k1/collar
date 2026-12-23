@@ -541,9 +541,8 @@ idle prompt to open the session tree
 .It Tab , Shift+Tab
 Complete the command being typed, or else the path before the cursor
 .Pq see Sx Paths .
-In shell mode, Tab completes from the commands you ran with
-.Sq \&!
-before.
+In shell mode, bash completes the line the cursor is on
+.Pq see Sx Shell mode .
 .It Alt+O
 All that the last command printed, in
 .Ev PAGER
@@ -936,6 +935,15 @@ keeps both from the model:
 .Pp
 Esc stops the run of the model first, and your command after it.
 Backspace at the start of the line, or Esc in an empty one, leaves the mode.
+.Pp
+If the shell is bash, Tab completes the line the cursor is on with an interactive bash,
+so your
+.Pa ~/.bashrc
+and the completions it loads apply.
+When several matches remain, they are listed above the prompt.
+The line is not run.
+Completion runs under the same leash as a command and is stopped after 5 seconds.
+With another shell, or a bash without line editing, Tab completes a path.
 .Ss Changes
 In a
 .Xr git 1

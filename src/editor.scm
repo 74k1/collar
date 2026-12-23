@@ -869,16 +869,3 @@
   (let ((vcs (tui-ensure-vcs! ts)))
     (and (vector? vcs)
          (handle-exceptions _ #f (vcs-capture-snapshot vcs (tui-snap-dir ts))))))
-
-;; The newest command you ran with ! that starts with what is typed, for Tab.
-(define (tui-shell-history-match ts typed)
-  (let loop ((hs (ed-history (ts-editor ts))))
-    (cond
-      ((null? hs) #f)
-      ((str-prefix? "!" (car hs))
-       (let ((c (str-trim (substring (car hs) (if (str-prefix? "!!" (car hs)) 2 1)))))
-         (if (and (str-prefix? typed c) (not (string=? typed c)))
-             c
-             (loop (cdr hs)))))
-      (else (loop (cdr hs))))))
-

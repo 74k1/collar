@@ -18,6 +18,7 @@
 (include "vt.scm")
 (include "transcript.scm")
 (include "editor.scm")
+(include "completion.scm")
 (include "panels.scm")
 (include "settings.scm")
 (include "commands.scm")
@@ -2315,7 +2316,7 @@
     (check-true "a second Esc closes it" (not (ts-settings ts)))
     (ts-settings-set! ts #f))
 
-  ;;; 13. Long pastes, Tab for ! history, the end of a file, the jobs panel
+  ;;; 13. Long pastes, the end of a file, the jobs panel
   (let* ((cfg (load-config '()))
          (ts (tui-state-new cfg 80 24 #f))
          (long (str-join (make-list 12 "line") "\n")))
@@ -2352,10 +2353,6 @@
                     (str-contains? (strip-terminal-sequences (car rows)) "see [pasted #2 · 12 lines] and [Image #1]")))
       (editor-backspace! ed)
       (check-equal "one backspace takes a pill away" (ed-text ed) (string-append "see " pill " and ")))
-    (ed-history-set! (ts-editor ts) '("! make test" "hello" "!! cat .env" "! make build"))
-    (check-equal "tab in shell mode finds the newest command that starts so" (tui-shell-history-match ts "make") "make test")
-    (check-equal "also one that was kept from the model" (tui-shell-history-match ts "cat") "cat .env")
-    (check-equal "and nothing when nothing starts so" (tui-shell-history-match ts "zz") #f)
     (ts-jobs-panel-set! ts (vector 0 #f))
     (let ((rows (map strip-terminal-sequences (jp-render ts 80 30))))
       (check-true "the jobs panel lists the jobs" (and (any (lambda (r) (str-contains? r "exit 3")) rows) #t))
@@ -2426,6 +2423,53 @@
   (check-equal "responses get an input_image"
                (json-alist-ref (vector-ref (user-content-with-images 'codex "see" '(("image/png" . "QUJD"))) 1) "type" #f)
                "input_image")
+
+  ;;; Tab in shell mode is bash's own
+  (check-equal "what bash printed is the line and its matches"
+               (parse-bash-completion "rc noise\n\x02git che\ncheckout  cherry  \r\n\r\ngit che\r\x01git che\x01 -v\x01exit\n")
+               (vector "git che" " -v" (list "checkout  cherry")))
+  (check-equal "an answer cut short is none" (parse-bash-completion "\x02git che\x01git") #f)
+  (let* ((ts (tui-state-new (load-config (list "--shell" "bash")) 80 24 #f))
+         (ed (ts-editor ts))
+         (dir (create-temporary-directory))
+         (found *shell-path*)
+         (tab! (lambda (before after)
+                 (ed-text-set! ed (string-append before after))
+                 (ed-cursor-set! ed (string-length before))
+                 (tui-handle-key! ts (quote tab))
+                 (let wait ()
+                   (when *bash-completion*
+                     (sleep-ms 5)
+                     (tui-bash-completion-pump! ts)
+                     (wait))))))
+    (create-directory (string-append dir "/a dir"))
+    (write-file-atomic! (string-append dir "/one1") "" #o600)
+    (write-file-atomic! (string-append dir "/one2") "" #o600)
+    (ts-shell-mode-set! ts (quote shared))
+    (set! *shell-path* "/nonexistent/bash")
+    (tab! (string-append "cat " dir "/a") "")
+    (check-equal "without an answer from bash, Tab completes a path" (ed-text ed) (string-append "cat " dir "/a dir/"))
+    (set! *shell-path* #f)              ; the default bash has readline, the one of a build has not
+    (tab! (string-append "echo hi\ncat " dir "/a") " | wc\necho end")
+    (check-equal "bash completes the word at the cursor, quoted, and leaves the rest"
+                 (ed-text ed) (string-append "echo hi\ncat " dir "/a\\ dir/ | wc\necho end"))
+    (check-equal "and the cursor stands after it" (ed-cursor ed) (string-length (string-append "echo hi\ncat " dir "/a\\ dir/")))
+    (tui-handle-key! ts (quote undo))
+    (check-equal "Ctrl+/ takes it back" (ed-text ed) (string-append "echo hi\ncat " dir "/a | wc\necho end"))
+    (tab! (string-append "touch " dir "/ran; cat " dir "/one") "")
+    (check-equal "several matches are listed" (map str-trim (tui-bash-match-rows ts)) (list "one1  one2"))
+    (check-true "and nothing in the line ran" (not (file-exists? (string-append dir "/ran"))))
+    (tui-handle-key! ts "1")
+    (check-equal "the next key closes the list" (tui-bash-match-rows ts) (quote ()))
+    (tui-handle-key! ts (quote tab))
+    (tui-handle-key! ts "x")
+    (tui-bash-completion-pump! ts)
+    (check-equal "an answer for a prompt that has changed is dropped" *bash-completion* #f)
+    (check-equal "rows there is no room for are counted"
+                 (map (lambda (l) (str-trim (strip-terminal-sequences l)))
+                      (render-bash-matches (list "a" "b" "c" "d") 80 3))
+                 (list "a" "b" "↓ 2 more rows"))
+    (set! *shell-path* found))
 
   ;;; 16. Tabbed Settings (Appearance, Transcript, Terminal, Agent & Safety)
   (let* ((cfg (load-config '()))

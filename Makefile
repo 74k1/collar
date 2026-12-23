@@ -59,6 +59,7 @@ SRCS := \
 	src/vt.scm \
 	src/transcript.scm \
 	src/editor.scm \
+	src/completion.scm \
 	src/panels.scm \
 	src/settings.scm \
 	src/commands.scm \
