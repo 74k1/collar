@@ -1432,6 +1432,16 @@ prints where it is, and what is on disk when you next say something is what
 .Nm
 goes on with.
 An edit that is not a transcript is put back, and you are told.
+Keep or remove each tool call and its result together.
+If an edit removes the command that is editing the file,
+.Nm
+restores that call before it adds the result.
+If an edit separates an earlier call from its result,
+.Nm
+rejects the edit locally and reports the item number, starting at zero.
+If the provider rejects the edited request with HTTP 400,
+.Nm
+restores the previous transcript with the new results and tries once more.
 When a provider refuses a request because the conversation no longer fits the
 model's window, because the request is too large (HTTP 413), or over its
 images,

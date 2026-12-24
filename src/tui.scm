@@ -1582,8 +1582,7 @@
                     (not (ts-reverted-once? ts))
                     (> (vector-length (ss-prev-items-vec ss)) 0))
                (ts-reverted-once?-set! ts #t)
-               (session-rollback-transcript! ss)
-               (tui-append-item! ts (vector 'notice "API rejected edited transcript.json (HTTP 400); reverted automatically and retrying." #t))
+               (tui-append-item! ts (vector 'notice (session-rollback-transcript! ss (cdr (assoc 'error res))) #t))
                (tui-start-llm-turn! ts))
               ;; refused as too long: start over from a pointer to the record, and ask again
               ((and (not (cdr (assoc 'ok? res)))

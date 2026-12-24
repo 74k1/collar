@@ -415,6 +415,12 @@
          (session-write-transcript! ss)
          (session-tree-push! ss 'edit (string-append "switched to " model) #f #f #t (ss-items-vec ss)))))))
 
+(define (blocks-of content type)
+  (if (vector? content)
+      (filter (lambda (b) (and (json-object? b) (equal? (json-alist-ref b "type" "") type)))
+              (vector->list content))
+      '()))
+
 ;; Validate native transcript items array for the active provider.
 (define (transcript-items-valid? proto items)
   (and (vector? items)
@@ -779,11 +785,6 @@
   (let* ((n (vector-length items-vec))
          (now (now-epoch))
          (fam (proto-schema-family proto)))
-    (define (blocks-of content type)
-      (if (vector? content)
-          (filter (lambda (b) (and (json-object? b) (equal? (json-alist-ref b "type" "") type)))
-                  (vector->list content))
-          '()))
     ;; What a Responses model thought and said, which comes before its commands
     (define (assistant-output? it)
       (or (equal? (json-alist-ref it "type" #f) "reasoning")
@@ -1054,7 +1055,7 @@
            #t))))
 
 ;; Reconcile HTTP 400 rollback on an edited transcript with both transcript.json and tree.jsonl.
-(define (session-rollback-transcript! ss)
+(define (session-rollback-transcript! ss err)
   (ss-items-vec-set! ss (ss-prev-items-vec ss))
   (ss-prev-items-vec-set! ss (vector))
   (ss-tree-pending-set! ss #f)
@@ -1066,7 +1067,13 @@
         (begin
           (ss-tree-head-set! ss prev-h)
           (session-tree-append! ss (tree-head-line prev-h (ss-moved? ss))))
-        (session-tree-push! ss 'edit "reverted transcript (HTTP 400)" #f #f #t (ss-items-vec ss)))))
+        (session-tree-push! ss 'edit "reverted transcript (HTTP 400)" #f #f #t (ss-items-vec ss))))
+  ;; A provider error may quote the request. Show one line to the operator only.
+  (let* ((secrets (cons (cons "API key" (ss-api-key ss)) (secrets-read (ss-dir ss))))
+         (detail (if (and (string? err) (<= (string-length err) 4096))
+                     (tree-one-line (terminal-label (secrets-redact err secrets)) 200)
+                     "HTTP 400")))
+    (string-append "transcript.json edit reverted. Retrying. " detail)))
 
 ;; Fork an existing session directory into a fresh session in the current directory.
 ;; Original session directory is left untouched.
@@ -1202,6 +1209,58 @@
      all)
     (if (null? all) 1 0)))
 
+;; An edit can remove the very command that made it. Its result is not in the
+;; file yet. Keep that call, but do not guess which half of an older pair to keep.
+(define (transcript-check-tools proto items pending)
+  (let ((family (proto-schema-family proto))
+        (open (make-hash-table)) (restore '()) (problem #f))
+    (define (ids it result?)
+      (case family
+        ((responses)
+         (if (equal? (json-alist-ref it "type") (if result? "function_call_output" "function_call"))
+             (list (json-alist-ref it "call_id")) '()))
+        ((anthropic)
+         (map (lambda (b) (json-alist-ref b (if result? "tool_use_id" "id")))
+              (blocks-of (json-alist-ref it "content") (if result? "tool_result" "tool_use"))))
+        (else
+         (if result?
+             (if (equal? (json-alist-ref it "role") "tool") (list (json-alist-ref it "tool_call_id")) '())
+             (let ((calls (json-alist-ref it "tool_calls")))
+               (if (vector? calls) (map (lambda (c) (json-alist-ref c "id")) (vector->list calls)) '()))))))
+    (define (waiting id) (hash-table-ref/default open id #f))
+    (define (reject i why)
+      (set! problem (format "items[~A]: ~A. Keep or remove each tool call and its result together" i why)))
+    (do ((i 0 (+ i 1))) ((or problem (= i (vector-length items))))
+      (let ((it (vector-ref items i)))
+        (for-each (lambda (id)
+                    (cond ((or (not (string? id)) (string=? id "")) (reject i "tool call has no ID"))
+                          ((waiting id) (reject i "duplicate tool call"))
+                          (else (hash-table-set! open id i))))
+                  (ids it #f))
+        (for-each (lambda (id)
+                    (if (and (string? id) (waiting id))
+                        (hash-table-delete! open id)
+                        (reject i "tool result has no matching call")))
+                  (ids it #t))))
+    (when (and pending (not problem))
+      (for-each
+       (lambda (it)
+         (let* ((calls (ids it #f)) (i (any waiting calls)))
+           (when (pair? calls)
+             (if i
+                 (for-each (lambda (id)
+                             (if (waiting id) (hash-table-delete! open id)
+                                 (reject i "incomplete tool call batch")))
+                           calls)
+                 (set! restore (cons it restore))))))
+       (car pending)))
+    (let ((left (hash-table-keys open)))
+      (when (and (not problem) (pair? left))
+        (reject (waiting (car left)) "tool call has no matching result")))
+    (cond (problem problem)
+          ((pair? restore) (vec-append-list items (reverse restore)))
+          (else items))))
+
 ;; Check if the model edited transcript.json during its bash call.
 ;; Accepts either `{"items": [...]}` or a bare JSON array `[...]`.
 ;; Returns #f (unchanged), 'adopted (valid edit adopted), or error-string (reverted).
@@ -1218,8 +1277,11 @@
     (if (not raw)
         #f
         (let* ((parsed (json-parse-safe raw))
-               (candidate (if (json-object? parsed) (json-alist-ref parsed "items" #f) parsed)))
-          (if (transcript-items-valid? (ss-proto ss) candidate)
+               (items (if (json-object? parsed) (json-alist-ref parsed "items" #f) parsed))
+               (candidate (if (transcript-items-valid? (ss-proto ss) items)
+                              (transcript-check-tools (ss-proto ss) items (ss-tree-pending ss))
+                              "malformed JSON or invalid native message schema")))
+          (if (vector? candidate)
               (begin
                 (when (= (vector-length (ss-prev-items-vec ss)) 0)
                   (ss-prev-items-vec-set! ss (ss-items-vec ss))
@@ -1232,7 +1294,7 @@
                 'adopted)
               (begin
                 (session-write-transcript! ss)
-                "transcript.json edit rejected (malformed JSON or invalid native message schema); reverted to previous valid transcript."))))))
+                (string-append "transcript.json edit reverted: " candidate ".")))))))
 
 ;;; When a provider refuses the conversation because it no longer fits the model's
 ;;; window, collar neither summarises it nor cuts it. The transcript is kept as it is, in
@@ -1416,70 +1478,32 @@
           (ss-tree-edited?-set! ss #f)
           (session-tree-push! ss 'assistant (tree-one-line text 160) #f #f #f (list->vector new-items))))))
 
-;; Append tool results + per-turn [harness] meter line. The line also says how many of
-;; the session's background jobs run and which have ended since it last said so.
-;; results: list of (cons call-id result-string)
-;; Optional wake-note: redacted reports of finished jobs that wake the session, attached
-;; directly before the meter line so every provider schema stays valid.
+;; Only the last result carries the warning, job reports and meter.
+(define (tool-result-items proto results tail)
+  (let ((family (proto-schema-family proto)))
+    (let loop ((rs results) (acc '()))
+      (if (null? rs)
+          (if (eq? family 'anthropic)
+              (list `(("role" . "user") ("content" . ,(list->vector (reverse acc)))))
+              (reverse acc))
+          (let* ((id (caar rs)) (body (cdar rs))
+                 (text (if (null? (cdr rs)) (string-append body tail) body))
+                 (item (case family
+                         ((anthropic) `(("type" . "tool_result") ("tool_use_id" . ,id) ("content" . ,text)))
+                         ((responses) `(("type" . "function_call_output") ("call_id" . ,id) ("output" . ,text)))
+                         (else `(("role" . "tool") ("tool_call_id" . ,id) ("content" . ,text))))))
+            (loop (cdr rs) (cons item acc)))))))
+
 (define (session-append-tool-results! ss results edit-note #!optional (vcs-tree #f) (wake-note #f))
-  (let* ((meter (string-append (session-meter-line ss) (jobs-meter-note (ss-dir ss))))
+  (let* ((tail (string-append (if (and (string? wake-note) (> (string-length wake-note) 0))
+                                  (string-append "\n\n" wake-note) "")
+                              "\n" (session-meter-line ss) (jobs-meter-note (ss-dir ss))))
          (note (if (string? edit-note) (string-append "\n[harness warning] " edit-note) ""))
-         (wake (if (and (string? wake-note) (> (string-length wake-note) 0))
-                   (string-append "\n\n" wake-note)
-                   ""))
-         (last-idx (- (length results) 1))
-         (new-items
-          (case (ss-proto ss)
-            ((anthropic claude-code)
-             (list
-              `(("role" . "user")
-                ("content"
-                 . ,(list->vector
-                     (let loop ((rs results) (i 0) (acc '()))
-                       (if (null? rs)
-                           (reverse acc)
-                           (let* ((cid (caar rs))
-                                  (body (cdar rs))
-                                  (full (if (= i last-idx)
-                                            (string-append body note wake "\n" meter)
-                                            body)))
-                             (loop (cdr rs) (+ i 1)
-                                   (cons `(("type" . "tool_result")
-                                           ("tool_use_id" . ,cid)
-                                           ("content" . ,full))
-                                         acc))))))))))
-            ((openai-responses codex)
-             (let loop ((rs results) (i 0) (acc '()))
-               (if (null? rs)
-                   (reverse acc)
-                   (let* ((cid (caar rs))
-                          (body (cdar rs))
-                          (full (if (= i last-idx)
-                                    (string-append body note wake "\n" meter)
-                                    body)))
-                     (loop (cdr rs) (+ i 1)
-                           (cons `(("type" . "function_call_output")
-                                   ("call_id" . ,cid)
-                                   ("output" . ,full))
-                                 acc))))))
-            (else
-             ;; openai-chat
-             (let loop ((rs results) (i 0) (acc '()))
-               (if (null? rs)
-                   (reverse acc)
-                   (let* ((cid (caar rs))
-                          (body (cdar rs))
-                          (full (if (= i last-idx)
-                                    (string-append body note wake "\n" meter)
-                                    body)))
-                     (loop (cdr rs) (+ i 1)
-                           (cons `(("role" . "tool")
-                                   ("tool_call_id" . ,cid)
-                                   ("content" . ,full))
-                                 acc)))))))))
-    ;; While an edit is pending, the copy from before it gets the results too.
+         (new-items (tool-result-items (ss-proto ss) results (string-append note tail))))
+    ;; The model sees this copy only if we retry after HTTP 400.
     (when (> (vector-length (ss-prev-items-vec ss)) 0)
-      (ss-prev-items-vec-set! ss (vec-append-list (ss-prev-items-vec ss) new-items)))
+      (let ((retry (string-append "\n[harness warning] The provider rejected the transcript.json edit (HTTP 400). The edit was reverted." tail)))
+        (ss-prev-items-vec-set! ss (vec-append-list (ss-prev-items-vec ss) (tool-result-items (ss-proto ss) results retry)))))
     (ss-items-vec-set! ss (vec-append-list (ss-items-vec ss) new-items))
     (session-write-transcript! ss)
     (let* ((pend (ss-tree-pending ss))
@@ -1670,7 +1694,7 @@
                         (= (cdr (assoc 'status res)) 400)
                         (not reverted-once?)
                         (> (vector-length (ss-prev-items-vec ss)) 0))
-                   (session-rollback-transcript! ss)
+                   (fprintf (current-error-port) "collar: ~A\n" (session-rollback-transcript! ss (cdr (assoc 'error res))))
                    (turn-loop #t))
                   ;; refused as too long: the conversation is kept as a file and starts over from a pointer to it
                   ((and (not (cdr (assoc 'ok? res)))

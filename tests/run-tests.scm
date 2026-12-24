@@ -1019,6 +1019,13 @@
                       '(("ANTHROPIC_API_KEY" . "test-key")))))
            (check-equal "e2e freehand-edit exit 0" (car res) 0)
            (check-true "e2e freehand-edit adopted model edit" (str-contains? (cdr res) "DONE_EDITED"))
+           (let* ((req (json-parse (read-file-string (make-pathname cap "req-2.json"))))
+                  (messages (json-alist-ref req "messages")))
+             (check-equal "the wire has the edit followed by the restored call and its result"
+                          (map (lambda (it) (json-alist-ref it "role")) (vector->list messages))
+                          '("user" "assistant" "user"))
+             (check-equal "the command text alone is not proof that the edit survived"
+                          (json-alist-ref (vector-ref messages 0) "content") "PRUNED_MARKER"))
            (let* ((req1 (json-parse (read-file-string (make-pathname cap "req-1.json"))))
                   (tools (json-alist-ref req1 "tools" #())))
              (check-equal "e2e wire payload exposes strictly 1 tool" (vector-length tools) 1)
@@ -1036,6 +1043,10 @@
                             "--session" sdir)
                       '(("ANTHROPIC_API_KEY" . "test-key")))))
            (check-equal "e2e rollback-400 exit 0" (car res) 0)
+           (check-true "the operator sees the provider error" (str-contains? (cdr res) "rejected invalid edited transcript"))
+           (let ((retry (read-file-string (make-pathname cap "req-3.json"))))
+             (check-true "the model learns that its edit did not stick" (str-contains? retry "The edit was reverted"))
+             (check-true "the provider error is not a prompt" (not (str-contains? retry "rejected invalid edited transcript"))))
            (check-true "e2e rollback-400 recovered automatically" (str-contains? (cdr res) "RECOVERED_OK")))))
 
       ;; 8b2. A conversation refused as too long is kept as a file and starts over from a pointer to it
@@ -2855,6 +2866,38 @@
         (check-true "the continue command quotes custom session directories"
                     (str-suffix? (string-append " -c '" custom "'\n") (tui-exit-note ts)))
         (cfg-session-dir-set! cfg #f)))
+    (for-each
+     (lambda (proto)
+       (let* ((ss (session-create! cfg #f)) (path (ss-transcript-path ss))
+              (calls (map (lambda (id) (vector id "sh" '(("command" . "pwd")) "{}")) '("a" "b"))))
+         (ss-proto-set! ss proto)
+         (session-append-user! ss "old")
+         (session-append-assistant! ss "" "" calls)
+         (let ((before (ss-items-vec ss)))
+           (write-file-atomic! path "[{\"role\":\"user\",\"content\":\"short\"}]" #o600)
+           (check-equal "an edit can drop the running commands" (session-check-transcript-edit! ss) 'adopted)
+           (check-equal "only the pending calls are put back"
+                        (cdr (vector->list (ss-items-vec ss))) (cdr (vector->list before)))
+           (check-equal "calls already present are not duplicated"
+                        (transcript-check-tools proto before (ss-tree-pending ss)) before))
+         (session-append-tool-results! ss '(("a" . "first") ("b" . "second")) #f)
+         (let ((items (ss-items-vec ss)))
+           (check-equal "the edited tree snapshot contains both pairs"
+                        (tree-reconstruct-items (ss-tree-nodes ss) (ss-tree-head ss)) items)
+           (check-equal "a completed batch can stay in the next edit" (transcript-check-tools proto items #f) items)
+           (session-append-assistant! ss "" "" (list (vector "c" "sh" '() "{}")))
+           (let ((saved (read-file-string path)))
+             (write-file-atomic! path (json->string (vector (vector-ref items 1))) #o600)
+             (check-true "an older call needs a result"
+                         (str-contains? (session-check-transcript-edit! ss) "items[0]: tool call has no matching result"))
+             (check-equal "a split pair is reverted on disk before the request" (read-file-string path) saved)
+             (write-file-atomic! path (json->string (vector (last (vector->list items)))) #o600)
+             (let ((note (session-check-transcript-edit! ss)))
+               (check-true "an older result needs its own call" (str-contains? note "items[0]: tool result has no matching call"))
+               (session-append-tool-results! ss '(("c" . "third")) note)
+               (check-true "the model sees which item it split" (str-contains? (read-file-string path) note))
+               (check-equal "local rejection does not arm an HTTP retry" (ss-prev-items-vec ss) #()))))))
+     '(openai-responses openai-chat anthropic))
     (let* ((ts (tui-state-new cfg 80 24 #f))
            (ss (tui-ensure-session! ts))
            (calls (map (lambda (id) (vector id "sh" '(("command" . "sleep 30")) "{\"command\":\"sleep 30\"}"))
