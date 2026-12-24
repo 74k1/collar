@@ -847,6 +847,13 @@ of the model whose levels it takes:
     ("local/qwen" "off" "low" "high")
     ("local/other" . "openrouter/qwen/qwen3")))
 .Ed
+.Pp
+With the Responses API,
+.Nm
+shows plaintext reasoning as it arrives.
+It keeps plaintext and encrypted reasoning in
+.Pa transcript.json
+and sends it back only to the same provider and model.
 .Ss Code blocks
 In tagged Markdown fences, names in declarations use base0D, write targets
 use base0A, literals use base0B and comments use base0F.

@@ -634,6 +634,21 @@
     (check-true "a truncated non-streamed command also fails with its usage"
                 (and (not (cdr (assoc 'ok? res))) (str-contains? (cdr (assoc 'error res)) "output limit (12 tokens)")))))
 
+(let* ((ps (make-prov-stream 'openai-responses -1 -1 #f #f -1 '() "" '() '() '() '() 200 #f 0 0 0 #f #f #f))
+       (plan '(("type" . "reasoning") ("summary" . #())
+               ("content" . #((("type" . "reasoning_text") ("text" . "PL"))
+                              (("type" . "reasoning_text") ("text" . "AN"))))))
+       (answer '(("type" . "message") ("role" . "assistant")
+                 ("content" . #((("type" . "output_text") ("text" . "Done."))))))
+       (summary '(("type" . "reasoning") ("summary" . #((("type" . "summary_text") ("text" . "Summary")))))))
+  (ps-process-sse-line! ps (json->string `(("output" . ,(vector summary plan answer)))))
+  (ps-finalize-non-sse! ps)
+  (let ((res (prov-stream-result ps)))
+    (check-equal "non-streamed reasoning is separate from the answer"
+                 (list (cdr (assoc 'thinking res)) (cdr (assoc 'text res))) '("PLAN" "Done."))
+    (check-equal "Responses replays plaintext reasoning but not a summary alone"
+                 (cdr (assoc 'thinking-blocks res)) (list plan answer))))
+
 ;; Reasoning parameters per protocol
 (let ((ar (prov-build-request 'anthropic "claude-sonnet-4-6" "sys" #() "bash" thinking: "high"))
       (cr (prov-build-request 'codex "gpt-5.3-codex" "sys" #() "bash" thinking: "xhigh"))
@@ -3813,7 +3828,7 @@
 
     ;; What a model thought goes back to it in the form it came in, and goes when the model changes
     (for-each
-     (lambda (api events expected)
+     (lambda (api thinking events expected)
        (let* ((cfg (load-config '()))
               (_ (apply-config-sexp! cfg
                    `(collar-config-v1
@@ -3828,6 +3843,7 @@
          (for-each (lambda (e) (ps-process-sse-line! ps (string-append "data: " (json->string e)))) events)
          (let* ((res (prov-stream-result ps))
                 (get (lambda (k) (cdr (assoc k res)))))
+           (check-equal (string-append api " shows the streamed reasoning once") (get 'thinking) thinking)
            (session-append-assistant! ss (get 'text) (get 'thinking) (get 'tool-calls) (get 'thinking-blocks))
            (check-equal (string-append api " gets its reasoning back")
                         (map json->string (vector->list (ss-items-vec ss))) (map json->string expected))
@@ -3836,7 +3852,8 @@
            (let ((sent (json->string (ss-items-vec (session-load! cfg (ss-dir ss) #f)))))
              (check-true (string-append api " reasoning does not go to another model")
                          (and (str-contains? sent "Looking.") (not (str-contains? sent "PLAN"))))))))
-     '("openai-responses" "openai-chat" "openai-chat")
+     '("openai-responses" "openai-responses" "openai-chat" "openai-chat")
+     '("" "PLAN" "PLAN" "PLAN")
      '(((("type" . "response.output_item.done") ("output_index" . 0)
          ("item" . (("id" . "rs_1") ("type" . "reasoning") ("summary" . #()) ("encrypted_content" . "PLAN"))))
         (("type" . "response.output_text.delta") ("output_index" . 1) ("delta" . "Looking."))
@@ -3846,6 +3863,13 @@
         (("type" . "response.output_item.added") ("output_index" . 2)
          ("item" . (("id" . "fc_1") ("type" . "function_call") ("call_id" . "c1") ("name" . "bash") ("arguments" . ""))))
         (("type" . "response.function_call_arguments.delta") ("output_index" . 2) ("delta" . "{}")))
+       ((("type" . "response.reasoning_text.delta") ("delta" . "PL"))
+        (("type" . "response.reasoning_text.delta") ("delta" . "AN"))
+        (("type" . "response.reasoning_text.done") ("text" . "PLAN"))
+        (("type" . "response.output_item.done") ("output_index" . 0)
+         ("item" . (("id" . "rs_2") ("type" . "reasoning") ("status" . "completed") ("summary" . #())
+                    ("content" . #((("type" . "reasoning_text") ("text" . "PLAN")))))))
+        (("type" . "response.output_text.delta") ("output_index" . 1) ("delta" . "Looking.")))
        ((("choices" . #((("delta" . (("reasoning_content" . "PL")))))))
         (("choices" . #((("delta" . (("reasoning_content" . "AN")))))))
         (("choices" . #((("delta" . (("content" . "Looking.")))))))
@@ -3866,6 +3890,9 @@
         (("type" . "message") ("role" . "assistant") ("phase" . "commentary")
          ("content" . #((("type" . "output_text") ("text" . "Looking.")))))
         (("type" . "function_call") ("call_id" . "c1") ("name" . "bash") ("arguments" . "{}")))
+       ((("type" . "reasoning") ("status" . "completed") ("summary" . #())
+         ("content" . #((("type" . "reasoning_text") ("text" . "PLAN")))))
+        (("type" . "message") ("role" . "assistant") ("content" . #((("type" . "output_text") ("text" . "Looking."))))))
        ((("role" . "assistant") ("content" . "Looking.") ("reasoning_content" . "PLAN")
          ("tool_calls" . #((("id" . "c1") ("type" . "function")
                             ("function" . (("name" . "bash") ("arguments" . "{}"))))))))
