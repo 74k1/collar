@@ -5,13 +5,14 @@
 
 ;; The programs that draw a source, and the pipeline that reads it on stdin and prints the
 ;; drawing. $1 text colour, $2 background colour, $3 size, $4 columns.
+;; resvg takes sans-serif for Arial, and drops the text if that is not installed.
 (define *drawing-pipelines*
   '(((math . image) ("render-svg" "resvg")
      "render-svg --stdout --padding 2 --font-size \"$3\" --color \"$1\" | resvg --skip-system-fonts - -c")
     ((inline . image) ("render-svg" "resvg")
      "render-svg --stdout --inline --padding 0 --font-size \"$3\" --color \"$1\" | resvg --skip-system-fonts - -c")
     ((mermaid . image) ("pele-svg" "resvg")
-     "pele-svg \"$1\" \"$2\" | resvg -z \"$3\" - -c")
+     "pele-svg \"$1\" \"$2\" | resvg --sans-serif-family \"$(fc-match -f '%{family[0]}' Arial || echo Arial)\" -z \"$3\" - -c")
     ((math . text) ("utftex")
      "rows=$(utftex) && printf %s \"$rows\"")
     ((mermaid . text) ("mermaid-ascii")
