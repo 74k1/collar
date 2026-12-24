@@ -57,6 +57,7 @@ SRCS := \
 	src/agent.scm \
 	src/goal.scm \
 	src/vt.scm \
+	src/drawings.scm \
 	src/transcript.scm \
 	src/editor.scm \
 	src/completion.scm \

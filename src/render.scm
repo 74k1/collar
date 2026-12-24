@@ -1196,8 +1196,7 @@
                                    (from (max s (if mpos (visible-width (substring line 0 mpos)) 0)))
                                    (to (if epos (min e (visible-width (substring line 0 epos))) e))
                                    (tm (cc-parse-table-mark line))
-                                   (txt (strip-terminal-sequences
-                                         (slice-by-column line from (max 0 (- to from)) #t))))
+                                   (txt (copy-columns line from (max from to))))
                               (vector txt
                                       (str-contains? line CC-JOIN)
                                       (str-contains? line CC-WRAP)
@@ -1225,16 +1224,18 @@
                                                  (cons (vector-ref (car ys) 5) run))
                                          (let* ((src (tbl-lookup tid))
                                                 (cuts (reverse run))
-                                                (fmt (if src
-                                                         (tbl-extract-run src cuts)
-                                                         (str-join (map (lambda (c)
-                                                                          (strip-terminal-sequences
-                                                                           (slice-by-column (vector-ref c 0)
-                                                                                            (vector-ref c 1)
-                                                                                            (max 0 (- (vector-ref c 2) (vector-ref c 1)))
-                                                                                            #t)))
-                                                                        cuts)
-                                                                   "\n"))))
+                                                (fmt (cond
+                                                       (src (tbl-extract-run src cuts))
+                                                       ((drawing-copy tid))
+                                                       (else
+                                                        (str-join (map (lambda (c)
+                                                                         (strip-terminal-sequences
+                                                                          (slice-by-column (vector-ref c 0)
+                                                                                           (vector-ref c 1)
+                                                                                           (max 0 (- (vector-ref c 2) (vector-ref c 1)))
+                                                                                           #t)))
+                                                                       cuts)
+                                                                  "\n")))))
                                            (loop ys
                                                  (if (> (string-length fmt) 0)
                                                      (cons (vector fmt #f #f #f #f #f) acc)
@@ -1351,6 +1352,28 @@
                         (loop end end (cons (osc8-link url url) (cons (substring line from i) acc))))))
                 (else (loop (+ i 1) from acc)))))))
 
+;; A formula at i, \(...\) or $...$ -> (source . end) or #f. A dollar sign is a delimiter only
+;; with no space inside it and no letter or digit after it: $5 and $HOME are not formulas.
+(define (md-inline-math text i)
+  (define n (string-length text))
+  (define (at? j chars) (and (< j n) (memv (string-ref text j) chars)))
+  (define (word-at? j)
+    (and (< j n) (let ((c (string-ref text j))) (or (char-alphabetic? c) (char-numeric? c)))))
+  (define (closed-by delimiter from)
+    (let ((end (str-index-of text delimiter from)))
+      (and end (> end from) (cons (substring text from end) (+ end (string-length delimiter))))))
+  (cond
+    ((and (at? i '(#\\)) (at? (+ i 1) '(#\())) (closed-by "\\)" (+ i 2)))
+    ((not (at? i '(#\$))) #f)
+    ((at? (+ i 1) '(#\$)) (closed-by "$$" (+ i 2)))
+    ((or (>= (+ i 1) n) (at? (+ i 1) '(#\space))) #f)
+    (else
+     (let ((m (closed-by "$" (+ i 1))))
+       (and m
+            (not (char=? (string-ref text (- (cdr m) 2)) #\space))
+            (not (word-at? (cdr m)))
+            m)))))
+
 (define (render-inline-md text)
   (let ((len (string-length text)))
     (let loop ((i 0) (start 0) (acc '()))
@@ -1362,6 +1385,11 @@
               (string-concat-rev (flush len acc)))
           (let ((c (string-ref text i)))
             (cond
+              ;; Formula
+              ((and (or (char=? c #\$) (char=? c #\\)) (md-inline-math text i))
+               => (lambda (m)
+                    (loop (cdr m) (cdr m)
+                          (cons (or (drawing-in-line (car m)) (theme-fg 'literal (car m))) (flush i acc)))))
               ;; Escaped character
               ((and (char=? c #\\) (< (+ i 1) len))
                (loop (+ i 2) (+ i 2)
@@ -1661,6 +1689,52 @@
 (define (md-code-bottom width)
   (list CC-SKIP (string-append CC-SKIP (theme-fg 'dim (str-repeat "─" width)))))
 
+;; The formula or diagram that begins at line i, or #f: ```mermaid, ```math, $$...$$ or \[...\].
+;; -> #(kind source open? next-line). A formula in $$ or \[ has no blank line in it.
+(define (md-drawing lines i)
+  (let* ((n (vector-length lines))
+         (line (str-trim (vector-ref lines i)))
+         (ticks (md-backtick-run line))
+         (fence (and (>= ticks 3)
+                     (assoc (substring line ticks (string-length line)) '(("mermaid" . mermaid) ("math" . math)))))
+         (closer (cond ((str-prefix? "$$" line) "$$") ((str-prefix? "\\[" line) "\\]") (else #f))))
+    (define (block acc open? next)
+      (vector (if fence (cdr fence) 'math) (str-join (reverse acc) "\n") open? next))
+    (define (closed-text l)
+      (and (str-suffix? closer l) (substring l 0 (- (string-length l) 2))))
+    (define (scan j acc)
+      (if (>= j n)
+          (block acc #t n)
+          (let ((l (str-trim (vector-ref lines j))))
+            (cond
+              (fence
+               (if (and (>= (string-length l) ticks) (= (md-backtick-run l) (string-length l)))
+                   (block acc #f (+ j 1))
+                   (scan (+ j 1) (cons (vector-ref lines j) acc))))
+              ((closed-text l) => (lambda (last) (block (cons last acc) #f (+ j 1))))
+              ((or (str-contains? l closer) (and (string=? l "") (< j (- n 1)))) #f)
+              (else (scan (+ j 1) (cons l acc)))))))
+    (cond
+      (fence (scan (+ i 1) '()))
+      (closer
+       (let ((head (substring line 2 (string-length line))))
+         (cond ((closed-text head) => (lambda (text) (block (list text) #f (+ i 1))))
+               ((str-contains? head closer) #f)
+               (else (scan (+ i 1) (list head))))))
+      (else #f))))
+
+;; The rows of a formula or diagram: drawn, or its source as a code block.
+(define (md-drawing-rows b width)
+  (let ((kind (vector-ref b 0)) (source (vector-ref b 1)))
+    (or (drawing-rows kind source (vector-ref b 2) width)
+        (append (md-code-top (symbol->string kind) width)
+                (append-map (lambda (l) (md-code-line (theme-fg 'text l) width)) (str-split-lines source))
+                (md-code-bottom width)))))
+
+;; Can what draws this text change while the text does not?
+(define (md-draws? text)
+  (any (lambda (mark) (str-contains? text mark)) '("![" "```m" "$" "\\(" "\\[")))
+
 (define (md-hr-line? line)
   (let ((t (str-trim line)))
     (and (>= (string-length t) 3)
@@ -1784,6 +1858,12 @@
               ;; Blank line
               ((string=? trimmed "")
                (go (+ i 1) (cons "" acc)))
+              ;; Formula or diagram. While it is open, the lines after this one belong to it.
+              ((and (memv (string-ref trimmed 0) '(#\` #\$ #\\)) (md-drawing lines i))
+               => (lambda (b)
+                    (let* ((next (vector-ref b 3))
+                           (acc (append (reverse (md-drawing-rows b inner)) acc)))
+                      (go next (if (and (< next n) (not (blank-line? next))) (cons "" acc) acc)))))
               ;; Fenced code block ```lang
               ((str-prefix? "```" (str-trim-left line))
                (let* ((tl (str-trim-left line))

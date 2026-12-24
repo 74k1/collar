@@ -1034,6 +1034,34 @@ In other terminals, and for a file that cannot be shown, the line shows only
 the path, as a link.
 .Nm
 never fetches a URL for an image.
+.Pp
+A formula in LaTeX
+.Li ( $$...$$ ,
+.Li \e[...\e] ,
+or a
+.Li math
+code block) and a
+.Li mermaid
+code block are drawn while the answer arrives.
+Where the terminal shows images,
+.Li render-svg
+(RaTeX) and
+.Li pele-svg
+draw them, and
+.Xr resvg 1
+makes the PNG.
+Elsewhere, or if one of these is not on
+.Ev PATH ,
+.Li utftex
+and
+.Li mermaid-ascii
+draw them as text.
+A formula within a line,
+.Li $...$
+or
+.Li \e(...\e) ,
+is one row high; as text it is drawn only if it fits in one.
+What cannot be drawn is shown as its source.
 .Sh JSON EVENTS
 With
 .Fl -json ,

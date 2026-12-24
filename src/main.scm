@@ -26,6 +26,7 @@
 (include "agent.scm")
 (include "goal.scm")
 (include "vt.scm")
+(include "drawings.scm")
 (include "transcript.scm")
 (include "editor.scm")
 (include "completion.scm")

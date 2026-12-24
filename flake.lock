@@ -16,9 +16,44 @@
         "type": "github"
       }
     },
+    "nixpkgs_2": {
+      "locked": {
+        "lastModified": 1797460341,
+        "narHash": "sha256-NxW4dvb9hbBje56jymYsBWiG0ychvcbDJknuLDnO7zE=",
+        "owner": "nixos",
+        "repo": "nixpkgs",
+        "rev": "23bf3288d87fd6d46b0f2ef6e7050b770839f5d6",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nixos",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs",
+        "tixpkgs": "tixpkgs"
+      }
+    },
+    "tixpkgs": {
+      "inputs": {
+        "nixpkgs": "nixpkgs_2"
+      },
+      "locked": {
+        "lastModified": 1798108288,
+        "narHash": "sha256-Y8339pf7/viiBnVDICpLkEn4VrK6Bh7T/dfGcXV2XBE=",
+        "owner": "74k1",
+        "repo": "tixpkgs",
+        "rev": "2c5f9eca05c46f45347b8ba08bb76ebe7b16d80f",
+        "type": "github"
+      },
+      "original": {
+        "owner": "74k1",
+        "repo": "tixpkgs",
+        "type": "github"
       }
     }
   },

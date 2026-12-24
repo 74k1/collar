@@ -3,9 +3,11 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # Its own nixpkgs, so that the binaries in its cache fit.
+    tixpkgs.url = "github:74k1/tixpkgs";
   };
 
-  outputs = { self, nixpkgs }:
+  outputs = { self, nixpkgs, tixpkgs }:
     let
       baseVersion = nixpkgs.lib.trim (builtins.readFile ./VERSION);
       collarVersion =
@@ -31,7 +33,10 @@
             aliases = [ "cl" "lsh" ];
             systemPrompt = ./templates/collar/system.md;
             defaultMemory = ./templates/collar/memory.md;
-            extraShellPackages = [ pkgs.fq ];
+            extraShellPackages = [ pkgs.fq pkgs.libtexprintf pkgs.resvg ]
+              ++ builtins.attrValues (builtins.intersectAttrs
+                { ratex = null; pele-svg = null; mermaid-ascii = null; }
+                (tixpkgs.packages.${system} or { }));
           };
           default = collar;
         });

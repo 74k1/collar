@@ -909,7 +909,9 @@
        "\nAfter each turn the framework appends one line with the turn number, current context size, tokens and cost so far, elapsed time, and background job status. `collar --help` lists local commands (`bg`, `jobs`, `kill`, etc.).\n"
        (if interactive?
            (string-append
-            "In this interactive session: to show the user an image file, write ![alt](path) on its own line. Use `collar secret NAME` to request credentials without putting them in the conversation (later commands receive $NAME), and `sudo -A` or `collar askpass` when a command needs a password. Once per session, use `collar name <a few words>` to set a short task label unless the user named it. If a command may run for minutes, start it with `collar bg` and reply instead of waiting; the job wakes you with its result when it ends.\n"
+            "In this interactive session: to show the user an image file, write ![alt](path) on its own line."
+            (if (drawings-supported?) " LaTeX math and ```mermaid blocks in your replies are drawn." "")
+            " Use `collar secret NAME` to request credentials without putting them in the conversation (later commands receive $NAME), and `sudo -A` or `collar askpass` when a command needs a password. Once per session, use `collar name <a few words>` to set a short task label unless the user named it. If a command may run for minutes, start it with `collar bg` and reply instead of waiting; the job wakes you with its result when it ends.\n"
             "Reply without calling a tool to return control to the user; when a task is done, say what was produced and where.")
            "When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.")
        files)))

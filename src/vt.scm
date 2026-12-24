@@ -163,6 +163,7 @@
 
 (define *image-max-file-bytes* 16777216)
 ;; ((key . #(state id png dims box job sent-box)) ...). png gives the bytes; #f once they are sent.
+;; key: the file, or "" for a drawing.
 (define *shown-images* '())
 (define *image-next-id* 1)
 (define *images-version* 0)     ; changes when an image draws differently
@@ -213,18 +214,44 @@
                     (cond ((find-in-path "rsvg-convert") => (lambda (b) (list b path)))
                           ((find-in-path "resvg") => (lambda (b) (list b "-c" path)))
                           (else #f))))
-         (p (and argv (proc-spawn argv '() #f #f)))
-         (e (vector (cond (p 'converting) (dims 'ready) (else 'failed))
-                    *image-next-id*
-                    (lambda () (handle-exceptions _ #f (read-file-string path)))
-                    dims
-                    #f
-                    (and p (make-catalog-job "image" 'image (vector-ref p 0) (vector-ref p 1)
-                                             #f '() (+ (now-ms) 10000) #f))
-                    #f)))
+         (p (and argv (proc-spawn argv '() #f #f))))
+    (image-entry-add! key
+                      (cond (p 'converting) (dims 'ready) (else 'failed))
+                      (lambda () (handle-exceptions _ #f (read-file-string path)))
+                      dims
+                      (and p (make-catalog-job "image" 'image (vector-ref p 0) (vector-ref p 1)
+                                               #f '() (+ (now-ms) 10000) #f)))))
+
+(define (image-entry-add! key state png dims job)
+  (let ((e (vector state *image-next-id* png dims #f job #f)))
     (set! *image-next-id* (+ *image-next-id* 1))
     (set! *shown-images* (cons (cons key e) *shown-images*))
     e))
+
+;; Other bytes for an image: the terminal gets them under the same number.
+(define (image-entry-replace! e png dims)
+  (vector-set! e 2 (lambda () png))
+  (vector-set! e 3 dims)
+  (vector-set! e 6 #f))
+
+;; The rows of cells that show an image that is ready.
+(define (image-entry-rows e inner)
+  (let* ((dims (vector-ref e 3))
+         (cell (or (tty-cell-pixels) '(10 . 20)))
+         (box (image-box (car dims) (cdr dims) (car cell) (cdr cell) inner
+                         (min *image-max-rows* (max 4 (- (cdr (tty-size)) 8))))))
+    (vector-set! e 4 box)
+    (image-placeholder-rows (vector-ref e 1) (car box) (cdr box))))
+
+;; The cells that show an image within a line of text, one row high, or #f if it is too wide.
+(define (image-entry-line e)
+  (let* ((dims (vector-ref e 3))
+         (cell (or (tty-cell-pixels) '(10 . 20)))
+         (cols (inexact->exact (ceiling (/ (* (car dims) (min 1 (/ (cdr cell) (cdr dims)))) (car cell))))))
+    (and (<= cols 40)
+         (begin
+           (vector-set! e 4 (cons cols 1))
+           (car (image-placeholder-rows (vector-ref e 1) cols 1))))))
 
 ;; The rows an image line of an answer draws, inner columns wide.
 (define (image-rows alt target inner)
@@ -243,15 +270,7 @@
               (e (and key (or (alist-ref key *shown-images* string=?) (image-entry-new! key path size)))))
          (if (not (and e (eq? (vector-ref e 0) 'ready)))
              (caption #f)
-             (let* ((id (vector-ref e 1))
-                    (dims (vector-ref e 3))
-                    (cell (or (tty-cell-pixels) '(10 . 20)))
-                    (box (image-box (car dims) (cdr dims) (car cell) (cdr cell) inner
-                                    (min *image-max-rows* (max 4 (- (cdr (tty-size)) 8))))))
-               (vector-set! e 4 box)
-               (append (map (lambda (r) (string-append CC-SKIP r))
-                            (image-placeholder-rows id (car box) (cdr box)))
-                       (caption #f)))))))))
+             (append (map (lambda (r) (string-append CC-SKIP r)) (image-entry-rows e inner)) (caption #f))))))))
 
 ;; What the terminal needs before it draws `screen`, a vector of rows: each image there that
 ;; it does not have, and the box of each that has none or another one.
@@ -294,6 +313,7 @@
 (define (images-forget!)
   (for-each (lambda (kv) (catalog-job-abort! (vector-ref (cdr kv) 5))) *shown-images*)
   (set! *shown-images* '())
+  (drawings-forget!)
   (set! *images-version* (+ *images-version* 1)))
 
 (define (detect-clipboard-cmd!)
