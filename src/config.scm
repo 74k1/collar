@@ -6,6 +6,7 @@
 
 (import (chicken base)
         (chicken file)
+        (only (chicken file posix) file-stat regular-file?)
         (chicken io)
         (chicken pathname)
         (chicken port)
@@ -140,18 +141,26 @@
 ;; What a config form holds that collar does not read: a key it does not know, or a
 ;; value the reader refuses and so ignores. One line each, for the operator.
 (define (config-problems form)
+  (define (entries? xs) (and (list? xs) (not (any (lambda (x) (not (pair? x))) xs))))
+  (define (bad-provider? p)
+    (not (and (pair? p) (string? (car p)) (entries? (cdr p))
+              (string? (or (sexp-ref (cdr p) "apiKeyFile" #f) ""))
+              (member (sexp-ref (cdr p) "api" "openai-chat")
+                      '("openai-chat" "openai-responses" "anthropic" "codex" "claude-code"))
+              (string? (sexp-ref (cdr p) "baseUrl" "")))))
   (let* ((one-of (lambda xs (lambda (v) (member v xs))))
          (strings? (lambda (v) (and (list? v) (null? (filter (lambda (x) (not (string? x))) v)))))
          (int-in (lambda (lo hi) (lambda (v) (and (integer? v) (>= v lo) (<= v hi)))))
+         (providers? (lambda (ps) (and (list? ps) (not (any bad-provider? ps)))))
          (top `((name . ,string?) (shell . ,string?) (default-provider . ,string?)
                 (default-model . ,string?) (base-url . ,string?)
                 (default-thinking . ,valid-thinking-level?) (default-memory . ,string?)
                 (system-prompt . ,string?)
-                (base16 . ,list?) (settings . ,list?)
-                (providers . ,list?) (secret-env . ,list?)))
+                (base16 . ,entries?) (settings . ,list?)
+                (providers . ,providers?) (secret-env . ,list?)))
          (settings
           `(("thinking" . ,valid-thinking-level?) ("thinkingLevels" . ,list?)
-            ("base16" . ,list?) ("palette" . ,string?) ("accent" . ,(apply one-of *accent-slots*))
+            ("base16" . ,entries?) ("palette" . ,string?) ("accent" . ,(apply one-of *accent-slots*))
             ("themeBackground" . ,boolean?)
             ("panel" . ,(one-of "frameless" "hairline" "dotted" "recessed"))
             ("debugView" . ,boolean?)
@@ -415,8 +424,26 @@
                (pathname-strip-directory path))
         "bash")))
 
+(define *config-stamp* #f)
+;; Atomic replacements can have the same mtime. The first field of file-stat is the inode.
+(define (config-stamp path)
+  (let ((mtime (file-mtime-ms path)))
+    (and mtime (handle-exceptions _ #f (cons (vector-ref (file-stat path) 0) mtime)))))
+
+(define (read-user-config)
+  (let ((path (collar-user-config-path)))
+    (set! *config-stamp* (config-stamp path))
+    (and *config-stamp*
+         (handle-exceptions _ #f
+           (and (regular-file? path)
+                (call-with-input-file path
+                  (lambda (p)
+                    (and (<= (file-size p) 1048576)
+                         (let ((form (read p)))
+                           (and (not (eof-object? form)) (eof-object? (read p)) form))))))))))
+
 ;; Fast boot config loader (reads at most 2 tiny sexp files, zero secret I/O).
-(define (load-config cli-args)
+(define (load-config cli-args #!optional (user-form (read-user-config)))
   (set! *config-problems* '())
   (let ((cfg (make-collar-config
               (or (get-environment-variable "COLLAR_BIN_NAME") "collar")
@@ -436,8 +463,7 @@
             (map (lambda (p) (string-append "COLLAR_DECLARED_CONFIG: " p))
                  (config-file-problems decl form))))))
     ;; 2. User XDG config
-    (let* ((path (collar-user-config-path))
-           (user-form (read-sexp-file path)))
+    (let ((path (collar-user-config-path)))
       (when user-form (apply-config-sexp! cfg user-form))
       (set! *config-problems*
         (append *config-problems*

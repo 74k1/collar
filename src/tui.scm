@@ -44,7 +44,7 @@
                   ;; /resume panel, cross-directory resume prompt, /tree panel & rewind prompt
                   resume-panel dir-prompt tree-panel tree-prompt held-model usage-panel user-job outcome)
   tui-state?
-  (cfg                ts-cfg)
+  (cfg                ts-cfg                ts-cfg-set!)
   (cols               ts-cols               ts-cols-set!)
   (rows               ts-rows               ts-rows-set!)
   (branch             ts-branch             ts-branch-set!)
@@ -1380,6 +1380,41 @@
 ;;; Main TUI poll(2) event loop
 ;;; ---------------------------------------------------------------------------
 
+(define *config-check-ms* 0)
+(define *pending-config* #f)
+
+(define (tui-check-config! ts now)
+  (when (>= now *config-check-ms*)
+    (set! *config-check-ms* (+ now 1000))
+    (unless (or (ts-away ts) (ts-picker ts)
+                (equal? *config-stamp* (config-stamp (collar-user-config-path))))
+      (let ((form (read-user-config)))
+        (when *config-stamp*
+          (if (or (not form) (pair? (config-problems form)))
+              (tui-flash! ts "Invalid config.sexp. Keeping the previous settings." 4000 #t)
+              (set! *pending-config* (tui-reload-settings! ts form)))))))
+  ;; A protocol change converts the transcript. Do not split a run at a tool call.
+  (when (and *pending-config* (not (tui-working? ts)) (not (ts-away ts)))
+    (let* ((cfg *pending-config*) (old (ts-cfg ts)) (ss (ts-session ts))
+           (provider (if ss (ss-provider ss) (cfg-provider old))))
+      (set! *pending-config* #f)
+      (cfg-provider-set! cfg provider)
+      (cfg-model-set! cfg (if ss (ss-model ss) (cfg-model old)))
+      (cfg-model-named?-set! cfg (cfg-model-named? old))
+      (cfg-thinking-set! cfg (cfg-thinking old))
+      (cfg-base-url-set! cfg (cfg-base-url old))
+      (cfg-shell-set! cfg (cfg-shell old))
+      (unless (eq? (cfg-kitty-keys? cfg) (cfg-kitty-keys? old))
+        (tty-set-kitty-active! (cfg-kitty-keys? cfg))
+        (tty-write-all (if (cfg-kitty-keys? cfg) TERM-KITTY-ON TERM-KITTY-OFF)))
+      (unless (cfg-progress? cfg) (tui-emit-progress! ts 'clear))
+      (ts-cfg-set! ts cfg)
+      (when ss
+        (ss-budget-set! ss (cfg-budget cfg))
+        (when (assoc provider (cfg-providers cfg))
+          (session-refresh-endpoint! ss cfg)))
+      (ts-dirty?-set! ts #t))))
+
 (define (tui-compute-timeout-ms ts)
   (let ((now (now-ms))
         (best #f))
@@ -1387,6 +1422,7 @@
       (when t
         (let ((d (max 0 (- t now))))
           (set! best (if best (min best d) d)))))
+    (add-deadline! *config-check-ms*)
     (when (ts-esc-pending-ms ts) (add-deadline! (ts-esc-pending-ms ts)))
     (when (ts-flash-until-ms ts)
       (when (ts-flash-msg ts) (add-deadline! (ts-flash-until-ms ts))))
@@ -1737,6 +1773,7 @@
                                  (if (or (< base-to 0) (< rem base-to)) rem base-to))
                                base-to)))
                   (sys-poll fds evs revs nfds to))
+                (tui-check-config! ts (now-ms))
                 ;; Drain stdin only when poll reports input or hangup
                 (when (and (not (ts-away ts))
                            (not (= (bitwise-and (s32vector-ref revs 0) (bitwise-ior POLLIN POLLHUP)) 0)))

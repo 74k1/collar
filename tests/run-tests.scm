@@ -785,6 +785,45 @@
   (unset-environment-variable! "COLLAR_DECLARED_CONFIG")
   (delete-file p))
 
+;; A save from another terminal, including an atomic replacement while a tool runs.
+(let* ((path (collar-user-config-path))
+       (save! (lambda (api settings)
+                (write-user-config-body!
+                 `((default-provider . "other") (default-model . "other-model")
+                   (providers ("box" ("api" . ,api) ("baseUrl" . "http://localhost/v1")))
+                   (settings . ,settings)))))
+       (_ (save! "openai-chat" '()))
+       (cfg (load-config '("--provider" "box" "--model" "m" "--thinking" "high")))
+       (ts (tui-state-new cfg 80 24 #f))
+       (ss (tui-ensure-session! ts))
+       (thinking (ss-thinking ss)))
+  (session-append-user! ss "keep this")
+  (cfg-model-named?-set! cfg #f)
+  (ts-phase-set! ts 'tool)
+  (save! "openai-responses" '(("palette" . "Nord") ("showThoughts" . #f) ("width" . 80)))
+  (tui-check-config! ts 1000)
+  (check-equal "appearance changes even during a tool call" (list *palette-name* *show-thoughts?* *measure*) '("Nord" #f 80))
+  (check-equal "the provider waits until idle" (ss-proto ss) 'openai-chat)
+  (ts-phase-set! ts 'idle)
+  (tui-check-config! ts 1001)
+  (check-equal "a saved protocol takes effect without a restart" (ss-proto ss) 'openai-responses)
+  (check-equal "reload does not reapply the startup model on resume" (cfg-model-named? (ts-cfg ts)) #f)
+  (check-equal "reload keeps the active model and thinking level"
+               (list (ss-provider ss) (ss-model ss) (ss-thinking ss)) (list "box" "m" thinking))
+  (check-equal "the converted transcript keeps the prompt"
+               (extract-portable-messages (ss-items-vec ss)) '(("user" . "keep this")))
+  (write-file-atomic! path "(collar-config-v1 (settings" #o600)
+  (tui-check-config! ts 2000)
+  (check-equal "an incomplete save keeps the last good config" *palette-name* "Nord")
+  (save! "wrong-api" '())
+  (tui-check-config! ts 3000)
+  (check-equal "an invalid provider does not change the protocol or palette"
+               (list (ss-proto ss) *palette-name*) '(openai-responses "Nord"))
+  (save! "openai-responses" '())
+  (tui-check-config! ts 4000)
+  (check-equal "removed settings return to defaults" (list *palette-name* *show-thoughts?* *measure*) '("default" #t #f))
+  (delete-file path))
+
 ;; Custom provider key resolution (inline apiKey, $ENV indirection, apiKeyEnv, apiKeyFile)
 (let ((cfg (load-config '())))
   (apply-config-sexp!

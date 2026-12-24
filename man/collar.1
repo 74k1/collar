@@ -1182,6 +1182,14 @@ guard.
 .Bl -tag -width Ds
 .It Pa ~/.config/collar/config.sexp
 Configuration.
+Each interactive instance checks this file for changes once a second.
+Appearance changes apply during a run.
+Other settings, including changes to a custom provider's API, apply when idle.
+Each instance keeps its shell, selected provider, model, thinking level and base URL override.
+If the protocol changes, the new transcript contains the user and assistant text.
+The original tool history remains in
+.Cm /tree .
+If the file is missing or invalid, the previous settings stay in effect.
 At startup,
 .Nm
 reports unknown top-level and settings keys, invalid values and unreadable
