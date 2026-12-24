@@ -1171,6 +1171,11 @@ the user.
 Read when a session starts (up to 32 KiB) unless
 .Ev COLLAR_NO_MEMORY
 is set to 1 or true.
+The prompt tells the model to leave the file as it is unless a later session
+would go wrong without a new entry, and to keep it under 12 KB (at most about
+5000 tokens).
+.Nm
+does not enforce that size.
 If it does not exist yet and
 .Li default-memory
 is set in

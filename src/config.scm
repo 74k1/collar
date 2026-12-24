@@ -905,7 +905,7 @@
            ""
            (string-append
             "Your persistent memory across sessions is " (collar-memory-path)
-            ". You can edit it; changes take effect in the next session.\n"))
+            ". You can edit it; changes take effect in the next session. Leave it as it is unless a later session would go wrong without something you learned in this one. If you do edit it, read it again first, because other sessions edit it too, and keep it under 12 KB: every prompt carries the whole file.\n"))
        "\nAfter each turn the framework appends one line with the turn number, current context size, tokens and cost so far, elapsed time, and background job status. `collar --help` lists local commands (`bg`, `jobs`, `kill`, etc.).\n"
        (if interactive?
            (string-append
