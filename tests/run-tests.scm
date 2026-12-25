@@ -2777,7 +2777,14 @@
     (check-equal "Alt+R also turns auto-send off" (cfg-voice-auto-send cfg) #f)
     (tui-handle-key! ts 'ctrl-u)
     (voice-insert! ts v "/quit ship it")
-    (check-equal "dictation cannot issue a slash command" (ed-text ed) "/quit"))
+    (check-equal "dictation cannot issue a slash command" (ed-text ed) "/quit")
+    (let ((path (get-environment-variable "PATH")))
+      (set-environment-variable! "PATH" "")
+      (voice-start! ts 'record "auto")
+      (set-environment-variable! "PATH" path)
+      (check-equal "dictation without the helper names the helper"
+                   (list *voice* (vector-ref (car (ts-flash-msg ts)) 1))
+                   '(#f "Cannot run collar-voice. Check that it is installed"))))
 
   ;;; 16b. Transcript: compact commands, inline thoughts, and joined collapse
   (let* ((cfg (load-config '()))
