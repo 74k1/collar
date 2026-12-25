@@ -595,6 +595,7 @@
                            (parsed-items parsed-items)
                            ((and raw (= (string-length (str-trim raw)) 0)) (vector))
                            (else (or (session-recover-items-from-tree dir old-proto) (vector)))))
+                  (items (transcript-answer-calls old-proto items))
                   (ff-raw (meta-str meta "forkedFrom"))
                   (ff (and (> (string-length ff-raw) 0) ff-raw))
                   (ss (make-session-state dir tpath old-proto
@@ -642,6 +643,7 @@
        (let* ((mi (str-index-of body "\n[harness] turn "))
               (b (if mi (substring body 0 mi) body)))
          (or (string=? b "[cancelled before execution]")
+             (string=? b interrupted-result)
              (and (str-last-index-of b "\n[timed out") #t)
              (let ((ei (str-last-index-of b "\n[exit ")))
                (and ei
@@ -1209,24 +1211,48 @@
      all)
     (if (null? all) 1 0)))
 
+;; The IDs of the calls in an item, or of the results in it.
+(define (item-call-ids proto it result?)
+  (case (proto-schema-family proto)
+    ((responses)
+     (if (equal? (json-alist-ref it "type") (if result? "function_call_output" "function_call"))
+         (list (json-alist-ref it "call_id")) '()))
+    ((anthropic)
+     (map (lambda (b) (json-alist-ref b (if result? "tool_use_id" "id")))
+          (blocks-of (json-alist-ref it "content") (if result? "tool_result" "tool_use"))))
+    (else
+     (if result?
+         (if (equal? (json-alist-ref it "role") "tool") (list (json-alist-ref it "tool_call_id")) '())
+         (let ((calls (json-alist-ref it "tool_calls")))
+           (if (vector? calls) (map (lambda (c) (json-alist-ref c "id")) (vector->list calls)) '()))))))
+
+(define interrupted-result
+  "[interrupted: no result was recorded. The command can have run in part or in full.]")
+
+;; If collar stops before a command returns, its call has no result, and providers refuse
+;; the transcript. Put a result directly after each such call. IDs can occur again, so go
+;; from the end: a result belongs to the nearest call before it.
+(define (transcript-answer-calls proto items)
+  (let ((results (make-hash-table)))
+    (let loop ((i (- (vector-length items) 1)) (out '()))
+      (if (< i 0)
+          (list->vector out)
+          (let* ((it (vector-ref items i))
+                 (calls (item-call-ids proto it #f))
+                 (open (filter (lambda (id) (not (hash-table-ref/default results id #f))) calls)))
+            (for-each (lambda (id) (hash-table-delete! results id)) calls)
+            (for-each (lambda (id) (hash-table-set! results id #t)) (item-call-ids proto it #t))
+            (loop (- i 1)
+                  (cons it (if (null? open)
+                               out
+                               (append (tool-result-items
+                                        proto (map (lambda (id) (cons id interrupted-result)) open) "")
+                                       out)))))))))
+
 ;; An edit can remove the very command that made it. Its result is not in the
 ;; file yet. Keep that call, but do not guess which half of an older pair to keep.
 (define (transcript-check-tools proto items pending)
-  (let ((family (proto-schema-family proto))
-        (open (make-hash-table)) (restore '()) (problem #f))
-    (define (ids it result?)
-      (case family
-        ((responses)
-         (if (equal? (json-alist-ref it "type") (if result? "function_call_output" "function_call"))
-             (list (json-alist-ref it "call_id")) '()))
-        ((anthropic)
-         (map (lambda (b) (json-alist-ref b (if result? "tool_use_id" "id")))
-              (blocks-of (json-alist-ref it "content") (if result? "tool_result" "tool_use"))))
-        (else
-         (if result?
-             (if (equal? (json-alist-ref it "role") "tool") (list (json-alist-ref it "tool_call_id")) '())
-             (let ((calls (json-alist-ref it "tool_calls")))
-               (if (vector? calls) (map (lambda (c) (json-alist-ref c "id")) (vector->list calls)) '()))))))
+  (let ((open (make-hash-table)) (restore '()) (problem #f))
     (define (waiting id) (hash-table-ref/default open id #f))
     (define (reject i why)
       (set! problem (format "items[~A]: ~A. Keep or remove each tool call and its result together" i why)))
@@ -1236,16 +1262,16 @@
                     (cond ((or (not (string? id)) (string=? id "")) (reject i "tool call has no ID"))
                           ((waiting id) (reject i "duplicate tool call"))
                           (else (hash-table-set! open id i))))
-                  (ids it #f))
+                  (item-call-ids proto it #f))
         (for-each (lambda (id)
                     (if (and (string? id) (waiting id))
                         (hash-table-delete! open id)
                         (reject i "tool result has no matching call")))
-                  (ids it #t))))
+                  (item-call-ids proto it #t))))
     (when (and pending (not problem))
       (for-each
        (lambda (it)
-         (let* ((calls (ids it #f)) (i (any waiting calls)))
+         (let* ((calls (item-call-ids proto it #f)) (i (any waiting calls)))
            (when (pair? calls)
              (if i
                  (for-each (lambda (id)

@@ -20,7 +20,7 @@
   (let* ((mi (str-index-of body "\n[harness] turn "))
          (b (if mi (substring body 0 mi) body))
          (ti (str-last-index-of b "\n[timed out"))
-         (cancelled? (string=? b "[cancelled before execution]"))
+         (cancelled? (or (string=? b "[cancelled before execution]") (string=? b interrupted-result)))
          (skipped? (string=? b "[skipped due to user steering]"))
          (ei (or ti (str-last-index-of b "\n[exit ")))
          (code (and ei (not ti)
@@ -109,6 +109,9 @@
       (set! shown (ss-items-vec ss))
       (tui-install-session! ts ss)
       (paint))
+    ;; The session that is open can have a command running. Its result must be in the file first.
+    (when (and (ts-session ts) (string=? dir (ss-dir (ts-session ts))))
+      (tui-cancel-active! ts #t))
     (let ((ss (handle-exceptions _ #f (session-load! (ts-cfg ts) dir #t (and paint preview)))))
       (cond ((not ss)
              (when shown
