@@ -1,4 +1,4 @@
-;;;; settings.scm — /settings tabs (Appearance, Transcript, Terminal, Agent & Safety, Providers) and safety docks.
+;;;; settings.scm — /settings tabs and safety docks.
 
 (import (chicken base)
         (chicken file)
@@ -10,12 +10,12 @@
         (srfi 4))
 
 ;;; ---------------------------------------------------------------------------
-;;; Settings: 4 idiomatic tabs (Appearance · Transcript · Terminal · Agent & Safety)
+;;; Settings
 ;;; ---------------------------------------------------------------------------
 
 (define *timeout-steps* '(30 60 120 300 600 1800 3600))
 (define *budget-steps* '(#f 0.5 1.0 2.5 5.0 10.0 25.0))
-(define *settings-tab-names* '("Appearance" "Transcript" "Terminal" "Agent & Safety" "Providers"))
+(define *settings-tab-names* '("Appearance" "Transcript" "Terminal" "Agent & Safety" "Providers" "Speech"))
 
 ;; Reapply both layers so deleting a setting restores its declared or built-in value.
 (define (tui-reload-settings! ts form)
@@ -35,6 +35,10 @@
     (let ((cfg (load-config (command-line-arguments) form)))
       (unless (= *detail* detail) (tui-set-detail! ts *detail*))
       (unless (eq? *show-thoughts?* thoughts) (tui-set-show-thoughts! ts *show-thoughts?*))
+      (cfg-voice-style-set! old (cfg-voice-style cfg))
+      (cfg-recognizer-set! old (cfg-recognizer cfg))
+      (cfg-microphone-set! old (cfg-microphone cfg))
+      (cfg-vocabulary-set! old (cfg-vocabulary cfg))
       (unless (and (equal? (cfg-spinner cfg) (cfg-spinner old))
                    (equal? (cfg-spinner-label cfg) (cfg-spinner-label old))
                    (eq? (cfg-nsfw cfg) (cfg-nsfw old)))
@@ -118,6 +122,8 @@
                                                            (or (cfg-spinner-label (ts-cfg ts)) "random") dir))))
                 "Working status phrase shown next to the spinner (enter lists them)")
         (toggle "spicy labels" "nsfw" "Include bold phrases when shuffling thinking labels" cfg-nsfw cfg-nsfw-set!)
+        (voice-choice "voice animation" "voiceAnimation" (voice-options) cfg-voice-style cfg-voice-style-set!
+                      "Animation during dictation (enter previews them)")
         (vector "measure"
                 (lambda (cfg) (if *measure* (string-append (number->string *measure*) " cols") "terminal width"))
                 (lambda (ts dir)
@@ -225,6 +231,14 @@
                     (cfg-leash-set! cfg next)
                     (handle-exceptions _ #f (save-user-setting! "leash" next))))
                 "Linux Landlock child-shell sandbox (off allows local setuid sudo; vault-shield blocks ~/.ssh etc.)")))
+      ((5)
+       (list
+        (vector "microphone" (lambda (cfg) (voice-input-label (cfg-microphone cfg)))
+                voice-inputs! "Choose a PipeWire input (Ctrl+R in the list tests it)")
+        (voice-choice "recognizer" "recognizer" *recognizers* cfg-recognizer cfg-recognizer-set!
+                      "Local speech model (Ctrl+R in the prompt starts dictation)")
+        (toggle "contextual vocabulary" "contextualVocabulary"
+                "Give Parakeet names from the prompt and working directory" cfg-vocabulary cfg-vocabulary-set!)))
       (else (provider-rows cfg)))))
 
 (define (tui-open-settings! ts #!optional (tab 0))

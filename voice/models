@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/voice
+mkdir -p "$cache"
+cd "$cache"
+tmp=$(mktemp -d .download.XXXXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+fetch() {
+    local name=sherpa-onnx-$1
+    if [[ -d $name ]]; then return; fi
+    curl -A 'OpenAI File Downloader, XaiImageApiFetch/1.0' -fL --max-time 900 \
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$name.tar.bz2" -o "$tmp/archive"
+    echo "$2  $tmp/archive" | sha256sum -c -
+    tar -xjf "$tmp/archive" -C "$tmp"
+    mv -T "$tmp/$name" "$name"
+}
+fetch moonshine-tiny-en-quantized-2026-02-27 9ec31b342d8fa3240c3b81b8f82e1cf7e3ac467c93ca5a999b741d5887164f8d
+fetch whisper-tiny.en 2bd6cf965c8bb3e068ef9fa2191387ee63a9dfa2a4e37582a8109641c20005dd
+fetch nemo-parakeet-tdt-0.6b-v2-int8 32138e576b4f074155bb3c51f3a7c242c741948b5fce2c6e670cfbf43ccd4775
+dir=sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8
+# NeMo exports the BPE pieces in merge order, with a final transducer blank.
+awk '$1 != "<blk>" {printf "%s\t%.1f\n", $1, ($2 ? 1-$2 : 0)}' "$dir/tokens.txt" > "$tmp/bpe.vocab"
+mv -f "$tmp/bpe.vocab" "$dir/bpe.vocab"

@@ -31,6 +31,7 @@
 (include "editor.scm")
 (include "completion.scm")
 (include "panels.scm")
+(include "voice.scm")
 (include "settings.scm")
 (include "commands.scm")
 (include "tui.scm")

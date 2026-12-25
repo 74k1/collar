@@ -55,7 +55,7 @@
 ;;; Runtime configuration record (plain vector/defstruct style)
 (define-record-type collar-config
   (make-collar-config name shell provider model base-url thinking
-                    spinner spinner-label nsfw copy-on-select
+                    spinner spinner-label voice-style recognizer microphone vocabulary nsfw copy-on-select
                     show-hardware-cursor default-timeout-s
                     providers secret-env session-dir print-prompt
                     secrets-loaded? json? resume
@@ -71,6 +71,10 @@
   (thinking             cfg-thinking             cfg-thinking-set!)
   (spinner              cfg-spinner              cfg-spinner-set!)
   (spinner-label        cfg-spinner-label        cfg-spinner-label-set!)
+  (voice-style          cfg-voice-style          cfg-voice-style-set!)
+  (recognizer           cfg-recognizer           cfg-recognizer-set!)
+  (microphone           cfg-microphone           cfg-microphone-set!)
+  (vocabulary           cfg-vocabulary           cfg-vocabulary-set!)
   (nsfw                 cfg-nsfw                 cfg-nsfw-set!)
   (copy-on-select       cfg-copy-on-select       cfg-copy-on-select-set!)
   (show-hardware-cursor cfg-show-hardware-cursor cfg-show-hardware-cursor-set!)
@@ -169,6 +173,9 @@
             ("favourites" . ,strings?) ("diff" . ,string?) ("diffLimit" . ,(int-in 10 2000))
             ("width" . ,integer?)
             ("spinner" . ,string?) ("spinnerLabel" . ,string?) ("nsfw" . ,boolean?)
+            ("voiceAnimation" . ,(lambda (v) (member v (voice-options))))
+            ("recognizer" . ,(lambda (v) (member v *recognizers*)))
+            ("microphone" . ,voice-input?) ("contextualVocabulary" . ,boolean?)
             ("copyOnSelect" . ,boolean?) ("showHardwareCursor" . ,boolean?)
             ("defaultTimeoutS" . ,(int-in 1 86400))
             ("budget" . ,parse-positive-number)
@@ -281,6 +288,14 @@
               (set! *favourites* fv)))
           (let ((wv (sexp-ref st "width" #f)))
             (when (integer? wv) (set! *measure* (and (>= wv 40) (<= wv 1000) wv))))
+          (let ((style (sexp-ref st "voiceAnimation" #f))
+                (engine (sexp-ref st "recognizer" #f))
+                (mic (sexp-ref st "microphone" #f))
+                (bias (sexp-ref st "contextualVocabulary" (cfg-vocabulary cfg))))
+            (when (member style (voice-options)) (cfg-voice-style-set! cfg style))
+            (when (member engine *recognizers*) (cfg-recognizer-set! cfg engine))
+            (when (voice-input? mic) (cfg-microphone-set! cfg mic))
+            (when (boolean? bias) (cfg-vocabulary-set! cfg bias)))
           (let ((sp (sexp-ref st "spinner" #f)))
             (when (string? sp) (cfg-spinner-set! cfg sp)))
           (let ((sl (sexp-ref st "spinnerLabel" #f)))
@@ -449,7 +464,7 @@
               (or (get-environment-variable "COLLAR_BIN_NAME") "collar")
               (current-shell)
               #f #f #f #f
-              "random" "random"
+              "random" "random" "shuffle" "parakeet" "auto" #t
               #t #t #f 120
               '() '() #f #f #f #f #f
               #f #f #f "off" "ask"

@@ -43,6 +43,7 @@ endif
 SRCS := \
 	src/sys.scm \
 	src/text.scm \
+	src/voice.scm \
 	src/config.scm \
 	src/auth.scm \
 	src/prices.scm \
@@ -76,7 +77,7 @@ all: build
 # Everything that is built goes to $(BUILD_DIR); nothing is written beside the sources.
 build: $(BUILD_DIR)/collar
 
-$(BUILD_DIR)/collar: $(SRCS) Makefile VERSION src/bytes.h src/spinners_data.h src/syntax.h
+$(BUILD_DIR)/collar: $(SRCS) Makefile VERSION src/bytes.h src/spinners_data.h src/syntax.h src/voice.h
 	@mkdir -p $(BUILD_DIR)
 	$(CSC) $(CSC_FLAGS) -c src/main.scm -o $@.o
 	$(LINK) $@.o $(LDLIBS) -o $@

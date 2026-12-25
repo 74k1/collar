@@ -249,14 +249,51 @@ static int run_smoke(char **argv) {
         fprintf(stderr, "smoke FAIL: settings did not open the spinner picker\n");
         goto fail;
     }
-    /* Esc returns from the spinner picker to /settings; a second Esc closes /settings */
+    /* Esc returns from the spinner picker to /settings */
     len = 0; buf[0] = '\0';
     write_all(master, "\x1b");
     if (!read_until(master, buf, 262144, &len, "Agent & Safety", 2000)) {
         fprintf(stderr, "smoke FAIL: Esc in spinner picker did not return to /settings\n");
         goto fail;
     }
-    write_all(master, "\x1b");
+    len = 0; buf[0] = '\0';
+    write_all(master, "voice animation\r");
+    if (!read_until(master, buf, 262144, &len, "ripple", 2000)) {
+        fprintf(stderr, "smoke FAIL: voice animation picker\n");
+        goto fail;
+    }
+    write_all(master, "\x1b[B\r\x1b[Z");
+    len = 0; buf[0] = '\0';
+    if (!read_until(master, buf, 262144, &len, "contextual vocabulary", 2000)) {
+        fprintf(stderr, "smoke FAIL: Speech settings\n");
+        goto fail;
+    }
+    len = 0; buf[0] = '\0';
+    write_all(master, "\r");
+    if (!read_until(master, buf, 262144, &len, "Desk mic", 2000)) {
+        fprintf(stderr, "smoke FAIL: microphone picker\n");
+        goto fail;
+    }
+    len = 0; buf[0] = '\0';
+    write_all(master, "\x1b[B\x12");
+    if (!read_until(master, buf, 262144, &len, "||||", 2000)) {
+        fprintf(stderr, "smoke FAIL: microphone meter\n");
+        goto fail;
+    }
+    write_all(master, "\r\x1b");
+    usleep(80000);
+    len = 0; buf[0] = '\0';
+    write_all(master, "\x1b[114;5u");
+    if (!read_until(master, buf, 262144, &len, "partial speech", 2000)) {
+        fprintf(stderr, "smoke FAIL: dictation preview\n");
+        goto fail;
+    }
+    write_all(master, "\x12");
+    if (!read_until(master, buf, 262144, &len, "final speech", 2000)) {
+        fprintf(stderr, "smoke FAIL: dictation result\n");
+        goto fail;
+    }
+    write_all(master, "\x15");
     usleep(80000);
 
     /* Open the model picker with Ctrl+L, verify tabs (no 'sort' notice) + slider + save hint, close with Esc */

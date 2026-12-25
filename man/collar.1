@@ -559,6 +559,20 @@ All that the last command printed, in
 if it is not set
 .Pc .
 The run goes on behind it.
+.It Ctrl+R
+Start local dictation, or finish and insert the result at the cursor.
+Esc discards the recording. Recording stops after 30 seconds.
+The text is not sent until you submit the prompt.
+On Linux, install the optional
+.Nm collar-voice
+package on PATH and run
+.Li bash voice/models
+from the source tree to fetch the English models.
+The helper reads the models from
+.Pa $XDG_CACHE_HOME/voice
+or
+.Pa ~/.cache/voice
+and records from PipeWire. It does not save audio.
 .It Ctrl+V
 Paste the text that is on the clipboard, as the terminal would paste it.
 If the clipboard holds an image and no text, attach the image.
@@ -737,7 +751,7 @@ a pointer to the page that shows them.
 Other providers report no usage.
 .It /settings
 Tabbed configuration panel
-.Pq Cm Appearance , Transcript , Terminal , Agent & Safety , Providers :
+.Pq Cm Appearance , Transcript , Terminal , Agent & Safety , Providers , Speech :
 Tab switches tabs, Up and Down move rows, Left, Right or Enter change a setting,
 and changes are saved to
 .Pa config.sexp .
@@ -745,6 +759,24 @@ Enter on the theme, accent, spinner or thinking label lists the choices.
 Up and Down preview the theme or accent.
 Enter saves the choice. Esc restores the previous value.
 Both return to the panel.
+In Appearance, Enter on voice animation previews
+.Li dust , ink , ember , static , trace
+and
+.Li ripple
+without microphone access.
+Set
+.Li voiceAnimation
+to a style, off, or shuffle (default). Shuffle uses each style once per cycle.
+In Speech, select a PipeWire source by node name
+.Pq Li microphone , default auto .
+In the list, Ctrl+R starts or stops a level test.
+Set
+.Li recognizer
+to parakeet (default), moonshine or whisper.
+If
+.Li contextualVocabulary
+is true (default), Parakeet uses up to 80 words from the prompt and names
+in the working directory as recognition hints.
 Typing searches the rows of every tab, by name, then by description;
 Esc clears the search.
 Includes Base16 palettes (and custom Stylix

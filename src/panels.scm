@@ -1051,6 +1051,7 @@
       (ts-resume-panel ts) (ts-dir-prompt ts) (ts-tree-panel ts) (ts-choice-prompt ts) (ts-usage-panel ts)))
 
 (define (tui-close-panels! ts)
+  (voice-stop!)
   (when (ts-model-panel ts)
     (mp-dispose! (ts-model-panel ts))
     (ts-model-panel-set! ts #f))

@@ -21,6 +21,29 @@ writes. See [collar(1)](man/collar.1) for the exceptions.
 
 ![Checking a write error with /dev/full](assets/run.png)
 
+## Local dictation
+
+On Linux with PipeWire, run from the checkout:
+
+```sh
+bash voice/models
+nix shell path:.#collar-voice path:.#collar -c collar
+```
+
+The first command downloads the three English models to `$XDG_CACHE_HOME/voice`
+(default `~/.cache/voice`). The second puts the optional helper on `PATH`.
+The main package does not include the helper or the models.
+
+Press **Ctrl+R** to record up to 30 seconds. Press **Ctrl+R** again to insert
+at the cursor, or **Esc** to discard. Review the text before you send it.
+Recognition runs locally. Audio stays in memory.
+
+In `/settings`, open **Speech** to choose Parakeet (default), Moonshine or
+Whisper. In the microphone list, **Ctrl+R** tests the selected input.
+Parakeet can use words from the prompt and working directory as hints.
+Under **Appearance**, open **voice animation** to preview the six styles
+without opening the microphone. Shuffle picks once per recording.
+
 ## Measurements
 
 | Operation | collar |

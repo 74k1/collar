@@ -901,6 +901,7 @@
                  "`ctrl+o` cycle commands: collapsed · compact · expanded · `ctrl+t` toggle thoughts\n"
                  "click a command to expand or collapse its output\n"
                  "`ctrl+l` models · `alt+n` cycle favourite models · `tab` complete a command\n"
+                 "`ctrl+r` dictate with collar-voice · `ctrl+r` finish · `esc` discard\n"
                  "`ctrl+g` write prompt in `$EDITOR` · `down` in empty prompt: jobs\n"
                  "`alt+o` last command output in `$PAGER`\n"
                  "`ctrl+v` paste the clipboard, text or image · or paste an image file path\n\n"

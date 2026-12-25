@@ -632,7 +632,10 @@
     ((ts-tree-panel ts)
      (values (trp-render (ts-tree-panel ts) cols (max 8 (- rows 2))) #f #f))
     ((ts-picker ts)
-     (values (picker-render (ts-picker ts) cols (max 5 (- rows 2)) now) #f #f))
+     (let* ((pk (ts-picker ts)) (preview (voice-preview pk cols now)))
+       (values (append (picker-render pk cols (max 5 (- rows 2 (length preview))) now) preview) #f #f)))
+    ((and *voice* (eq? (vs-mode *voice*) 'record))
+     (values (voice-render *voice* cols now) #f #f))
     (else
      (let* ((qrows (render-queued-rail-rows (map (lambda (s) (tui-pills-expand ts s 'label)) (filter string? (ts-steer-queue ts)))
                                             (map (lambda (s) (tui-pills-expand ts s 'label)) (filter string? (ts-followup-queue ts)))
@@ -1033,6 +1036,7 @@
          (tui-set-pointer! ts clickable?))))))
 
 (define (tui-handle-picker-key! ts key)
+  (when *voice* (voice-stop!))
   (let* ((pk (ts-picker ts))
          (cnt (length (pk-shown pk))))
     (cond
@@ -1200,6 +1204,7 @@
     ((ts-usage-panel ts)
      (tui-handle-usage-panel-key! ts key))
     ((ts-settings ts)
+     (when *voice* (voice-stop!))
      (tui-handle-settings-key! ts key))
     ((ts-dir-prompt ts)
      (tui-handle-dir-prompt-key! ts key))
@@ -1210,7 +1215,14 @@
     ((ts-tree-panel ts)
      (tui-handle-tree-panel-key! ts key))
     ((ts-picker ts)
-     (tui-handle-picker-key! ts key))
+     (if (and (eq? key 'ctrl-r) (equal? (pk-title (ts-picker ts)) "microphone") (voice-selected (ts-picker ts)))
+         (if *voice* (begin (voice-stop!) (ts-dirty?-set! ts #t))
+             (voice-start! ts 'meter (voice-selected (ts-picker ts))))
+         (tui-handle-picker-key! ts key)))
+    (*voice* (voice-key! ts key))
+    ((eq? key 'ctrl-r)
+     (bash-completion-stop! #t)
+     (voice-start! ts 'record (cfg-microphone (ts-cfg ts))))
     (else
       (let* ((ed (ts-editor ts))
              (before (ed-text ed))
@@ -1435,6 +1447,7 @@
     (when (and (ts-usage-panel ts) (usage-pending? (ts-usage-panel ts))) (add-deadline! (+ now 100)))
     (when (images-pending?) (add-deadline! (+ now 50)))
     (when (drawings-pending?) (add-deadline! (+ now 10)))
+    (when (voice-animating? ts) (add-deadline! *voice-frame*))
     (when *bash-completion* (add-deadline! (vector-ref *bash-completion* 6)))
     (when (ts-away ts) (add-deadline! (+ now 100)))
     (when (or (mp-slider-moving? (ts-model-panel ts))
@@ -1519,6 +1532,13 @@
               (tp-slider-moving? (ts-thinking-panel ts)))
       (ts-dirty?-set! ts #t))
     (when (and (ts-usage-panel ts) (usage-pump! (ts-usage-panel ts)))
+      (ts-dirty?-set! ts #t))
+    (when *voice*
+      (when (or (ts-askpass ts) (ts-secret ts) (ts-egress-gate ts)) (voice-stop!))
+      (when *voice* (voice-pump! ts now))
+      (unless *voice* (ts-dirty?-set! ts #t)))
+    (when (and (voice-animating? ts) (>= now *voice-frame*))
+      (set! *voice-frame* (+ now 33))
       (ts-dirty?-set! ts #t))
     (when *bash-completion* (tui-bash-completion-pump! ts))
     (let ((drawn (drawings-pump!)) (image? (images-pump!)))
@@ -1757,6 +1777,7 @@
                   (add-poll-fd! (sj-fd (car (ts-tool-job ts)))))
                 (when (ts-user-job ts)
                   (add-poll-fd! (sj-fd (vector-ref (ts-user-job ts) 0))))
+                (when *voice* (add-poll-fd! (vector-ref (vs-proc *voice*) 1)))
                 (when *bash-completion*
                   (add-poll-fd! (vector-ref *bash-completion* 3)))
                 ;; Active OAuth callback listener fd

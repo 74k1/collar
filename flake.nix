@@ -39,6 +39,8 @@
                 (tixpkgs.packages.${system} or { }));
           };
           default = collar;
+        } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          collar-voice = pkgs.callPackage ./voice { };
         });
 
       lib.mkCollar = { pkgs, ... }@args:

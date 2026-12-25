@@ -21,6 +21,7 @@
 (include "editor.scm")
 (include "completion.scm")
 (include "panels.scm")
+(include "voice.scm")
 (include "settings.scm")
 (include "commands.scm")
 (include "tui.scm")
@@ -76,6 +77,28 @@
         (set! *tests-failed* (+ *tests-failed* 1))
         (fprintf (current-error-port) "FAIL: ~A\n  expected: ~S\n  actual:   ~S\n"
                  name expected actual))))
+
+(check-equal "voice vocabulary strips score syntax and duplicates"
+             (voice-hints "collar foo:10" '("src/collar.scm" "test-file")) "collar/src/scm/test/file")
+(check-equal "voice input uses node name, not serial or sink"
+             (voice-devices "[{\"info\":{\"props\":{\"node.name\":\"usb\",\"node.description\":\"Mic\",\"media.class\":\"Audio/Source\"}}},{\"info\":{\"props\":{\"node.name\":\"sink\",\"media.class\":\"Audio/Sink\"}}}]")
+             '(#("usb" "Mic" "usb" #f)))
+(do ((i 0 (+ i 1))) ((= i 10))
+  (let ((last *voice-last*) (bag (map (lambda (_) (voice-pick "shuffle")) (voice-styles))))
+    (check-true "voice shuffle does not repeat across bags" (not (equal? last (car bag))))
+    (check-true "voice shuffle visits each style" (not (any (lambda (s) (not (member s bag))) (voice-styles))))))
+(for-each
+  (lambda (s)
+    (for-each
+      (lambda (width)
+        (for-each
+          (lambda (text)
+            (let ((rows (voice-field s width 1200 1000 65 20 text #f)))
+              (check-equal "voice field height" (length rows) 4)
+              (check-true "voice field clips by cell" (not (any (lambda (r) (> (visible-width r) width)) rows)))))
+          '("" "a long line with wide characters 中日")))
+      '(3 10 80)))
+  (voice-styles))
 
 ;;; ---------------------------------------------------------------------------
 ;;; 1. JSON & UTF-8 / ANSI / Base64
