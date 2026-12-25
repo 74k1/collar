@@ -336,7 +336,7 @@
 (define *slash-commands*
   '(("/models"     "[filter]"   "choose a model")
     ("/thinking"   "[level]"    "how hard it thinks")
-    ("/login"      "[provider]" "sign in")
+    ("/login"      "[provider]" "manage providers or sign in")
     ("/logout"     "[provider]" "sign out")
     ("/resume"     "[id]"       "open another session")
     ("/tree"       ""           "branch or fork from an earlier turn")
@@ -791,22 +791,6 @@
                                   (string-append "Unknown login provider: `" prov "` (supported: `openrouter`, `claude-code`, `codex`)")
                                   #t)))))
 
-(define (tui-open-login-picker! ts)
-  (tui-close-panels! ts)
-  (let* ((logged (auth-logged-in-providers))
-         (tag (lambda (p desc)
-                (if (member p logged) (string-append "logged in · " desc) desc)))
-         (choices (list (vector "openrouter"  "openrouter"  (tag "openrouter"  "OAuth PKCE or API key") #f)
-                        (vector "claude-code" "claude-code" (tag "claude-code" "Claude subscription via claude CLI") #f)
-                        (vector "codex"       "codex"       (tag "codex"       "Sign in with ChatGPT") #f))))
-    (ts-picker-set!
-     ts
-     (picker-open "login provider" choices #f
-                  (lambda (val)
-                    (ts-picker-set! ts #f)
-                    (when val (tui-start-login! ts val))
-                    (ts-dirty?-set! ts #t))))))
-
 (define (tui-open-logout-picker! ts)
   (tui-close-panels! ts)
   (let ((logged (auth-logged-in-providers)))
@@ -901,7 +885,7 @@
          (arg (if sp (str-trim (substring trimmed (+ sp 1))) "")))
     (cond
       ((or (string=? cmd "/quit") (string=? cmd "/exit") (string=? cmd "/q"))
-       (ts-quit?-set! ts #t))
+       (tui-request-quit! ts))
       ((string=? cmd "/help")
        (tui-append-item!
         ts
@@ -951,7 +935,7 @@
                                          #t))))))
       ((string=? cmd "/login")
        (if (= (string-length arg) 0)
-           (tui-open-login-picker! ts)
+           (tui-open-settings! ts 4)
            (tui-start-login! ts arg)))
       ((string=? cmd "/logout")
        (if (= (string-length arg) 0)

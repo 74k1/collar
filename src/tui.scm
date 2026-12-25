@@ -41,8 +41,8 @@
                   focused? progress-state pointer? askpass ephemeral-secrets
                   egress-gate egress-allowed
                   last-tps last-frame-ms
-                  ;; /resume panel, cross-directory resume prompt, /tree panel & rewind prompt
-                  resume-panel dir-prompt tree-panel tree-prompt held-model usage-panel user-job outcome)
+                  ;; /resume panel, cross-directory resume prompt, /tree panel & two-choice prompt
+                  resume-panel dir-prompt tree-panel choice-prompt held-model usage-panel user-job outcome)
   tui-state?
   (cfg                ts-cfg                ts-cfg-set!)
   (cols               ts-cols               ts-cols-set!)
@@ -129,7 +129,7 @@
   (resume-panel       ts-resume-panel       ts-resume-panel-set!)   ;; #f | resume-panel-state
   (dir-prompt         ts-dir-prompt         ts-dir-prompt-set!)     ;; #f | #(dir cwd exists? index)
   (tree-panel         ts-tree-panel         ts-tree-panel-set!)     ;; #f | tree-panel-state
-  (tree-prompt        ts-tree-prompt        ts-tree-prompt-set!)    ;; #f | #(node target-tree index)
+  (choice-prompt      ts-choice-prompt      ts-choice-prompt-set!)  ;; #f | #(title rows index on-done)
   (held-model         ts-held-model         ts-held-model-set!)     ;; #f | (prov id thinking save?) chosen during a turn
   (usage-panel        ts-usage-panel        ts-usage-panel-set!)    ;; #f | (#(provider job rows) ...) while /usage is open
   (user-job           ts-user-job           ts-user-job-set!)       ;; #f | #(sj tool-item queue): your ! or !! command
@@ -627,8 +627,8 @@
      (values (dir-prompt-render ts cols) #f #f))
     ((ts-resume-panel ts)
      (values (rp-render (ts-resume-panel ts) cols (max 8 (- rows 2))) #f #f))
-    ((ts-tree-prompt ts)
-     (values (tree-prompt-render ts cols) #f #f))
+    ((ts-choice-prompt ts)
+     (values (choice-prompt-render ts cols) #f #f))
     ((ts-tree-panel ts)
      (values (trp-render (ts-tree-panel ts) cols (max 8 (- rows 2))) #f #f))
     ((ts-picker ts)
@@ -1205,8 +1205,8 @@
      (tui-handle-dir-prompt-key! ts key))
     ((ts-resume-panel ts)
      (tui-handle-resume-panel-key! ts key))
-    ((ts-tree-prompt ts)
-     (tui-handle-tree-prompt-key! ts key))
+    ((ts-choice-prompt ts)
+     (tui-handle-choice-prompt-key! ts key))
     ((ts-tree-panel ts)
      (tui-handle-tree-panel-key! ts key))
     ((ts-picker ts)
@@ -1230,13 +1230,13 @@
              ((and (pair? (ts-ctrl-c-ms ts))
                    (eq? (car (ts-ctrl-c-ms ts)) 'ctrl-c)
                    (<= (- (now-ms) (cdr (ts-ctrl-c-ms ts))) 1500))
-              (ts-quit?-set! ts #t))
+              (tui-request-quit! ts))
              (else
               (ts-ctrl-c-ms-set! ts (cons 'ctrl-c (now-ms)))
               (tui-flash! ts "ctrl+c again to quit" 1500))))
           ((eq? key 'ctrl-d)
            (when (= (string-length (ed-text ed)) 0)
-             (ts-quit?-set! ts #t)))
+             (tui-request-quit! ts)))
           ((eq? key 'esc)
            (cond
              ((pair? (tui-completions ts))

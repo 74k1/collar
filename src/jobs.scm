@@ -302,6 +302,12 @@
           ((string=? s "HUP") SIGHUP)
           (else (let ((n (string->number s))) (and n (exact? n) (> n 0) (< n 65) n))))))
 
+(define (job-signal! j sig)
+  (let ((pid (job-pid j)))
+    (and (eq? (job-state j) 'running)
+         (integer? pid) (exact? pid) (< 1 pid 2147483648)
+         (zero? (proc-kill-group! pid sig)))))
+
 ;; collar kill [-s signal] <n...>: signal the job's whole process group. Exit 1 if one was not running.
 (define (kill-main args)
   (let parse ((xs args) (sig SIGTERM) (ids '()))
@@ -318,6 +324,6 @@
          (if (null? ids)
              status
              (let ((j (job-read (car ids))))
-               (if (and (eq? (job-state j) 'running) (job-pid j) (= 0 (proc-kill-group! (job-pid j) sig)))
+               (if (job-signal! j sig)
                    (loop (cdr ids) status)
                    (loop (cdr ids) 1)))))))))

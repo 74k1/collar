@@ -929,41 +929,6 @@
                     (prefill (tui-flash! ts "tree · rewound to prompt" 1600))
                     (else (tui-flash! ts "tree · branched" 1600))))))))))
 
-(define (tree-prompt-render ts width)
-  (let* ((tp (ts-tree-prompt ts))
-         (idx (vector-ref tp 2))
-         (dim (lambda (s) (theme-fg 'dim s)))
-         (acc (lambda (s) (theme-fg 'accent s)))
-         (row0 (string-append " " (if (= idx 0) (acc "› ") "  ")
-                              (if (= idx 0) (acc "Conversation only") (theme-fg 'text "Conversation only"))
-                              (dim " (files on disk unchanged)")))
-         (row1 (string-append " " (if (= idx 1) (acc "› ") "  ")
-                              (if (= idx 1) (acc "Conversation and files") (theme-fg 'text "Conversation and files"))
-                              (dim " (restore snapshot; current files saved first)"))))
-    (wrap-panel-chrome
-     (map (lambda (l) (truncate-to-width l width "…"))
-          (list ""
-                (string-append " " (theme-fg 'strong (theme-bold "Rewind to turn")))
-                ""
-                row0
-                row1))
-     width)))
-
-(define (tui-handle-tree-prompt-key! ts key)
-  (let* ((tp (ts-tree-prompt ts))
-         (node (vector-ref tp 0))
-         (target-tree (vector-ref tp 1))
-         (idx (vector-ref tp 2)))
-    (cond
-      ((or (eq? key 'esc) (eq? key 'ctrl-c))
-       (ts-tree-prompt-set! ts #f))
-      ((or (eq? key 'up) (eq? key 'down) (eq? key 'tab))
-       (vector-set! tp 2 (if (= idx 0) 1 0)))
-      ((eq? key 'enter)
-       (ts-tree-prompt-set! ts #f)
-       (tui-tree-checkout! ts node (and (= idx 1) target-tree))))
-    (ts-dirty?-set! ts #t)))
-
 (define (tui-tree-apply! ts node fork?)
   (let* ((ss (ts-session ts))
          (ed (ts-editor ts))
@@ -985,7 +950,11 @@
         (let ((snap (session-tree-node-snapshot (ss-tree-nodes ss) node)))
           (if (and snap (vector? (tui-ensure-vcs! ts)))
               (begin
-                (ts-tree-prompt-set! ts (vector node snap 0))
+                (ts-choice-prompt-set!
+                 ts (vector "Rewind to turn"
+                            '(("Conversation only" . " (files on disk unchanged)")
+                              ("Conversation and files" . " (restore snapshot; current files saved first)"))
+                            0 (lambda (idx) (tui-tree-checkout! ts node (and (= idx 1) snap)))))
                 (ts-dirty?-set! ts #t))
               (tui-tree-checkout! ts node #f))))))
 
@@ -1049,10 +1018,37 @@
         (ts-session-set! ts ss)
         ss)))
 
+(define (choice-prompt-render ts width)
+  (let* ((p (ts-choice-prompt ts))
+         (rows (vector-ref p 1))
+         (idx (vector-ref p 2)))
+    (define (row i)
+      (let ((item (list-ref rows i)))
+        (string-append (if (= idx i)
+                           (theme-fg 'accent (string-append " › " (car item)))
+                           (string-append "   " (theme-fg 'text (car item))))
+                       (theme-fg 'dim (cdr item)))))
+    (wrap-panel-chrome
+     (map (lambda (l) (truncate-to-width l width "…"))
+          (list "" (string-append " " (theme-fg 'strong (theme-bold (vector-ref p 0)))) ""
+                (row 0) (row 1) "" (theme-fg 'dim "   enter confirm · esc cancel")))
+     width)))
+
+(define (tui-handle-choice-prompt-key! ts key)
+  (let* ((p (ts-choice-prompt ts))
+         (idx (vector-ref p 2)))
+    (case key
+      ((esc ctrl-c) (ts-choice-prompt-set! ts #f))
+      ((up down tab) (vector-set! p 2 (- 1 idx)))
+      ((enter)
+       (ts-choice-prompt-set! ts #f)
+       ((vector-ref p 3) idx)))
+    (ts-dirty?-set! ts #t)))
+
 (define (tui-any-panel-open? ts)
   (or (ts-picker ts) (ts-model-panel ts) (ts-thinking-panel ts)
       (ts-jobs-panel ts) (ts-settings ts)
-      (ts-resume-panel ts) (ts-dir-prompt ts) (ts-tree-panel ts) (ts-tree-prompt ts) (ts-usage-panel ts)))
+      (ts-resume-panel ts) (ts-dir-prompt ts) (ts-tree-panel ts) (ts-choice-prompt ts) (ts-usage-panel ts)))
 
 (define (tui-close-panels! ts)
   (when (ts-model-panel ts)
@@ -1065,7 +1061,7 @@
   (ts-resume-panel-set! ts #f)
   (ts-dir-prompt-set! ts #f)
   (ts-tree-panel-set! ts #f)
-  (ts-tree-prompt-set! ts #f)
+  (ts-choice-prompt-set! ts #f)
   (when (ts-usage-panel ts)
     (usage-abort! (ts-usage-panel ts))
     (ts-usage-panel-set! ts #f)))
@@ -1103,6 +1099,40 @@
 
 (define (tui-jobs-session ts)
   (and (ts-session ts) (ss-dir (ts-session ts))))
+
+(define (tui-request-quit! ts)
+  (let* ((session (tui-jobs-session ts))
+         (running (if session (filter (lambda (j) (eq? (job-state j) 'running)) (tui-jobs-list ts)) '()))
+         (n (length running)))
+    (define (confirm idx)
+      (let ((failed? #f))
+        (when (= idx 1)
+          (for-each
+           (lambda (old)
+             (let ((j (job-read (job-id old))))
+               (when (and (eq? (job-state j) 'running)
+                          (equal? (job-session j) session)
+                          (equal? (job-pid j) (job-pid old))
+                          (not (job-signal! j SIGTERM)))
+                 (set! failed? #t)
+                 (tui-flash! ts (format "Could not stop job #~A." (job-id j)) 3000 #t))))
+           running)
+          ;; Give supervisors time to record exits before the final count, even if some jobs ignore TERM.
+          (let wait ((left 10))
+            (when (and (> left 0) (any (lambda (j) (file-locked? (job-path (job-id j) "log"))) running))
+              (sleep-ms 10)
+              (wait (- left 1)))))
+        (unless failed? (ts-quit?-set! ts #t))))
+    (if (zero? n)
+        (ts-quit?-set! ts #t)
+        (begin
+          (ts-ctrl-c-ms-set! ts #f)
+          (tui-flash! ts "ctrl+c again to quit" 0)
+          (ts-choice-prompt-set!
+           ts (vector (if (= n 1) "1 background job still running" (format "~A background jobs still running" n))
+                      '(("Leave running" . "") ("Stop and quit" . ""))
+                      0 confirm))
+          (ts-dirty?-set! ts #t)))))
 
 ;; A command may have started a job as its last act, and after it the interface may sit
 ;; still with nothing to wake it: look when a command ends, not a second later.
@@ -1172,7 +1202,7 @@
 ;; and wake the session for each of them that has a wake file (see jobs.scm).
 (define (tui-jobs-tick! ts now)
   (let ((session (tui-jobs-session ts)))
-    (when (and session (>= (- now (car (ts-jobs ts))) 1000))
+    (when (and session (not (ts-choice-prompt ts)) (>= (- now (car (ts-jobs ts))) 1000))
       (let ((st (handle-exceptions _ (cons 0 '()) (jobs-status session 'screen))))
         (unless (= (car st) (cdr (ts-jobs ts))) (ts-dirty?-set! ts #t))
         (ts-jobs-set! ts (cons now (car st)))
@@ -1307,8 +1337,8 @@
       ((eq? key 'enter) (vector-set! jp 1 (not (vector-ref jp 1))))
       ((equal? key "k")
        (let ((j (list-ref js idx)))
-         (when (and (eq? (job-state j) 'running) (job-pid j))
-           (proc-kill-group! (job-pid j) SIGTERM)))))
+         (when (and (eq? (job-state j) 'running) (not (job-signal! j SIGTERM)))
+           (tui-flash! ts "Could not stop job." 2000 #t)))))
     (ts-dirty?-set! ts #t)))
 
 (define (tui-open-usage-panel! ts)

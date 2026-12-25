@@ -288,8 +288,8 @@ Any other option is an error; a command that starts with
 .Sq -
 follows
 .Fl - .
-The job has no terminal, reads nothing, and outlives the command that started
-it, the session and
+The job has no terminal and reads nothing.
+By default it outlives the command that started it, the session and
 .Nm
 itself.
 What it prints goes to
@@ -627,7 +627,7 @@ without opening
 .It Ctrl+C
 Clear the prompt; twice to leave.
 .It Ctrl+D
-Leave.
+Leave if the prompt is empty.
 .El
 .Ss Commands
 A line that starts with
@@ -650,7 +650,11 @@ Choose a thinking level for the model in use.
 .Cm reset
 makes the model forget its level.
 .It /login Op Ar provider
-Sign in.
+Open the
+.Cm Providers
+tab of
+.Cm /settings .
+With a provider name, sign in directly.
 .It /logout Op Ar provider
 Sign out.
 .It /resume Op Ar id
@@ -807,6 +811,11 @@ Print the path of the transcript and the meter.
 Keys and commands.
 .It /quit
 Leave.
+If this session has running background jobs,
+.Cm /quit ,
+Ctrl+D and double Ctrl+C ask whether to leave them running (the default)
+or send SIGTERM to their process groups.
+Enter confirms, Esc cancels.
 .El
 .Ss Thinking
 A thinking level is the word the provider's API defines for it, and
@@ -1454,7 +1463,8 @@ Nothing is summarised and nothing is cut: what the model takes from the
 record, and when, is for it to decide with its shell.
 The request is then made again.
 .Pp
-A background job is not confined either, and nothing stops it when
+A background job is not confined either.
+Unless you choose to stop it, it continues when
 .Nm
 exits.
 .Pp

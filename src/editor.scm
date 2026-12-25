@@ -696,7 +696,7 @@
     ((ts-askpass ts) (tui-handle-askpass-key! ts (str-replace-all text "\n" "")))
     ((ts-secret ts) (tui-handle-secret-key! ts (str-replace-all text "\n" "")))
     ((ts-settings ts) (tui-handle-settings-key! ts (str-replace-all text "\n" "")))
-    ((or (ts-jobs-panel ts) (ts-usage-panel ts) (ts-egress-gate ts) (ts-dir-prompt ts)) #f)
+    ((or (ts-jobs-panel ts) (ts-usage-panel ts) (ts-egress-gate ts) (ts-dir-prompt ts) (ts-choice-prompt ts)) #f)
     ((ts-resume-panel ts) (tui-handle-resume-panel-key! ts (str-replace-all text "\n" " ")))
     ((ts-tree-panel ts) (tui-handle-tree-panel-key! ts (str-replace-all text "\n" " ")))
     ((ts-model-panel ts) (tui-handle-model-panel-key! ts (str-replace-all text "\n" " ")))
