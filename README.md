@@ -26,13 +26,11 @@ writes. See [collar(1)](man/collar.1) for the exceptions.
 On Linux with PipeWire, run from the checkout:
 
 ```sh
-bash voice/models
 nix shell path:.#collar-voice path:.#collar -c collar
 ```
 
-The first command downloads the three English models to `$XDG_CACHE_HOME/voice`
-(default `~/.cache/voice`). The second puts the optional helper on `PATH`.
-The main package does not include the helper or the models.
+The optional `collar-voice` package has the recorder, the recognizers and
+three English models (772 MB). The main package does not include it.
 
 Press **Ctrl+R** to record up to 30 seconds. Press **Ctrl+R** again to insert
 at the cursor, or **Esc** to discard. To send the whole prompt, end with

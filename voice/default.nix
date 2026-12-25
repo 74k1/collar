@@ -1,7 +1,9 @@
-{ stdenv, sherpa-onnx, pipewire, makeWrapper }:
+{ callPackage, stdenv, sherpa-onnx, pipewire, makeWrapper }:
 stdenv.mkDerivation {
   name = "collar-voice";
   src = ./.;
+  # A remote builder would receive a copy of the models.
+  preferLocalBuild = true;
   buildInputs = [ sherpa-onnx ];
   nativeBuildInputs = [ makeWrapper ];
   buildPhase = ''
@@ -10,7 +12,7 @@ stdenv.mkDerivation {
   installPhase = ''
     install -Dm755 collar-voice "$out/bin/collar-voice"
     wrapProgram "$out/bin/collar-voice" --prefix PATH : ${pipewire}/bin \
-      --run 'if [[ $1 != meter ]]; then cd "''${XDG_CACHE_HOME:-$HOME/.cache}/voice" || exit 1; fi'
+      --chdir ${callPackage ./models.nix { }}
     ln -s ${pipewire}/bin/pw-dump "$out/bin/collar-voice-inputs"
   '';
 }

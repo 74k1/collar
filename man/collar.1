@@ -572,14 +572,9 @@ Shell commands, slash commands and login prompts require manual submission.
 .Pp
 On Linux, install the optional
 .Nm collar-voice
-package on PATH and run
-.Li bash voice/models
-from the source tree to fetch the English models.
-The helper reads the models from
-.Pa $XDG_CACHE_HOME/voice
-or
-.Pa ~/.cache/voice
-and records from PipeWire. It does not save audio.
+package on PATH.
+It includes the English models and records from PipeWire.
+It does not save audio.
 .It Alt+R
 At the prompt or during dictation, toggle sending after silence without
 the send phrase.
