@@ -635,7 +635,7 @@
      (let* ((pk (ts-picker ts)) (preview (voice-preview pk cols now)))
        (values (append (picker-render pk cols (max 5 (- rows 2 (length preview))) now) preview) #f #f)))
     ((and *voice* (eq? (vs-mode *voice*) 'record))
-     (values (voice-render *voice* cols now) #f #f))
+     (values (voice-render ts cols now) #f #f))
     (else
      (let* ((qrows (render-queued-rail-rows (map (lambda (s) (tui-pills-expand ts s 'label)) (filter string? (ts-steer-queue ts)))
                                             (map (lambda (s) (tui-pills-expand ts s 'label)) (filter string? (ts-followup-queue ts)))
@@ -1220,6 +1220,7 @@
              (voice-start! ts 'meter (voice-selected (ts-picker ts))))
          (tui-handle-picker-key! ts key)))
     (*voice* (voice-key! ts key))
+    ((eq? key 'alt-r) (voice-toggle! ts))
     ((eq? key 'ctrl-r)
      (bash-completion-stop! #t)
      (voice-start! ts 'record (cfg-microphone (ts-cfg ts))))
@@ -1580,6 +1581,7 @@
       (let* ((ls (ts-login-session ts))
              (res (login-poll-oauth! ls)))
         (when res
+          (when *voice* (voice-stop!))
           (ts-login-session-set! ts #f)
           (tui-append-item! ts (vector 'notice (cdr res) (eq? (car res) 'error)))
           (when (eq? (car res) 'ok)

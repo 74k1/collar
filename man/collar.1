@@ -562,7 +562,14 @@ The run goes on behind it.
 .It Ctrl+R
 Start local dictation, or finish and insert the result at the cursor.
 Esc discards the recording. Recording stops after 30 seconds.
-The text is not sent until you submit the prompt.
+To send the whole prompt, end with
+.Dq send tweet
+and pause.
+The phrase must end the final transcript.
+Case and trailing punctuation do not matter.
+The phrase itself is not sent. Say it alone to send an existing draft.
+Shell commands, slash commands and login prompts require manual submission.
+.Pp
 On Linux, install the optional
 .Nm collar-voice
 package on PATH and run
@@ -573,6 +580,12 @@ The helper reads the models from
 or
 .Pa ~/.cache/voice
 and records from PipeWire. It does not save audio.
+.It Alt+R
+At the prompt or during dictation, toggle sending after silence without
+the send phrase.
+The setting is saved and defaults to off.
+The delay starts after speech. More speech restarts it.
+In the model list, Alt+R still refreshes the catalogs.
 .It Ctrl+V
 Paste the text that is on the clipboard, as the terminal would paste it.
 If the clipboard holds an image and no text, attach the image.
@@ -775,8 +788,19 @@ Set
 to parakeet (default), moonshine or whisper.
 If
 .Li contextualVocabulary
-is true (default), Parakeet uses up to 80 words from the prompt and names
-in the working directory as recognition hints.
+is true (default), Parakeet refreshes up to 80 hints at each recording.
+These include the send phrase (English letters and spaces), draft words,
+backticked names in the latest assistant reply and AGENTS.md, and names
+in the working directory.
+Enter on send phrase edits
+.Li voiceSendPhrase
+.Pq default Dq send tweet .
+Ctrl+U clears it. Enter saves it. An empty phrase disables the command.
+Set
+.Li voiceAutoSend
+to true to send after
+.Li voiceSilenceS
+seconds of silence (1 to 15, default 2).
 Typing searches the rows of every tab, by name, then by description;
 Esc clears the search.
 Includes Base16 palettes (and custom Stylix

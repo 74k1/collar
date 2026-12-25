@@ -95,7 +95,7 @@ int main(int argc, char **argv) try {
     Microphone mic;
     mic.start(argv[2]);
     auto start = steady_clock::now();
-    auto last = start;
+    size_t measured = 0;
     std::vector<float> audio;
     bool signal = false;
     std::optional<OfflineRecognizer> model;
@@ -124,18 +124,18 @@ int main(int argc, char **argv) try {
                 if (std::abs(audio.back())>0.002f) signal=true;
             }
             if (audio.size()==rate*30) mic.stop();
-            if (now-last>=32ms) {
-                last=now;
-                size_t from=audio.size()-std::min<size_t>(640,audio.size());
+            // Each meter reading accounts for 32 ms of audio, regardless of pipe buffering.
+            constexpr size_t frame = rate*32/1000;
+            while (measured+frame<=audio.size()) {
                 float sum=0;
                 int cross=0;
-                for (size_t i=from; i<audio.size(); ++i) {
+                for (size_t i=measured; i<measured+frame; ++i) {
                     sum+=audio[i]*audio[i];
-                    if (i>from && (audio[i]>=0)!=(audio[i-1]>=0)) ++cross;
+                    if (i>measured && (audio[i]>=0)!=(audio[i-1]>=0)) ++cross;
                 }
-                float count=audio.size()-from;
-                int level=std::min(100.f,100*std::pow(std::sqrt(sum/count)*6.5f,0.6f));
-                send("M"+std::to_string(level)+" "+std::to_string(int(100*cross/count)));
+                measured+=frame;
+                int level=std::min(100.f,100*std::pow(std::sqrt(sum/frame)*6.5f,0.6f));
+                send("M"+std::to_string(level)+" "+std::to_string(int(100*cross/frame)));
             }
         }
         bool final=mic.fd<0;

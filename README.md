@@ -35,12 +35,22 @@ The first command downloads the three English models to `$XDG_CACHE_HOME/voice`
 The main package does not include the helper or the models.
 
 Press **Ctrl+R** to record up to 30 seconds. Press **Ctrl+R** again to insert
-at the cursor, or **Esc** to discard. Review the text before you send it.
+at the cursor, or **Esc** to discard. To send the whole prompt, end with
+**“send tweet”** and pause. Collar removes the phrase before sending. Say
+just the phrase to send an existing draft.
+
+**Alt+R** toggles sending after silence without the phrase. It works at the
+prompt and while recording. The choice persists and starts off. In
+`/settings` → **Speech**, set the silence delay (1–15 seconds, default 2)
+and edit the send phrase. Clear the phrase to disable it. Shell commands,
+slash commands and login prompts still require manual submission.
 Recognition runs locally. Audio stays in memory.
 
 In `/settings`, open **Speech** to choose Parakeet (default), Moonshine or
 Whisper. In the microphone list, **Ctrl+R** tests the selected input.
-Parakeet can use words from the prompt and working directory as hints.
+With contextual vocabulary on, Parakeet takes hints from the send phrase,
+draft, backticked names in the latest reply and `AGENTS.md`, and filenames
+in the working directory. It refreshes the list when recording starts.
 Under **Appearance**, open **voice animation** to preview the six styles
 without opening the microphone. Shuffle picks once per recording.
 

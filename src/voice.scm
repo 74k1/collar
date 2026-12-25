@@ -34,6 +34,26 @@
 
 (define (voice-input-label s) (if (string=? s "auto") "system default" s))
 
+(define (voice-phrase? s)
+  (and (string? s) (<= (string-length s) 96)
+       (or (string=? s "")
+           (and (string=? s (str-trim s)) (string=? s (terminal-label s))
+                (any (lambda (c) (or (char-alphabetic? c) (char-numeric? c))) (string->list s))))))
+
+;; Return #f for ordinary speech, "" for a command on its own.
+(define (voice-without-phrase text phrase)
+  (let ((n (string-length phrase)))
+    (and (> n 0)
+         (let loop ((end (string-length text)))
+           (let ((i (- end n)))
+             (cond ((negative? i) #f)
+                   ((and (or (zero? i) (char-whitespace? (string-ref text (- i 1))))
+                         (string-ci=? phrase (substring text i end)))
+                    (let ((prefix (str-trim-right (substring text 0 i))))
+                      (if (str-suffix? "," prefix) (substring prefix 0 (- (string-length prefix) 1)) prefix)))
+                   ((memv (string-ref text (- end 1)) '(#\. #\? #\! #\, #\: #\;)) (loop (- end 1)))
+                   (else #f)))))))
+
 (define (voice-choice label key options get put! description)
   (vector label get
     (lambda (ts dir)
@@ -70,29 +90,49 @@
           ((zero? dir) (tui-open-setting-picker! ts "microphone" choices cur choose!))
           (else (choose! (cycle-in-list (map (lambda (v) (vector-ref v 0)) choices) cur dir))))))
 
-;; Only words, never sherpa hotword separators, scores or token directives.
-(define (voice-hints text names)
-  (let ((words '()))
-    (for-each
-      (lambda (name)
-        (for-each
-          (lambda (s)
-            (when (and (< (length words) 80) (<= 3 (string-length s) 40)
-                       (not (any (lambda (c) (not (and (< (char->integer c) 128) (char-alphabetic? c))))
-                                 (string->list s)))
-                       (not (member s words)))
-              (set! words (cons s words))))
-          (string-split name " \t\r\n./-_()[]`")))
-      (cons text names))
+;; Collect short inline names, not fenced examples or command lines.
+(define (voice-terms text)
+  (let loop ((i 0) (terms '()))
+    (let* ((a (str-index-of text "`" i))
+           (fence? (and a (<= (+ a 3) (string-length text)) (string=? (substring text a (+ a 3)) "```")))
+           (n (if fence? 3 1))
+           (b (and a (str-index-of text (if fence? "```" "`") (+ a n)))))
+      (cond ((not b) (reverse terms))
+            ((or fence? (> (- b a) 65)) (loop (+ b n) terms))
+            (else (let ((term (substring text (+ a 1) b)))
+                    (loop (+ b 1) (if (= 1 (length (string-split term))) (cons term terms) terms))))))))
+
+;; Slash separates hotwords. Never pass recognizer directives or scores.
+(define (voice-hints phrase text terms names)
+  (define (letters? s)
+    (not (any (lambda (c) (not (and (< (char->integer c) 128) (char-alphabetic? c))))
+              (string->list s))))
+  (let ((words '()) (count 0))
+    (define (add! s)
+      (unless (member s words)
+        (set! words (cons s words))
+        (set! count (+ count 1))))
+    (define (collect! sources limit)
+      (let loop ((xs sources))
+        (when (and (pair? xs) (< count limit))
+          (for-each (lambda (s)
+                      (when (and (< count limit) (<= 3 (string-length s) 40) (letters? s)) (add! s)))
+                    (string-split (car xs) " \t\r\n./-_()[]`"))
+          (loop (cdr xs)))))
+    (when (and (not (string=? phrase "")) (letters? (str-replace-all phrase " " ""))) (add! phrase))
+    (collect! (list text) 24)
+    (collect! terms 56)
+    (collect! names 80)
     (str-join (reverse words) "/")))
 
 (define-record-type voice-session
-  (make-voice proc mode start deadline style text cursor buffer level zcr partial finishing?)
+  (make-voice proc mode start deadline style text cursor buffer level zcr partial quiet finish)
   voice-session?
   (proc vs-proc) (mode vs-mode) (start vs-start) (deadline vs-deadline vs-deadline-set!)
   (style vs-style) (text vs-text) (cursor vs-cursor)
   (buffer vs-buffer vs-buffer-set!) (level vs-level vs-level-set!) (zcr vs-zcr vs-zcr-set!)
-  (partial vs-partial vs-partial-set!) (finishing? vs-finishing? vs-finishing?-set!))
+  (partial vs-partial vs-partial-set!)
+  (quiet vs-quiet vs-quiet-set!) (finish vs-finish vs-finish-set!))
 
 ;; Mode is 'record, 'meter, or the direction of an input selection pending pw-dump.
 (define *voice* #f)
@@ -115,16 +155,19 @@
          (record? (eq? mode 'record)) (list? (integer? mode))
          (engine (if record? (cfg-recognizer cfg) "meter"))
          (hints (if (and record? (cfg-vocabulary cfg) (equal? engine "parakeet"))
-                    (voice-hints (substring text 0 (min 1024 (string-length text)))
-                                 (cons (pathname-strip-directory (current-directory))
-                                       (handle-exceptions _ '() (take (directory ".") 128)))) ""))
+                    (let ((reply (find (lambda (it) (and (eq? (vector-ref it 0) 'assistant) (string? (vector-ref it 1)))) (reverse (ts-items ts)))))
+                      (voice-hints (cfg-voice-phrase cfg) (utf8-truncate-prefix text 1024)
+                        (append (if reply (voice-terms (utf8-truncate-prefix (vector-ref reply 1) 8192)) '())
+                                (voice-terms (load-agents-md-section)))
+                        (cons (pathname-strip-directory (current-directory))
+                              (handle-exceptions _ '() (take (directory ".") 128))))) ""))
          (argv (if list? '("collar-voice-inputs") (list "collar-voice" engine target)))
          (now (now-ms))
          (proc (proc-spawn argv (map (lambda (v) (cons v #f)) (cfg-api-env-names cfg)) #f (not list?))))
     (if (not proc) (voice-error! ts "Cannot start collar-voice")
         (begin
           (set! *voice* (make-voice proc mode now (+ now (if list? 3000 40000))
-                          (and record? (voice-pick (cfg-voice-style cfg))) text (ed-cursor ed) "" 0 0 "" #f))
+                          (and record? (voice-pick (cfg-voice-style cfg))) text (ed-cursor ed) "" 0 0 "" #f #f))
           (unless (or list? (= (fd-write-nb (vector-ref proc 2) (string-append hints "\n") 0)
                                (+ 1 (string-length hints))))
             (voice-error! ts "Cannot write to collar-voice"))))
@@ -132,25 +175,63 @@
 
 (define (voice-inputs! ts dir) (voice-start! ts dir #f))
 
+(define (voice-prompt? ts)
+  (and (not (ts-shell-mode ts)) (not (ts-login-session ts))
+       (let ((text (str-trim (ed-text (ts-editor ts)))))
+         (not (or (str-prefix? "/" text) (str-prefix? "!" text))))))
+
+(define (voice-toggle! ts)
+  (let* ((cfg (ts-cfg ts)) (on? (not (cfg-voice-auto-send cfg))))
+    (handle-exceptions _
+      (begin (cfg-voice-auto-send-set! cfg #f) (tui-flash! ts "Auto-send off. Cannot save setting" 3000 #t))
+      (save-user-setting! "voiceAutoSend" on?)
+      (cfg-voice-auto-send-set! cfg on?)
+      (unless (ts-settings ts)
+        (tui-flash! ts (if on? "Voice auto-send · on" "Voice auto-send · off"))))))
+
+(define (voice-finish! ts reason)
+  (unless (vs-finish *voice*)
+    (if (= 1 (fd-write-nb (vector-ref (vs-proc *voice*) 2) "." 0))
+        (begin (vs-finish-set! *voice* reason) (vs-deadline-set! *voice* (+ (now-ms) 15000)))
+        (voice-error! ts "Cannot finish recording"))))
+
 (define (voice-key! ts key)
   (case key
     ((esc ctrl-c) (voice-stop!))
-    ((ctrl-r)
-     (unless (vs-finishing? *voice*)
-       (if (= 1 (fd-write-nb (vector-ref (vs-proc *voice*) 2) "." 0))
-           (begin (vs-finishing?-set! *voice* #t) (vs-deadline-set! *voice* (+ (now-ms) 15000)))
-           (voice-error! ts "Cannot finish recording")))))
+    ((alt-r) (when (eq? (vs-mode *voice*) 'record) (voice-toggle! ts)))
+    ((ctrl-r) (voice-finish! ts 'manual)))
   (ts-dirty?-set! ts #t))
 
-(define (voice-insert! ts s)
-  (let ((ed (ts-editor ts)) (text (vs-text *voice*)) (cur (vs-cursor *voice*)))
-    (voice-stop!)
+;; The helper reports a compressed RMS level every 32 ms. Count only quiet
+;; samples after activity, not time spent waiting for the next pipe read.
+(define (voice-level! v level)
+  (vs-level-set! v level)
+  (cond ((>= level 12) (vs-quiet-set! v 0)) ; about -47 dBFS
+        ((vs-quiet v) (vs-quiet-set! v (+ (vs-quiet v) 32)))))
+
+(define (voice-trigger v cfg)
+  (let ((quiet (vs-quiet v)) (partial (vs-partial v)))
+    (and quiet (not (string=? partial ""))
+         (cond ((and (cfg-voice-auto-send cfg) (>= quiet (* 1000 (cfg-voice-silence cfg)))) 'silence)
+               ((and (>= quiet 600) (voice-without-phrase partial (cfg-voice-phrase cfg))) 'phrase)
+               (else #f)))))
+
+(define (voice-insert! ts v s)
+  (let* ((ed (ts-editor ts)) (text (vs-text v)) (cur (vs-cursor v))
+         (cfg (ts-cfg ts)) (finish (vs-finish v)))
     (cond ((string=? s "") (tui-flash! ts "No speech recognized"))
           ((or (not (string=? text (ed-text ed))) (not (= cur (ed-cursor ed))))
            (tui-flash! ts "Prompt changed. Dictation discarded."))
           (else
-           (editor-insert! ed s)
-           (editor-note-change! ed 'voice text cur)))))
+           (let* ((command (and (voice-prompt? ts) (voice-without-phrase s (cfg-voice-phrase cfg))))
+                  (body (or command s)))
+             (unless (string=? body "")
+               (editor-insert! ed body)
+               (editor-note-change! ed 'voice text cur))
+             ;; A preview can end recording. Only the final text can issue the command.
+             (when (and (or command (and (eq? finish 'silence) (eq? (voice-trigger v cfg) 'silence)))
+                        (voice-prompt? ts))
+               (tui-submit-input! ts)))))))
 
 (define (voice-message! ts line)
   (let ((s (if (string=? line "") "" (str-trim (display-safe-text (substring line 1))))))
@@ -158,10 +239,13 @@
       ((#\M)
        (let ((nums (map string->number (string-split s))))
          (if (and (= 2 (length nums)) (not (any (lambda (x) (not (and (integer? x) (<= 0 x 100)))) nums)))
-             (begin (vs-level-set! *voice* (car nums)) (vs-zcr-set! *voice* (cadr nums)))
+             (begin (voice-level! *voice* (car nums)) (vs-zcr-set! *voice* (cadr nums)))
              (voice-error! ts "Invalid microphone level"))))
       ((#\P) (vs-partial-set! *voice* s))
-      ((#\T) (if (eq? (vs-mode *voice*) 'record) (voice-insert! ts s) (voice-stop!)))
+      ((#\T)
+       (let ((v *voice*))
+         (voice-stop!)
+         (when (eq? (vs-mode v) 'record) (voice-insert! ts v s))))
       ((#\E) (voice-error! ts s))
       (else (voice-error! ts "Invalid collar-voice response")))))
 
@@ -180,7 +264,12 @@
       ((integer? mode) (vs-buffer-set! v (string-append data chunk)))
       (else
        (let loop ((lines (str-split-lines (string-append data chunk))))
-         (if (null? (cdr lines)) (vs-buffer-set! v (car lines))
+         (if (null? (cdr lines))
+             (begin
+               (vs-buffer-set! v (car lines))
+               (when (and (eq? mode 'record) (not (vs-finish v)) (string=? (car lines) ""))
+                 (let ((reason (voice-trigger v (ts-cfg ts))))
+                   (when (and reason (voice-prompt? ts)) (voice-finish! ts reason)))))
              (begin (voice-message! ts (car lines)) (when *voice* (loop (cdr lines))))))))))
 
 (define *voice-frame* 0)
@@ -208,9 +297,19 @@
              (truncate-to-width (string-append "  " prefix c "\x1b[39m") width "")))
          '(0 1 2 3))))
 
-(define (voice-render v width now)
-  (let* ((style (vs-style v)) (partial (vs-partial v)) (done (vs-finishing? v))
-         (status (if done "transcribing · Esc discard" "listening · Ctrl+R finish · Esc discard")))
+(define (voice-render ts width now)
+  (let* ((v *voice*) (cfg (ts-cfg ts))
+         (style (vs-style v)) (partial (vs-partial v)) (done (vs-finish v))
+         (phrase (cfg-voice-phrase cfg))
+         (status (if done "transcribing · Esc discard"
+                     (string-append
+                       (cond ((not (voice-prompt? ts)) "listening")
+                             ((cfg-voice-auto-send cfg)
+                              (string-append "auto-send " (number->string (cfg-voice-silence cfg)) "s · Alt+R off"))
+                             ((and (not (string=? phrase "")) (<= (+ 56 (visible-width phrase)) width))
+                              (string-append "“" phrase "” to send · Alt+R auto-send"))
+                             (else "listening · Alt+R auto-send"))
+                       " · Ctrl+R finish · Esc discard"))))
     (append
       (if (equal? style "off")
           (list (truncate-to-width (string-append "  " partial) width "…"))

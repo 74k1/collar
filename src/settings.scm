@@ -39,6 +39,9 @@
       (cfg-recognizer-set! old (cfg-recognizer cfg))
       (cfg-microphone-set! old (cfg-microphone cfg))
       (cfg-vocabulary-set! old (cfg-vocabulary cfg))
+      (cfg-voice-phrase-set! old (cfg-voice-phrase cfg))
+      (cfg-voice-auto-send-set! old (cfg-voice-auto-send cfg))
+      (cfg-voice-silence-set! old (cfg-voice-silence cfg))
       (unless (and (equal? (cfg-spinner cfg) (cfg-spinner old))
                    (equal? (cfg-spinner-label cfg) (cfg-spinner-label old))
                    (eq? (cfg-nsfw cfg) (cfg-nsfw old)))
@@ -238,12 +241,31 @@
         (voice-choice "recognizer" "recognizer" *recognizers* cfg-recognizer cfg-recognizer-set!
                       "Local speech model (Ctrl+R in the prompt starts dictation)")
         (toggle "contextual vocabulary" "contextualVocabulary"
-                "Give Parakeet names from the prompt and working directory" cfg-vocabulary cfg-vocabulary-set!)))
+                "Give Parakeet names from the prompt and working directory" cfg-vocabulary cfg-vocabulary-set!)
+        (vector "send phrase"
+                (lambda (cfg) (let ((s (cfg-voice-phrase cfg))) (if (string=? s "") "disabled" s)))
+                (lambda (ts dir) (set! *voice-phrase-edit* (cfg-voice-phrase (ts-cfg ts))))
+                "Say this at the end to send the prompt. Enter edits the phrase.")
+        (vector "auto-send"
+                (lambda (cfg) (if (cfg-voice-auto-send cfg) "on" "off"))
+                (lambda (ts dir) (voice-toggle! ts))
+                "Send after silence without the phrase (Alt+R at the prompt)")
+        (vector "silence delay"
+                (lambda (cfg) (string-append (number->string (cfg-voice-silence cfg)) "s"))
+                (lambda (ts dir)
+                  (let* ((cfg (ts-cfg ts))
+                         (delay (cycle-in-list '(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15)
+                                               (cfg-voice-silence cfg) dir)))
+                    (handle-exceptions _ (tui-flash! ts "Cannot save silence delay" 3000 #t)
+                      (save-user-setting! "voiceSilenceS" delay)
+                      (cfg-voice-silence-set! cfg delay))))
+                "Seconds of silence after speech before auto-send")))
       (else (provider-rows cfg)))))
 
 (define (tui-open-settings! ts #!optional (tab 0))
   (tui-close-panels! ts)
   (set! *provider-form* #f)
+  (set! *voice-phrase-edit* #f)
   (set! *provider-delete* #f)
   (set! *settings-query* "")
   (ts-settings-set! ts (cons tab 0))
@@ -252,6 +274,26 @@
 ;; Typed text. While it is not empty the panel shows the rows of every tab whose label
 ;; holds its letters in order, then the rows whose description holds it.
 (define *settings-query* "")
+
+(define *voice-phrase-edit* #f)
+
+(define (tui-handle-phrase-key! ts key)
+  (let* ((s *voice-phrase-edit*) (n (string-length s)))
+    (cond
+      ((memq key '(esc ctrl-c)) (set! *voice-phrase-edit* #f))
+      ((eq? key 'ctrl-u) (set! *voice-phrase-edit* ""))
+      ((and (eq? key 'backspace) (> n 0))
+       (set! *voice-phrase-edit* (substring s 0 (utf8-prev-index s n))))
+      ((eq? key 'enter)
+       (let ((phrase (str-trim s)))
+         (if (not (voice-phrase? phrase)) (tui-flash! ts "Use words or leave the phrase empty" 3000 #t)
+             (handle-exceptions _ (tui-flash! ts "Cannot save send phrase" 3000 #t)
+               (save-user-setting! "voiceSendPhrase" phrase)
+               (cfg-voice-phrase-set! (ts-cfg ts) phrase)
+               (set! *voice-phrase-edit* #f)))))
+      ((string? key)
+       (if (> (+ n (string-length key)) 96) (tui-flash! ts "Send phrase limit: 96 bytes" 3000 #t)
+           (set! *voice-phrase-edit* (string-append s (terminal-label key))))))))
 
 ;; The rows shown, as (tab . row).
 (define (settings-shown-rows tab cfg)
@@ -290,8 +332,15 @@
           (append
            (cons "" tab-rows)
            (list "")
-           (if *provider-form*
-               (provider-form-lines)
+           (cond
+             (*provider-form* (provider-form-lines))
+             (*voice-phrase-edit*
+              (let* ((s *voice-phrase-edit*) (w (max 1 (- width 5))))
+                (list "   Send phrase (empty disables it)"
+                      (string-append " " (theme-fg 'accent "┃ ")
+                                     (slice-by-column s (max 0 (- (visible-width s) w)) w) "\x1b[7m \x1b[27m")
+                      "" (dim "   Enter save · Ctrl+U clear · Esc cancel"))))
+             (else
                (append
                  (if (string=? q "")
                      '()
@@ -310,7 +359,7 @@
                                                     (theme-fg (if sel? 'strong 'muted) ((vector-ref r 1) (ts-cfg ts))))
                                      acc)))))
                  (list ""
-                       (string-append "   " (theme-fg 'muted desc)))))))
+                       (string-append "   " (theme-fg 'muted desc))))))))
      width)))
 
 (define (tui-handle-settings-key! ts key)
@@ -330,6 +379,7 @@
     (cond
       ((eq? key 'ctrl-v) (tui-paste-clipboard! ts))
       (*provider-form* (tui-handle-provider-form-key! ts key))
+      (*voice-phrase-edit* (tui-handle-phrase-key! ts key))
       ((and (eq? key 'delete) cur (= (car cur) 4) (assoc label (user-providers)))
        (if (equal? deleting label)
            (provider-delete! ts label)

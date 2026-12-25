@@ -55,7 +55,8 @@
 ;;; Runtime configuration record (plain vector/defstruct style)
 (define-record-type collar-config
   (make-collar-config name shell provider model base-url thinking
-                    spinner spinner-label voice-style recognizer microphone vocabulary nsfw copy-on-select
+                    spinner spinner-label voice-style recognizer microphone vocabulary
+                    voice-phrase voice-auto-send voice-silence nsfw copy-on-select
                     show-hardware-cursor default-timeout-s
                     providers secret-env session-dir print-prompt
                     secrets-loaded? json? resume
@@ -75,6 +76,9 @@
   (recognizer           cfg-recognizer           cfg-recognizer-set!)
   (microphone           cfg-microphone           cfg-microphone-set!)
   (vocabulary           cfg-vocabulary           cfg-vocabulary-set!)
+  (voice-phrase         cfg-voice-phrase         cfg-voice-phrase-set!)
+  (voice-auto-send      cfg-voice-auto-send      cfg-voice-auto-send-set!)
+  (voice-silence        cfg-voice-silence        cfg-voice-silence-set!)
   (nsfw                 cfg-nsfw                 cfg-nsfw-set!)
   (copy-on-select       cfg-copy-on-select       cfg-copy-on-select-set!)
   (show-hardware-cursor cfg-show-hardware-cursor cfg-show-hardware-cursor-set!)
@@ -176,6 +180,8 @@
             ("voiceAnimation" . ,(lambda (v) (member v (voice-options))))
             ("recognizer" . ,(lambda (v) (member v *recognizers*)))
             ("microphone" . ,voice-input?) ("contextualVocabulary" . ,boolean?)
+            ("voiceSendPhrase" . ,voice-phrase?) ("voiceAutoSend" . ,boolean?)
+            ("voiceSilenceS" . ,(int-in 1 15))
             ("copyOnSelect" . ,boolean?) ("showHardwareCursor" . ,boolean?)
             ("defaultTimeoutS" . ,(int-in 1 86400))
             ("budget" . ,parse-positive-number)
@@ -291,10 +297,16 @@
           (let ((style (sexp-ref st "voiceAnimation" #f))
                 (engine (sexp-ref st "recognizer" #f))
                 (mic (sexp-ref st "microphone" #f))
+                (phrase (sexp-ref st "voiceSendPhrase" #f))
+                (auto (sexp-ref st "voiceAutoSend" (cfg-voice-auto-send cfg)))
+                (delay (sexp-ref st "voiceSilenceS" #f))
                 (bias (sexp-ref st "contextualVocabulary" (cfg-vocabulary cfg))))
             (when (member style (voice-options)) (cfg-voice-style-set! cfg style))
             (when (member engine *recognizers*) (cfg-recognizer-set! cfg engine))
             (when (voice-input? mic) (cfg-microphone-set! cfg mic))
+            (when (voice-phrase? phrase) (cfg-voice-phrase-set! cfg phrase))
+            (when (boolean? auto) (cfg-voice-auto-send-set! cfg auto))
+            (when (and (integer? delay) (<= 1 delay 15)) (cfg-voice-silence-set! cfg (inexact->exact delay)))
             (when (boolean? bias) (cfg-vocabulary-set! cfg bias)))
           (let ((sp (sexp-ref st "spinner" #f)))
             (when (string? sp) (cfg-spinner-set! cfg sp)))
@@ -465,6 +477,7 @@
               (current-shell)
               #f #f #f #f
               "random" "random" "shuffle" "parakeet" "auto" #t
+              "send tweet" #f 2
               #t #t #f 120
               '() '() #f #f #f #f #f
               #f #f #f "off" "ask"
@@ -753,7 +766,7 @@
     (cons m p)))
 
 ;;; ---------------------------------------------------------------------------
-;;; Lazy AGENTS.md discovery (called on LLM turns only — zero startup cost)
+;;; Lazy AGENTS.md discovery (LLM turns and local dictation)
 ;;; ---------------------------------------------------------------------------
 
 (define *agents-md-file-cap*  32768)
