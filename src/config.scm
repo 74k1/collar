@@ -737,7 +737,7 @@
              (values 'openai-chat
                      (or (cfg-base-url cfg) "https://api.openai.com/v1")
                      (or (cfg-model cfg) "gpt-5")
-                     (or ok ork ak "")
+                     (or (and (string=? chosen "openai") ok) "")
                      chosen
                      '())))))))
 

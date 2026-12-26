@@ -852,6 +852,17 @@
   (check-equal "removed settings return to defaults" (list *palette-name* *show-thoughts?* *measure*) '("default" #t #f))
   (delete-file path))
 
+(let ((cfg (load-config '("--provider" "openai"))))
+  (cfg-secrets-loaded?-set! cfg #t)
+  (cfg-secret-vals-set! cfg '(("ANTHROPIC_API_KEY" . "other") ("OPENROUTER_API_KEY" . "router")))
+  (unset-environment-variable! "OPENAI_API_KEY")
+  (receive (_proto _url _model key _name _headers) (cfg-resolve-endpoint cfg)
+    (check-equal "OpenAI does not borrow a key" key ""))
+  (cfg-secret-vals-set! cfg '(("OPENAI_API_KEY" . "openai")))
+  (cfg-provider-set! cfg "unknown")
+  (receive (_proto _url _model key _name _headers) (cfg-resolve-endpoint cfg)
+    (check-equal "an unknown provider gets no key" key "")))
+
 ;; Custom provider key resolution (inline apiKey, $ENV indirection, apiKeyEnv, apiKeyFile)
 (let ((cfg (load-config '())))
   (apply-config-sexp!

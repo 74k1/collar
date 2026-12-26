@@ -1157,8 +1157,8 @@ what the model said before it ran a command.
 .Sh ENVIRONMENT
 .Bl -tag -width "COLLAR_TRANSCRIPT"
 .It Ev ANTHROPIC_API_KEY , OPENROUTER_API_KEY , OPENAI_API_KEY
-Credentials, when not signed in with
-.Cm /login .
+Credentials for the named provider only.
+For another provider, specify its key in the configuration file.
 .It Ev COLLAR_PROVIDER , COLLAR_MODEL , COLLAR_BASE_URL , COLLAR_THINKING , COLLAR_SHELL , COLLAR_BUDGET , COLLAR_LEASH
 Defaults for the options of the same names.
 .It Ev COLLAR_NO_AGENTS_MD , COLLAR_NO_MEMORY
