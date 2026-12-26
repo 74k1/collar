@@ -1429,14 +1429,14 @@
                  (if rb
                      (let ((rp (str-index-of text ")" (+ rb 2))))
                        (if rp
-                           (let ((lbl (substring text (+ i 1) rb))
-                                 (url (substring text (+ rb 2) rp)))
+                           (let* ((lbl (substring text (+ i 1) rb))
+                                  (url (substring text (+ rb 2) rp))
+                                  (label (osc8-link url (theme-fg 'accent (theme-underline lbl)))))
                              (loop (+ rp 1) (+ rp 1)
-                                   (cons (string-append
-                                          (osc8-link url (theme-fg 'accent (theme-underline lbl)))
-                                          (theme-fg 'dim " (")
-                                          (osc8-link url (theme-fg 'accent url))
-                                          (theme-fg 'dim ")"))
+                                   (cons (if (string=? lbl url) label
+                                             (string-append label (theme-fg 'dim " (")
+                                                            (osc8-link url (theme-fg 'accent url))
+                                                            (theme-fg 'dim ")")))
                                          (flush i acc))))
                            (loop (+ i 1) start acc)))
                      (loop (+ i 1) start acc))))

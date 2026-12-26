@@ -3615,6 +3615,11 @@
     (let* ((md-link (render-inline-md "read [docs](https://example.com/guide)"))
            (wrapped (wrap-text-with-ansi (osc8-link "https://example.com/a/very/long/path" "clickable-very-long-label-text") 14)))
       (check-true "Markdown links emit OSC-8 hyperlinks" (str-contains? md-link "\x1b]8;;https://example.com/guide\x07"))
+      (check-equal "a link labelled with its URL prints once"
+                   (render-inline-md "[https://example.org](https://example.org)")
+                   (render-inline-md "https://example.org"))
+      (check-equal "a different label keeps the address"
+                   (visible-width md-link) (string-length "read docs (https://example.com/guide)"))
       (check-true "wrapped OSC-8 link closes on line 1 and reopens on line 2"
                   (and (>= (length wrapped) 2)
                        (str-contains? (car wrapped) "\x1b]8;;\x07")
