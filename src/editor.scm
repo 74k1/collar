@@ -693,6 +693,7 @@
     (ts-outcome-set! ts #f)
     (ts-dirty?-set! ts #t))
   (cond
+    ((ts-question ts) (tui-handle-question-key! ts text #t))
     ((ts-askpass ts) (tui-handle-askpass-key! ts (str-replace-all text "\n" "")))
     ((ts-secret ts) (tui-handle-secret-key! ts (str-replace-all text "\n" "")))
     ((ts-settings ts) (tui-handle-settings-key! ts (str-replace-all text "\n" "")))

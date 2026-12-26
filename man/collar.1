@@ -44,6 +44,11 @@
 .Cm name
 .Ar words ...
 .Nm
+.Cm ask
+.Op Fl t Ar seconds
+.Ar question
+.Op Ar option ...
+.Nm
 .Cm secret
 .Op Fl f
 .Op Fl t Ar seconds
@@ -338,6 +343,27 @@ at most 60 columns.
 A session you named with
 .Li /name
 keeps your name.
+.It Cm ask Oo Fl t Ar seconds Oc Ar question Op Ar option ...
+Ask a question in the fullscreen interface.
+Give up to nine options, each a label or
+.Dq label: description .
+For example:
+.Bd -literal -offset indent
+collar ask 'Which database?' 'SQLite: One file' 'Postgres: Concurrent writers'
+.Ed
+.Pp
+Select with a number or the arrow keys, or type a different answer.
+Press Enter to send the label or written answer to standard output.
+The model can see it.
+For credentials use
+.Cm secret
+or
+.Cm askpass .
+On Esc or timeout (300 seconds by default), the command exits 1.
+The shell command's own time limit still applies.
+With
+.Li collar bg collar ask ...
+the model can keep working and receives the answer as a job result.
 .It Cm secret Oo Fl f Oc Oo Fl t Ar seconds Oc Ar NAME Op Ar why
 Ask you for a value the model will not see.
 The command is meant for the model: it leaves a request, and the fullscreen
@@ -496,7 +522,7 @@ or you set it with
 which the model then does not change.
 A desktop notification names the directory and what happened: done or failed,
 with the time the run took and the first line of the answer or the error, or a
-password, a secret or a held message that waits for you.
+question, a password, a secret or a held message that waits for you.
 After leaving fullscreen,
 .Nm
 prints the path to the last saved

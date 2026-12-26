@@ -1242,12 +1242,14 @@ static int collar_mkfifo_0600(const char *path) {
 /* Open FIFO O_RDWR|O_NONBLOCK so read() returns EAGAIN (not spurious EOF) before the
  * TUI opens the write end, enabling zero-CPU poll(2) wakeup with <1ms latency. */
 static int collar_open_rd_nb(const char *path) {
-    return open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    return open(path, O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
 }
 
 static int collar_write_fifo_nb(const char *path, const char *data, int len) {
-    int fd = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    struct stat st;
+    int fd = open(path, O_WRONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return -1;
+    if (fstat(fd, &st) < 0 || !S_ISFIFO(st.st_mode)) { close(fd); return -1; }
     int off = 0;
     while (off < len) {
         ssize_t n = write(fd, data + off, (size_t)(len - off));
@@ -1258,8 +1260,7 @@ static int collar_write_fifo_nb(const char *path, const char *data, int len) {
             if (poll(&pfd, 1, 200) <= 0) { close(fd); return -1; }
         } else { close(fd); return -1; }
     }
-    close(fd);
-    return 0;
+    return close(fd);
 }
 
 static int collar_gethostname(char *buf, int len) {

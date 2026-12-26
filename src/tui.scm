@@ -38,7 +38,7 @@
                   ;; The jobs panel, and the pastes and images standing in the prompt
                   jobs-panel pills secret settings away
                   ;; Focus, progress/pointer VT state, askpass FIFO, egress gate & debug telemetry
-                  focused? progress-state pointer? askpass ephemeral-secrets
+                  focused? progress-state pointer? askpass question ephemeral-secrets
                   egress-gate egress-allowed
                   last-tps last-frame-ms
                   ;; /resume panel, cross-directory resume prompt, /tree panel & two-choice prompt
@@ -120,6 +120,7 @@
   (focused?           ts-focused?           ts-focused?-set!)
   (progress-state     ts-progress-state     ts-progress-state-set!)
   (pointer?           ts-pointer?           ts-pointer?-set!)
+  (question           ts-question           ts-question-set!)     ;; #f | #(prompt fifo req typed index options scroll)
   (askpass            ts-askpass            ts-askpass-set!)      ;; #f | #(prompt fifo req typed scroll cmd)
   (ephemeral-secrets  ts-ephemeral-secrets  ts-ephemeral-secrets-set!) ;; (("password" . val) ...) for active cmd only
   (egress-gate        ts-egress-gate        ts-egress-gate-set!)  ;; #f | #(findings results edit-st mode)
@@ -152,7 +153,7 @@
                   #f 0 0 0 #f #t #f
                   #f #f #f (cons 0 0) 'unknown
                   #f '() #f #f #f
-                  #t 'clear #f #f '() #f '()
+                  #t 'clear #f #f #f '() #f '()
                   #f 0.0
                   #f #f #f #f #f #f #f #f))
 
@@ -517,7 +518,7 @@
 (define (tui-title ts)
   (let* ((ss (ts-session ts))
          (name (if (and ss (not (string=? (ss-name ss) ""))) (ss-name ss) (cfg-name (ts-cfg ts))))
-         (mark (cond ((or (ts-secret ts) (ts-askpass ts) (ts-egress-gate ts)) "? ")
+         (mark (cond ((or (ts-question ts) (ts-secret ts) (ts-askpass ts) (ts-egress-gate ts)) "? ")
                      ((tui-working? ts) "◦ ")
                      (else (case (ts-outcome ts)
                              ((done) "✓ ")
@@ -611,6 +612,8 @@
   (cond
     ((or (ts-askpass ts) (ts-secret ts))
      (values (credential-render ts cols rows) #f #f))
+    ((ts-question ts)
+     (values (question-render (ts-question ts) cols rows) #f #f))
     ((ts-egress-gate ts)
      (values (egress-gate-render ts cols) #f #f))
     ((ts-model-panel ts)
@@ -1193,6 +1196,7 @@
           (vector-set! ask 4 (max 0 (+ (vector-ref ask 4) delta)))
           (ts-dirty?-set! ts #t)))
        (else (if (ts-askpass ts) (tui-handle-askpass-key! ts key) (tui-handle-secret-key! ts key)))))
+    ((ts-question ts) (tui-handle-question-key! ts key))
     ((ts-egress-gate ts)
      (tui-handle-egress-gate-key! ts key))
     ((ts-model-panel ts)
@@ -1535,7 +1539,7 @@
     (when (and (ts-usage-panel ts) (usage-pump! (ts-usage-panel ts)))
       (ts-dirty?-set! ts #t))
     (when *voice*
-      (when (or (ts-askpass ts) (ts-secret ts) (ts-egress-gate ts)) (voice-stop!))
+      (when (or (ts-question ts) (ts-askpass ts) (ts-secret ts) (ts-egress-gate ts)) (voice-stop!))
       (when *voice* (voice-pump! ts now))
       (unless *voice* (ts-dirty?-set! ts #t)))
     (when (and (voice-animating? ts) (>= now *voice-frame*))

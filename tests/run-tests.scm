@@ -3571,7 +3571,7 @@
                       (fifo (string-append (substring req 0 (- (string-length req) 8)) ".fifo")))
                  (check-equal "askpass request holds prompt text" (str-trim (read-file-string req)) "[sudo] password:")
                  (check-true "askpass FIFO exists before answering" (file-exists? fifo))
-                 (tui-askpass-answer! (vector "[sudo] password:" fifo req "" "sudo -A id") #t "s3cr3t-pw!")))
+                 (tui-fifo-answer! (vector "[sudo] password:" fifo req "" "sudo -A id") "s3cr3t-pw!")))
               ((< n 200) (sleep-ms 25) (wait (+ n 1)))
               (else (check-true "askpass posted .askpass request" #f)))))
         (let loop ((chunks '()) (n 0))
@@ -3584,6 +3584,33 @@
                  (check-equal "askpass prints password once on stdout" (apply string-append (reverse chunks)) "s3cr3t-pw!\n")))
               ((string=? c "") (if (< n 200) (begin (sleep-ms 20) (loop chunks (+ n 1))) (fd-close! rfd)))
               (else (loop (cons c chunks) n)))))))
+
+    (check-equal "no choices means a written answer" (question-options '("Where?")) '())
+    (check-equal "ambiguous labels are refused" (question-options '("Which?" "A: first" "A: second")) #f)
+    (check-equal "a question cannot style the terminal" (question-options '("\x1b[31mred")) #f)
+    (when (file-exists? "build/collar")
+      (let* ((cfg (load-config '())) (ss (session-create! cfg #t)) (ts (tui-state-new cfg 60 20 #f)))
+        (ts-session-set! ts ss)
+        (ts-jobs-set! ts (cons (now-ms) 1)) ; no foreground command
+        (for-each
+         (lambda (key expected)
+           (let ((sj (shell-job-start! "q" "sh" "build/collar ask 'Where?' 'Here: Local' 'There: Remote'"
+                                       5 (session-child-env ss cfg))))
+             (let wait ()
+               (unless (shell-job-pump! sj)
+                 (tui-asks-tick! ts (now-ms))
+                 (when (ts-question ts)
+                   (let ((text (str-join (question-render (ts-question ts) 60 20) "\n")))
+                     (check-true "the question shows both descriptions"
+                                 (and (str-contains? text "Local") (str-contains? text "Remote"))))
+                   (if (eq? key 'paste) (tui-take-paste! ts "Somewhere\nelse") (tui-handle-key! ts key))
+                   (when (ts-question ts) (tui-handle-key! ts 'enter)))
+                 (sleep-ms 10) (wait)))
+             (check-equal "ask returns a label, written answer or cancellation"
+                          (list (sj-exit-code sj) (shell-job-output-string sj)) expected)
+             (check-equal "ordinary answers are not passwords" (ts-ephemeral-secrets ts) '())
+             (check-equal "ask removes the request and FIFO" (directory (asks-dir (ss-dir ss))) '())))
+         '("2" paste esc) '((0 "There\n") (0 "Somewhere else\n") (1 "collar: ask: cancelled\n")))))
 
     ;; 18d. Cost budget, child cost roll-up, --no-tools, OSC-8 links & Kitty CSI decoder
     (let* ((cfg (load-config '("--budget" "1.50" "--no-tools" "--ephemeral" "--leash" "vault-shield")))

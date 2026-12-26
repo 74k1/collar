@@ -1046,7 +1046,7 @@
     (ts-dirty?-set! ts #t)))
 
 (define (tui-any-panel-open? ts)
-  (or (ts-picker ts) (ts-model-panel ts) (ts-thinking-panel ts)
+  (or (ts-question ts) (ts-picker ts) (ts-model-panel ts) (ts-thinking-panel ts)
       (ts-jobs-panel ts) (ts-settings ts)
       (ts-resume-panel ts) (ts-dir-prompt ts) (ts-tree-panel ts) (ts-choice-prompt ts) (ts-usage-panel ts)))
 
@@ -1174,6 +1174,7 @@
 (define (tui-can-wake-now? ts)
   (and (eq? (ts-phase ts) 'idle)
        (not (ts-login-session ts))
+       (not (ts-question ts))
        (not (ts-askpass ts))
        (not (ts-secret ts))
        (not (ts-egress-gate ts))))
