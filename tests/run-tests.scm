@@ -1560,6 +1560,13 @@
           (let ((res (prov-stream-result ps)))
             (check-true "claude premature result fails instead of HTTP 200"
                         (and (not (cdr (assoc 'ok? res))) (str-contains? (cdr (assoc 'error res)) "ended before completing")))))
+        (for-each
+         (lambda (kind)
+           (let ((ps (mk-cc)))
+             (ps-process-sse-line! ps (json->string `(("type" . ,kind) ("error" . "unknown") ("api_error_status" . 400))))
+             (check-equal (string-append "claude " kind " preserves HTTP 400 for rollback")
+                          (cdr (assoc 'status (prov-stream-result ps))) 400)))
+         '("assistant" "result"))
         ;; model_context_window_exceeded maps to output limit
         (let ((ps (mk-cc)))
           (ps-process-sse-line! ps (json->string `(("type" . "stream_event") ("event" . (("type" . "message_delta") ("delta" . (("stop_reason" . "model_context_window_exceeded"))))))))

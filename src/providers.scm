@@ -1156,7 +1156,9 @@
     (if (not (and obj (json-object? obj)))
         (when (> (string-length line) 0)
           (ps-raw-acc-set! ps (cons line (ps-raw-acc ps))))
-        (let ((t (json-alist-ref obj "type" "")))
+        (let* ((t (json-alist-ref obj "type" ""))
+               (code (json-alist-ref obj "api_error_status" #f))
+               (api-status (and (integer? code) (<= 400 code 599) code)))
           (cond
             ((and (string=? t "system")
                   (equal? (json-alist-ref obj "subtype" #f) "init"))
@@ -1200,6 +1202,7 @@
                     (status (cond
                               ((string=? err-code "authentication_failed") 401)
                               ((or rej (string=? err-code "rate_limit")) 429)
+                              (api-status)
                               ((claude-too-long-text? formatted) 400)
                               (else 500))))
                (when (string=? err-code "authentication_failed")
@@ -1219,7 +1222,7 @@
                    (let ((msg (if (> (string-length (str-trim detail)) 0)
                                   detail
                                   "Claude Code ended before completing the response.")))
-                     (ps-fail-claude! ps msg (if (claude-too-long-text? msg) 400 500)))))))))))
+                     (ps-fail-claude! ps msg (or api-status (if (claude-too-long-text? msg) 400 500))))))))))))
 
 ;; An error the provider sent in place of an answer: an object with a message or, from
 ;; some servers, the message itself.
