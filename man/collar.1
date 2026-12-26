@@ -1391,6 +1391,11 @@ A job that ended more than a week ago is removed when the next one starts.
 .Sh EXIT STATUS
 .Nm
 exits 0 when the model answered and 1 when the run failed.
+On INT, TERM or HUP, a headless run stops the active request or command
+and exits with 128 plus the signal number.
+With
+.Fl -json ,
+it emits an error with the signal number.
 If the provider reports an output limit or sends neither an answer nor a command,
 .Nm
 reports an error and counts the tokens the provider reported.

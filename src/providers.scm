@@ -299,14 +299,7 @@
     (fd-close! (ps-relay-wfd ps))
     (ps-relay-wfd-set! ps -1))
   (when (and (ps-relay-pid ps) (> (ps-relay-pid ps) 0))
-    (proc-kill-group! (ps-relay-pid ps) SIGTERM)
-    (let wait ((i 0))
-      (unless (or (proc-wait-nb (ps-relay-pid ps)) (>= i 10))
-        (sleep-ms 10)
-        (wait (+ i 1))))
-    (when (not (proc-wait-nb (ps-relay-pid ps)))
-      (proc-kill-group! (ps-relay-pid ps) SIGKILL)
-      (proc-reap! (ps-relay-pid ps)))
+    (proc-stop-group! (ps-relay-pid ps))
     (ps-relay-pid-set! ps -1))
   (when (and (ps-req-path ps) (file-exists? (ps-req-path ps)))
     (handle-exceptions _ #f (delete-file (ps-req-path ps))))
@@ -325,8 +318,7 @@
       (fd-close! (ps-fd ps))
       (ps-fd-set! ps -1))
     (when (> (ps-pid ps) 0)
-      (proc-kill-group! (ps-pid ps) (if (eq? (ps-proto ps) 'claude-code) SIGKILL SIGTERM))
-      (proc-reap! (ps-pid ps)))
+      (proc-stop-group! (ps-pid ps)))
     (prov-cleanup-files! ps)
     (ps-done?-set! ps #t)))
 
@@ -1316,8 +1308,8 @@
   (if (ps-done? ps)
       #t
       (let loop ()
-        (if (ps-done? ps)
-            #t
+        (if (or (ps-done? ps) (sys-term-signal))
+            (ps-done? ps)
             (let ((chunk (fd-read-nb (ps-fd ps) 16384)))
           (cond
             ((not chunk)
@@ -1445,12 +1437,12 @@
           (evs (make-s32vector 1 POLLIN))
           (revs (make-s32vector 1 0)))
       (let loop ()
-        (if (prov-pump! ps)
-            (prov-stream-result ps)
-            (begin
-              (s32vector-set! fds 0 (ps-fd ps))
-              (sys-poll fds evs revs 1 250)
-              (loop)))))))
+        (cond ((prov-pump! ps) (prov-stream-result ps))
+              ((sys-term-signal) (prov-abort! ps) #f)
+              (else
+               (s32vector-set! fds 0 (ps-fd ps))
+               (sys-poll fds evs revs 1 100)
+               (loop)))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Hidden internal helpers for `claude-code` subscription transport:
@@ -1897,7 +1889,7 @@
                                                                           #f "" is-gen? (string=? method "HEAD") cfg-p req-p)
                                                                   streams))))))))))))))))
                 (let loop ()
-                  (when (and (< (now-ms) deadline) (not (sys-terminated?)))
+                  (when (and (< (now-ms) deadline) (not (sys-term-signal)))
                     (let* ((n-fixed (if watch-stdin? 2 1))
                            (n-st (length streams))
                            (nfds (+ n-fixed n-st))
@@ -1912,7 +1904,7 @@
                           (fill (cdr xs) (+ i 1))))
                       (let ((r (sys-poll fds evs revs nfds 100)))
                         (when (> r 0) (set! deadline (+ (now-ms) *relay-idle-ms*)))
-                        (when (and (not (sys-terminated?)) (>= r 0))
+                        (when (and (not (sys-term-signal)) (>= r 0))
                           (let ((parent-gone?
                                  (and watch-stdin?
                                       (let ((rv (s32vector-ref revs 1)))

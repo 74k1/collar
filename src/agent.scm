@@ -124,7 +124,7 @@
                            (list (substring s (- len half) len) (substring s 0 *shell-head-bytes*)))
                          chunks))
                    (sj-total-bytes-set! sj total))
-                 (loop))))))
+                 (unless (sys-term-signal) (loop)))))))
         ;; Reap the shell once and keep its status: something it left running can hold the
         ;; pipe after it exits, and a second waitpid() finds no child to report on.
         (unless (sj-exit-code sj)
@@ -143,9 +143,7 @@
 (define (shell-job-abort! sj)
   (when (and sj (not (sj-done? sj)))
     (when (> (sj-pid sj) 0)
-      (proc-kill-group! (sj-pid sj) SIGTERM)
-      (proc-kill-group! (sj-pid sj) SIGKILL)
-      (proc-reap! (sj-pid sj)))
+      (proc-stop-group! (sj-pid sj)))
     (when (>= (sj-fd sj) 0)
       (fd-close! (sj-fd sj))
       (sj-fd-set! sj -1))
@@ -1681,17 +1679,25 @@
                     (fprintf (current-error-port) "collar: no session matches ~a\n" (cfg-resume cfg))
                     (exit 1))
                    (else (session-create! cfg #f)))))
-    (when (and asked (not (equal? asked (ss-thinking ss))))
-      (fprintf (current-error-port) "collar: ~a has no thinking level ~a; it has: ~a\n"
-               (ss-model ss) asked
-               (str-join (model-thinking-levels (ss-provider ss) (ss-model ss)) " "))
-      (exit 2))
-    (dynamic-wind
-      (lambda () #f)
-      (lambda ()
+    (define (run stop)
+      (define (check-stop! #!optional sj)
+        (let ((sig (sys-term-signal)))
+          (when sig
+            (shell-job-abort! sj)
+            (when (cfg-json? cfg)
+              (emit-json! `(("type" . "error") ("message" . "interrupted") ("signal" . ,sig))))
+            (fprintf (current-error-port) "collar: interrupted by signal ~a\n" sig)
+            (stop (+ 128 sig)))))
+      (when (and asked (not (equal? asked (ss-thinking ss))))
+        (fprintf (current-error-port) "collar: ~a has no thinking level ~a; it has: ~a\n"
+                 (ss-model ss) asked
+                 (str-join (model-thinking-levels (ss-provider ss) (ss-model ss)) " "))
+        (stop 2))
+      (begin
         (model-used! (ss-provider ss) (ss-model ss))
         (session-append-user! ss prompt)
         (let turn-loop ((reverted-once? #f))
+          (check-stop!)
           (session-ingest-child-costs! ss)
           (session-ingest-name! ss)
           (if (session-over-budget? ss)
@@ -1713,6 +1719,7 @@
                      (res (prov-run-sync! (ss-proto ss) (ss-base-url ss)
                                           (ss-api-key ss) req (ss-dir ss)
                                           extra-headers: (ss-extra-headers ss))))
+                (check-stop!)
                 (session-record-usage! ss res)
                 (cond
                   ;; HTTP 400 after transcript edit: revert automatically & retry once (Appendix B)
@@ -1756,12 +1763,14 @@
                                                (args (vector-ref tc 2))
                                                (cmd (tool-call-command args))
                                                (to (tool-call-timeout args (cfg-default-timeout-s cfg))))
+                                          (check-stop!)
                                           (ss-cmd-seq-set! ss (+ (ss-cmd-seq ss) 1))
                                           (let ((sj (shell-job-start! cid (ss-shell-name ss) cmd to env sandbox))
                                                 (fds (make-s32vector 1 0))
                                                 (evs (make-s32vector 1 POLLIN))
                                                 (revs (make-s32vector 1 0)))
                                             (let wait-loop ()
+                                              (check-stop! sj)
                                               (if (shell-job-pump! sj)
                                                   (let* ((r0 (shell-job-format-result sj (ss-dir ss) (ss-cmd-seq ss)))
                                                          (r (agent-scrub-headless-result cfg ss r0)))
@@ -1790,7 +1799,10 @@
                                (when (> (string-length text) 0)
                                  (display text)
                                  (unless (str-suffix? "\n" text) (newline))))
-                           0)))))))))
+                           0))))))))))
+    (dynamic-wind
+      sys-install-term-flag!
+      (lambda () (call-with-current-continuation run))
       (lambda ()
         (agent-report-child-cost! (ss-total-cost ss))
         (when (and ephemeral? (directory-exists? (ss-dir ss)))

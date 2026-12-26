@@ -90,17 +90,17 @@ static int collar_atexit_installed = 0;
 static int collar_locale_initialized = 0;
 
 static void collar_term_handler(int sig) {
-    (void)sig;
-    collar_term_flag = 1;
+    if (!collar_term_flag) collar_term_flag = sig;
 }
 
-static void collar_install_term_flag(void) {
+static int collar_install_term_flag(void) {
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = collar_term_handler;
     sigemptyset(&sa.sa_mask);
-    sigaction(SIGTERM, &sa, NULL);
-    sigaction(SIGINT, &sa, NULL);
+    return sigaction(SIGTERM, &sa, NULL) == 0 &&
+           sigaction(SIGINT, &sa, NULL) == 0 &&
+           sigaction(SIGHUP, &sa, NULL) == 0;
 }
 
 static void collar_write_raw_fd(int fd, const char *buf, size_t len) {
@@ -548,8 +548,9 @@ static int collar_proc_spawn_ex(const char *argv_blob, int argv_len, int argc,
         return -1;
     }
     if (pid == 0) {
-        setsid();
+        if (setsid() < 0) _exit(126);
         signal(SIGPIPE, SIG_DFL);
+        signal(SIGINT, SIG_DFL);
         signal(SIGTERM, SIG_DFL);
         signal(SIGHUP, SIG_DFL);
         signal(SIGWINCH, SIG_DFL);
@@ -661,7 +662,8 @@ static int collar_fd_write_nb(int fd, const char *buf, int off, int len) {
 
 static int collar_proc_wait_nb(int pid) {
     int status = 0;
-    pid_t r = waitpid((pid_t)pid, &status, WNOHANG);
+    pid_t r;
+    do r = waitpid((pid_t)pid, &status, WNOHANG); while (r < 0 && errno == EINTR);
     if (r == 0) return -1; /* still running */
     if (r < 0) return 0;   /* already reaped / ECHILD */
     if (WIFEXITED(status)) return WEXITSTATUS(status);
@@ -1529,10 +1531,12 @@ static const char *COLLAR_VERSION_fn(void) { return COLLAR_VERSION; }
   ((foreign-lambda* void () "signal(SIGPIPE, SIG_IGN);")))
 
 (define (sys-install-term-flag!)
-  ((foreign-lambda void "collar_install_term_flag")))
+  (unless ((foreign-lambda bool "collar_install_term_flag"))
+    (error "cannot install signal handlers")))
 
-(define (sys-terminated?)
-  (not (= 0 ((foreign-lambda* int () "C_return((int)collar_term_flag);")))))
+(define (sys-term-signal)
+  (let ((sig ((foreign-lambda* int () "C_return((int)collar_term_flag);"))))
+    (and (positive? sig) sig)))
 
 (define (fd-set-nonblock! fd)
   ((foreign-lambda* int ((int f))
@@ -1545,6 +1549,18 @@ static const char *COLLAR_VERSION_fn(void) { return COLLAR_VERSION; }
   ((foreign-lambda* int ((int p) (int s))
      "C_return(kill(-p, s));")
    pid sig))
+
+;; A nested collar needs time to stop its own process group. The shell may
+;; exit before its children, or still be between fork and setsid.
+(define (proc-stop-group! pid)
+  (let wait ((left 30) (sent? #f))
+    (let* ((done (proc-wait-nb pid))
+           (found? (zero? (proc-kill-group! pid (if sent? 0 SIGTERM)))))
+      (cond ((and done (not found?)) #t)
+            ((positive? left) (sleep-ms 5) (wait (- left 1) found?))
+            (else
+             (proc-kill-group! pid SIGKILL)
+             (unless done (proc-reap! pid)))))))
 
 ;; Start argv detached from this process, output appended to log-path, exit status
 ;; written to rc-path when it ends. Returns the pid of its process group, or #f.

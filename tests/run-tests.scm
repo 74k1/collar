@@ -1028,6 +1028,18 @@
       (check-equal "unknown commands stop before starting a session"
                    (car (capture-cmd (list collar-bin "unknown-command") '())) 2)
 
+      (let ((curl (make-pathname tmp "interrupt"))
+            (sdir (make-pathname tmp "sess-interrupt")))
+        (write-file-atomic! curl "#!/bin/sh\nkill -TERM \"$PPID\"\nexec sleep 5\n" #o700)
+        (let ((res (capture-cmd (list collar-bin "-p" "wait" "--json" "--provider" "openai" "--session" sdir)
+                                `(("COLLAR_CURL" . ,curl) ("OPENAI_API_KEY" . "test-key")))))
+          (check-equal "interrupted headless exit status" (car res) (+ 128 SIGTERM))
+          (check-true "interruption ends the JSON stream with an error"
+                      (str-contains? (cdr res) "\"message\":\"interrupted\""))
+          (check-true "interruption removes the request and headers"
+                      (not (find (lambda (f) (or (str-prefix? "hdr-" f) (str-prefix? "req-" f)))
+                                 (directory sdir))))))
+
       (for-each
        (lambda (scenario expected)
          (run-with-mock
