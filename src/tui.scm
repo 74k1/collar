@@ -1276,7 +1276,7 @@
                     (ts-ctrl-c-ms-set! ts #f)
                     (tui-open-tree-panel! ts))
                   (when (let ((ss (ts-session ts)))
-                          (and ss (or (pair? (ss-tree-nodes ss))
+                          (and ss (or (not (null? (ss-tree-nodes ss)))
                                       (> (vector-length (ss-items-vec ss)) 0))))
                     (ts-ctrl-c-ms-set! ts (cons 'esc (now-ms)))
                     (tui-flash! ts "esc again for tree" 1500))))))

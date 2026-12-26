@@ -390,6 +390,8 @@
         (old-provider (ss-provider ss))
         (old-model (ss-model ss)))
     (receive (proto base-url model api-key provider extra-hdrs) (cfg-resolve-endpoint cfg)
+      (unless (and (eq? old-proto proto) (equal? old-provider provider) (equal? old-model model))
+        (session-ensure-tree! ss))
       (ss-proto-set! ss proto)
       (ss-base-url-set! ss base-url)
       (ss-model-set! ss model)
@@ -610,8 +612,12 @@
              (ss-total-cached-set! ss (meta-int meta "cached" 0))
              (ss-total-out-set! ss (meta-int meta "out" 0))
              (ss-total-cost-set! ss (let ((v (json-alist-ref meta "usd" 0.0))) (if (number? v) (exact->inexact v) 0.0)))
+             ;; On a normal -c, typing and dictation need only the transcript. Keep
+             ;; the tree unopened until history, /tree or the first change needs it.
+             (ss-tree-nodes-set! ss #f)
              (when show (show ss))
-             (session-tree-load! ss)
+             (unless (and show parsed-items (= (vector-length items) (vector-length parsed-items)))
+               (session-ensure-tree! ss))
              (session-refresh-endpoint! ss cfg)
              (session-write-transcript! ss)
              ss)))))
@@ -743,6 +749,7 @@
 ;; The messages you sent on the way to the head, newest first. The output of a ! command
 ;; and the end of a job are recorded as yours too, and are left out.
 (define (session-prompts ss)
+  (session-ensure-tree! ss)
   (filter-map (lambda (n)
                 (let ((t (tn-text n)))
                   (and (eq? (tn-kind n) 'user)
@@ -990,6 +997,9 @@
     (ss-tree-next-id-set! ss snext)
     (session-tree-rewrite! ss)))
 
+(define (session-ensure-tree! ss)
+  (unless (ss-tree-nodes ss) (session-tree-load! ss)))
+
 (define (session-tree-load! ss)
   (let* ((old (make-pathname (ss-dir ss) "tree.json"))
          (path (session-tree-path ss))
@@ -1015,6 +1025,7 @@
 
 ;; Ensure tree state reflects the current transcript (e.g. before opening /tree).
 (define (session-tree-sync! ss)
+  (session-ensure-tree! ss)
   (when (and (null? (ss-tree-nodes ss)) (> (vector-length (ss-items-vec ss)) 0))
     (session-tree-synthesize! ss))
   (let ((recon (tree-reconstruct-items (ss-tree-nodes ss) (ss-tree-head ss))))
@@ -1307,6 +1318,7 @@
                               "malformed JSON or invalid native message schema")))
           (if (vector? candidate)
               (begin
+                (session-ensure-tree! ss)
                 (when (= (vector-length (ss-prev-items-vec ss)) 0)
                   (ss-prev-items-vec-set! ss (ss-items-vec ss))
                   (ss-prev-tree-head-set! ss (ss-tree-head ss)))
@@ -1417,6 +1429,7 @@
 
 ;; A session is named after the first thing you ask. A command you ran yourself is not that.
 (define (session-append-user! ss text #!optional (names? #t) (images '()) (record-tree? #t) (vcs-tree #f))
+  (session-ensure-tree! ss)
   (when (and names? (string=? (ss-name ss) ""))
     (let ((ls (str-split-lines (str-trim text))))
       (when (pair? ls) (ss-name-set! ss (truncate-to-width (car ls) 60 "")))))
