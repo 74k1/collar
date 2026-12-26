@@ -1402,30 +1402,26 @@
 (define (vec-append-list vec lst)
   (list->vector (append (vector->list vec) lst)))
 
-;; A session is named after the first thing you ask. A command you ran yourself is not that.
 ;; images: ((media-type . base64) ...), carried in the provider's own form.
+(define (user-item proto text images)
+  (let* ((responses? (memq proto '(openai-responses codex)))
+         (content (cond ((pair? images) (user-content-with-images proto text images))
+                        (responses? (vector `(("type" . "input_text") ("text" . ,text))))
+                        (else text)))
+         (item `(("role" . "user") ("content" . ,content))))
+    (if responses? (cons '("type" . "message") item) item)))
+
 ;; Said once, after the prompt that follows a move in /tree.
 (define moved-text
   "[harness] The conversation was moved to another point in its history. Files on disk were not changed with it, so they can differ from what the conversation shows.")
 
+;; A session is named after the first thing you ask. A command you ran yourself is not that.
 (define (session-append-user! ss text #!optional (names? #t) (images '()) (record-tree? #t) (vcs-tree #f))
   (when (and names? (string=? (ss-name ss) ""))
     (let ((ls (str-split-lines (str-trim text))))
       (when (pair? ls) (ss-name-set! ss (truncate-to-width (car ls) 60 "")))))
   (let* ((sent (if (and record-tree? (ss-moved? ss)) (string-append text "\n\n" moved-text) text))
-         (item
-         (case (ss-proto ss)
-           ((anthropic claude-code)
-            `(("role" . "user")
-              ("content" . ,(if (null? images) sent (user-content-with-images (ss-proto ss) sent images)))))
-           ((openai-responses codex)
-            `(("type" . "message") ("role" . "user")
-              ("content" . ,(if (null? images)
-                                (vector `(("type" . "input_text") ("text" . ,sent)))
-                                (user-content-with-images (ss-proto ss) sent images)))))
-           (else
-            `(("role" . "user")
-              ("content" . ,(if (null? images) sent (user-content-with-images (ss-proto ss) sent images))))))))
+         (item (user-item (ss-proto ss) sent images)))
     (when (> (vector-length (ss-prev-items-vec ss)) 0)
       (ss-prev-items-vec-set! ss (vec-append-list (ss-prev-items-vec ss) (list item))))
     (ss-items-vec-set! ss (vec-append-list (ss-items-vec ss) (list item)))
@@ -1542,29 +1538,32 @@
           (session-tree-push! ss 'tool (tree-format-cmds cmds) #f err? #f
                               (list->vector (append asst-items new-items)) vcs-tree)))))
 
-(define (session-record-usage! ss res)
-  (let* ((usage-vec (cdr (assoc 'usage res)))
+;; A side request can finish after a model switch. Bill the model that ran it,
+;; without advancing the conversation or replacing its context size.
+(define (session-record-usage! ss res #!optional side)
+  (let* ((model (if side (cadr side) (ss-model ss)))
+         (usage-vec (cdr (assoc 'usage res)))
          (ok? (cdr (assoc 'ok? res)))
          (in-t (vector-ref usage-vec 0))
          (ca-t (vector-ref usage-vec 1))
          (out-t (vector-ref usage-vec 2))
-         (cost (usage-cost (ss-model ss) usage-vec)))
+         (cost (usage-cost model usage-vec)))
     (when (or ok? (> (+ in-t out-t) 0))
-      (ss-turn-count-set! ss (+ (ss-turn-count ss) 1))
-      (when (> in-t 0) (ss-context-tokens-set! ss (+ in-t out-t)))
+      (unless side
+        (ss-turn-count-set! ss (+ (ss-turn-count ss) 1))
+        (when (> in-t 0) (ss-context-tokens-set! ss (+ in-t out-t))))
       (ss-total-in-set! ss (+ (ss-total-in ss) in-t))
       (ss-total-cached-set! ss (+ (ss-total-cached ss) ca-t))
       (ss-total-out-set! ss (+ (ss-total-out ss) out-t))
       (ss-total-cost-set! ss (+ (ss-total-cost ss) cost))
       (session-log-event! (ss-dir ss) "request"
-                          `(("provider" . ,(ss-provider ss))
-                            ("model" . ,(ss-model ss))
-                            ("thinking" . ,(or (ss-thinking ss) 'null))
+                          `(("provider" . ,(if side (car side) (ss-provider ss)))
+                            ("model" . ,model)
+                            ("thinking" . ,(or (if side (caddr side) (ss-thinking ss)) 'null))
                             ("in" . ,in-t) ("cached" . ,ca-t) ("out" . ,out-t)
                             ("cost" . ,cost)
                             ("ok" . ,(if ok? #t #f))))
-      ;; A failed completion can cost tokens without adding a transcript item.
-      (unless ok? (session-write-meta! ss)))))
+      (when (or side (not ok?)) (session-write-meta! ss)))))
 
 ;; Fold any child `collar -p` costs logged into $COLLAR_SESSION/child-costs.log.
 (define (session-ingest-child-costs! ss)

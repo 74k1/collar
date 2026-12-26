@@ -132,7 +132,6 @@
          (system     . ,system-prompt)
          (messages   . ,items-vec)
          (tools      . ,tools)
-         (shell-name . ,shell-name)
          (thinking   . ,th)
          (session-id . ,session-id)))
       ((anthropic)
@@ -273,8 +272,9 @@
 (define *claude-usage-credits-error*
   "Claude Code billing: the plan limit is used up and the request drew from usage credits. Collar aborted it and does not spend usage credits.")
 
-(define (make-claude-state expected-tool overage-path)
-  (vector expected-tool overage-path #f #f #f))
+(define (make-claude-state tools overage-path)
+  (let ((name (and (> (vector-length tools) 0) (json-alist-ref (vector-ref tools 0) "name" #f))))
+    (vector (and name (string-append *claude-tool-prefix* name)) overage-path #f #f #f)))
 (define (cs-expected-tool cs)    (vector-ref cs 0))
 (define (cs-overage-path cs)     (vector-ref cs 1))
 (define (cs-completed? cs)       (vector-ref cs 2))
@@ -549,12 +549,6 @@
            (sys-str (cdr (assoc 'system req-obj)))
            (items-vec (cdr (assoc 'messages req-obj)))
            (tools-vec (cdr (assoc 'tools req-obj)))
-           (shell-name (let ((p (assoc 'shell-name req-obj)))
-                         (if (and p (string? (cdr p)))
-                             (cdr p)
-                             (if (> (vector-length tools-vec) 0)
-                                 (json-alist-ref (vector-ref tools-vec 0) "name" "bash")
-                                 "bash"))))
            (thinking (cdr (assoc 'thinking req-obj)))
            (sid-raw (let ((p (assoc 'session-id req-obj)))
                       (if (and p (string? (cdr p)) (> (string-length (cdr p)) 0))
@@ -677,7 +671,7 @@
                                       "" '() '() '() '() 0 #f
                                       0 0 0
                                       on-text on-thinking #f
-                                      rwfd '() (make-claude-state shell-name overage-path)))))))))))
+                                      rwfd '() (make-claude-state tools-vec overage-path)))))))))))
 
 ;;; The items of the transcript are kept encoded (bytes.h), as transcript.json holds them.
 ;;; Items are immutable. Reuse the common prefix on disk and on the wire.
@@ -955,10 +949,8 @@
          (cond
            ((string=? ct "tool_use")
             (let ((raw-name (json-alist-ref cb "name" "")))
-              (if (and cc? cs
-                       (not (string=? raw-name
-                                      (string-append *claude-tool-prefix* (cs-expected-tool cs)))))
-                  (ps-fail-claude! ps (string-append "Unexpected Claude Code content: " raw-name))
+              (if (and cc? cs (not (and (string? raw-name) (equal? raw-name (cs-expected-tool cs)))))
+                  (ps-fail-claude! ps "Unexpected Claude Code content: tool call")
                   (ps-ensure-tool-block! ps idx
                                          (json-alist-ref cb "id" "")
                                          (strip-claude-tool-prefix raw-name)))))
@@ -1155,13 +1147,8 @@
             ((and (string=? t "system")
                   (equal? (json-alist-ref obj "subtype" #f) "init"))
              (when cs
-               (let* ((expected (string-append *claude-tool-prefix* (cs-expected-tool cs)))
-                      (tv (json-alist-ref obj "tools" #()))
-                      (adv (if (vector? tv)
-                               (filter string? (vector->list tv))
-                               '())))
-                 (when (or (not (member expected adv))
-                           (any (lambda (n) (not (str-prefix? *claude-tool-prefix* n))) adv))
+               (let ((expected (cs-expected-tool cs)))
+                 (unless (equal? (json-alist-ref obj "tools" #f) (if expected (vector expected) #()))
                    (ps-fail-claude! ps "Claude Code did not load exactly the collar tool inventory.")))))
             ((string=? t "rate_limit_event")
              (let ((info (json-alist-ref obj "rate_limit_info" #f)))

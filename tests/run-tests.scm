@@ -1057,6 +1057,38 @@
                            (if (string=? scenario "output-limit") 16384 18))))))
        '("output-limit" "empty-answer") '("output limit" "no answer or command"))
 
+      (run-with-mock
+       18931 "btw" 1
+       (lambda (cap)
+         (let* ((cfg (load-config '())) (ts (tui-state-new cfg 60 20 #f)))
+           (cfg-provider-set! cfg "anthropic")
+           (cfg-base-url-set! cfg "http://127.0.0.1:18931")
+           (let ((ss (tui-ensure-session! ts)))
+             (ss-api-key-set! ss "test-key")
+             (session-append-user! ss "original")
+             (session-append-assistant! ss "" "" (list (vector "a" "sh" '(("command" . "pwd")) "{}")))
+             (ts-phase-set! ts 'tool)
+             (let ((before (ss-items-vec ss)) (head (ss-tree-head ss)))
+               (tui-handle-slash! ts "/btw side question")
+               (let wait ((n 500))
+                 (when (and (> n 0) (vector-ref (ts-btw-panel ts) 0))
+                   (tui-pump-btw! ts) (sleep-ms 10) (wait (- n 1))))
+               (let* ((req (json-parse (read-file-string (make-pathname cap "req-1.json"))))
+                      (messages (json-alist-ref req "messages" #())))
+                 (check-equal "a side question has no tools" (assoc "tools" req) #f)
+                 (check-equal "a side question skips the unfinished command"
+                              (map (lambda (m) (json-alist-ref m "content" #f)) (vector->list messages))
+                              '("original" "side question")))
+               (check-true "the side answer appears in its panel"
+                           (str-contains? (str-join (btw-render (ts-btw-panel ts) 60 20) " ") "OK"))
+               (tui-handle-key! ts 'esc)
+               (check-equal "closing the panel leaves the running turn alone"
+                            (list (ts-btw-panel ts) (ts-phase ts) (ss-items-vec ss) (ss-tree-head ss))
+                            (list #f 'tool before head))
+               (check-equal "a side request adds usage but not turns or context"
+                            (list (ss-total-in ss) (ss-total-out ss) (ss-turn-count ss) (ss-context-tokens ss))
+                            '(160 25 0 0)))))))
+
       ;; 8a. Freehand transcript edit adoption + strictly 1 tool on wire
       (run-with-mock
        18921 "freehand-edit" 4
@@ -1517,9 +1549,9 @@
                        (list use-eff? eff mtt) '(#f #f "8192"))))
 
       ;; 5) Stream event reduction & error classification (events.ts parity)
-      (let ((mk-cc (lambda ()
+      (let ((mk-cc (lambda (#!optional (tools (vector (prov-tool-schema 'claude-code "bash"))))
                      (make-prov-stream 'claude-code -1 -1 #f #f -1 '() "" '() '() '() '() 0 #f 0 0 0 #f #f #f
-                                       -1 '() (make-claude-state "bash" #f)))))
+                                       -1 '() (make-claude-state tools #f)))))
         ;; Happy path: init + thinking + signature + redacted_thinking + text + tool_use + message_stop
         (let ((ps (mk-cc)))
           (for-each
@@ -1550,6 +1582,13 @@
                          (vector-ref (car (cdr (assoc 'tool-calls res))) 1) "bash")
             (check-equal "claude stream reducer usage totals"
                          (cdr (assoc 'usage res)) #(350 200 40 #f))))
+
+        (let ((ps (mk-cc #())))
+          (ps-process-sse-line! ps (json->string '(("type" . "system") ("subtype" . "init") ("tools" . #()))))
+          (check-equal "Claude Code accepts no tools for /btw" (ps-done? ps) #f)
+          (ps-handle-anthropic-json! ps '(("type" . "content_block_start")
+                                         ("content_block" . (("type" . "tool_use") ("name" . "mcp__collar__bash")))))
+          (check-true "a shell call in /btw fails" (and (ps-done? ps) (null? (ps-tool-blocks ps)))))
 
         ;; Inventory mismatch & unexpected tool & unknown stop_reason & premature result
         (let ((ps (mk-cc)))

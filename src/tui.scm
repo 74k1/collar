@@ -42,7 +42,7 @@
                   egress-gate egress-allowed
                   last-tps last-frame-ms
                   ;; /resume panel, cross-directory resume prompt, /tree panel & two-choice prompt
-                  resume-panel dir-prompt tree-panel choice-prompt held-model usage-panel user-job outcome)
+                  resume-panel dir-prompt tree-panel choice-prompt held-model usage-panel btw-panel user-job outcome)
   tui-state?
   (cfg                ts-cfg                ts-cfg-set!)
   (cols               ts-cols               ts-cols-set!)
@@ -133,6 +133,7 @@
   (choice-prompt      ts-choice-prompt      ts-choice-prompt-set!)  ;; #f | #(title rows index on-done)
   (held-model         ts-held-model         ts-held-model-set!)     ;; #f | (prov id thinking save?) chosen during a turn
   (usage-panel        ts-usage-panel        ts-usage-panel-set!)    ;; #f | (#(provider job rows) ...) while /usage is open
+  (btw-panel          ts-btw-panel          ts-btw-panel-set!)     ;; #f | #(stream question origin scroll answer)
   (user-job           ts-user-job           ts-user-job-set!)       ;; #f | #(sj tool-item queue): your ! or !! command
   (outcome            ts-outcome            ts-outcome-set!))       ;; #f | done | stopped | failed: the last run, until a key or focus
 
@@ -155,7 +156,7 @@
                   #f '() #f #f #f
                   #t 'clear #f #f #f '() #f '()
                   #f 0.0
-                  #f #f #f #f #f #f #f #f))
+                  #f #f #f #f #f #f #f #f #f))
 
 ;; Notes: a few words at the bottom right of the transcript, on no ground of their own,
 ;; that go away by themselves. The newest is the lowest. flash-msg holds them as
@@ -622,6 +623,8 @@
      (values (tp-render (ts-thinking-panel ts) cols now) #f #f))
     ((ts-jobs-panel ts)
      (values (jp-render ts cols (max 8 (- rows 2))) #f #f))
+    ((ts-btw-panel ts)
+     (values (btw-render (ts-btw-panel ts) cols rows) #f #f))
     ((ts-usage-panel ts)
      (values (up-render ts cols) #f #f))
     ((ts-settings ts)
@@ -1205,6 +1208,8 @@
      (tui-handle-thinking-panel-key! ts key))
     ((ts-jobs-panel ts)
      (tui-handle-jobs-panel-key! ts key))
+    ((ts-btw-panel ts)
+     (tui-handle-btw-key! ts key))
     ((ts-usage-panel ts)
      (tui-handle-usage-panel-key! ts key))
     ((ts-settings ts)
@@ -1536,6 +1541,7 @@
     (when (or (mp-slider-moving? (ts-model-panel ts))
               (tp-slider-moving? (ts-thinking-panel ts)))
       (ts-dirty?-set! ts #t))
+    (when (ts-btw-panel ts) (tui-pump-btw! ts))
     (when (and (ts-usage-panel ts) (usage-pump! (ts-usage-panel ts)))
       (ts-dirty?-set! ts #t))
     (when *voice*
@@ -1778,6 +1784,9 @@
                 ;; Active LLM SSE fd
                 (when (ts-stream ts)
                   (add-poll-fd! (ps-fd (ts-stream ts))))
+                (when (ts-btw-panel ts)
+                  (let ((ps (vector-ref (ts-btw-panel ts) 0)))
+                    (when ps (add-poll-fd! (ps-fd ps)))))
                 ;; Active shell child fd
                 (when (ts-tool-job ts)
                   (add-poll-fd! (sj-fd (car (ts-tool-job ts)))))

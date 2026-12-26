@@ -346,6 +346,7 @@
     ("/name"       "[text]"     "name this session")
     ("/new"        ""           "start a new session")
     ("/clear"      ""           "start a new session")
+    ("/btw"        "question"   "ask without changing the conversation")
     ("/jobs"       ""           "what runs in the background")
     ("/usage"      ""           "plan and credit use per provider")
     ("/settings"   ""           "what config.sexp holds")
@@ -912,6 +913,10 @@
                  "`/` commands: "
                  (str-join (map (lambda (e) (string-append "`" (car e) "`")) *slash-commands*) " "))
                 #f)))
+      ((string=? cmd "/btw")
+       (if (string=? arg "")
+           (tui-flash! ts "usage: /btw question" 2000)
+           (tui-open-btw-panel! ts arg)))
       ((string=? cmd "/jobs")
        (tui-open-jobs-panel! ts))
       ((string=? cmd "/usage")
