@@ -105,6 +105,20 @@
           '("" "a long line with wide characters 中日")))
       '(3 10 80)))
   (voice-styles))
+(check-true "new voice animations are registered"
+            (not (any (lambda (s) (not (member s (voice-styles))))
+                      '("terrain" "prism" "aurora" "tide" "rain"))))
+(let ((prism-lit (lambda (start lvl-fn)
+                   (let loop ((k 0) (rows '()))
+                     (if (= k 60)
+                         (let ((top (strip-terminal-sequences (list-ref rows 2))))
+                           (length (filter (lambda (c) (not (char=? c #\space))) (string->list top))))
+                         (loop (+ k 1)
+                               (voice-field "prism" 60 (+ start (* k 40)) start (lvl-fn k) 30 "" #f)))))))
+  (check-true "quiet microphone speech lifts into upper animation rows"
+              (> (prism-lit 2000 (lambda (k) (if (< k 6) 2 18))) 4))
+  (check-equal "steady room noise stays quiet on the animation floor"
+               (prism-lit 5000 (lambda (k) 10)) 0))
 
 ;;; ---------------------------------------------------------------------------
 ;;; 1. JSON & UTF-8 / ANSI / Base64
@@ -2798,9 +2812,9 @@
          (v (make-voice #f 'record 0 0 "off" "" 0 "" 0 0 "Run it" #f #f))
          (quiet! (lambda (frames) (do ((i 0 (+ i 1))) ((= i frames)) (voice-level! v 0)))))
     (ts-phase-set! ts 'streaming)
-    (check-equal "voice defaults to a command, not a timer"
-                 (list (cfg-voice-phrase cfg) (cfg-voice-auto-send cfg) (cfg-voice-silence cfg))
-                 '("send tweet" #f 2))
+    (check-equal "voice defaults to tinyasr and a command, not a timer"
+                 (list (cfg-recognizer cfg) (cfg-voice-phrase cfg) (cfg-voice-auto-send cfg) (cfg-voice-silence cfg))
+                 '("tinyasr" "send tweet" #f 2))
     (check-equal "only whole words at the end issue a voice command"
                  (map (lambda (s) (voice-without-phrase s "send tweet"))
                       '("send tweet" "Run, SEND Tweet!" "Run. Send tweet." "resend tweet" "send tweet later"))
@@ -2824,7 +2838,7 @@
     (let ((saved (load-config '())))
       (check-equal "Speech settings and Alt+R persist"
                    (list (cfg-recognizer saved) (cfg-voice-phrase saved) (cfg-voice-auto-send saved) (cfg-voice-silence saved))
-                   '("tinyasr" "ship it" #t 1)))
+                   '("parakeet" "ship it" #t 1)))
     (voice-insert! ts v "Go, ship it.")
     (check-equal "custom command is removed before submission" (ts-steer-queue ts) '("Run a test" "Go"))
     (vs-partial-set! v "Run it")

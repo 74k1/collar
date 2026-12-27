@@ -44,14 +44,14 @@ and edit the send phrase. Clear the phrase to disable it. Shell commands,
 slash commands and login prompts still require manual submission.
 Recognition runs locally. Audio stays in memory.
 
-In `/settings`, open **Speech** to choose Parakeet (default), TinyASR, Moonshine or
-Whisper. Parakeet, Moonshine and Whisper are English-only; TinyASR detects and
-recognizes English, German, Bulgarian and Russian. In the microphone list, **Ctrl+R**
+In `/settings`, open **Speech** to choose TinyASR (default), Parakeet, Moonshine or
+Whisper. TinyASR detects and recognizes English, German, Bulgarian and Russian;
+Parakeet, Moonshine and Whisper are English-only. In the microphone list, **Ctrl+R**
 tests the selected input.
-With contextual vocabulary on, Parakeet and TinyASR take hints from the send phrase,
+With contextual vocabulary on, TinyASR and Parakeet take hints from the send phrase,
 draft, backticked names in the latest reply and `AGENTS.md`, and filenames
 in the working directory. It refreshes the list when recording starts.
-Under **Appearance**, open **voice animation** to preview the six styles
+Under **Appearance**, open **voice animation** to preview the eleven styles
 without opening the microphone. Shuffle picks once per recording.
 
 ## Measurements

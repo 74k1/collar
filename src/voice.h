@@ -5,7 +5,8 @@
 #include <string.h>
 
 enum { voice_rows = 4, voice_width = 68, hist_len = 144,
-       grain_count = 240, ember_count = 64, ring_count = 18 };
+       grain_count = 240, ember_count = 64, ring_count = 18,
+       drop_count = 48, band_count = 28 };
 
 typedef struct {
     float t, dt, level, zcr, presence, flow, cursor, backlog;
@@ -17,7 +18,9 @@ static struct Cell { uint8_t dots, tone, prio; const char *glyph; } cells[voice_
 static struct Grain { float x, y, phase, speed; } grains[grain_count];
 static struct Ember { float x, y, vx, vy, heat, cool, phase; } embers[ember_count];
 static struct Ring { float radius, speed, strength, life; bool inward; } rings[ring_count];
+static struct Drop { float x, y, speed, len, sx, splash; } drops[drop_count];
 static float voice_hist[hist_len], zcr_hist[hist_len];
+static float band_val[band_count], band_peak[band_count];
 static float hist_acc, ember_acc, ring_acc;
 static int voice_cols;
 static uint32_t voice_seed;
@@ -162,6 +165,41 @@ static void voice_step(int w, VoiceSignal s) {
     } else if (s.finishing && ring_acc >= 0.44f) {
         spawn_ring(fminf(22.f, w * 0.38f), 20.f, 0.7f, true);
         ring_acc = 0.f;
+    }
+
+    // Update rain drops
+    float pw = (float)(w * 2);
+    float wind = s.finishing ? 0.f : (4.f + s.zcr * 34.f + s.level * 10.f);
+    float rain_spd = s.finishing ? 0.35f : (0.55f + s.level * 1.45f);
+    for (int i = 0; i < drop_count; ++i) {
+        struct Drop *d = &drops[i];
+        d->x += wind * s.dt;
+        d->y += d->speed * rain_spd * s.dt;
+        if (d->splash > 0.f) d->splash = fmaxf(0.f, d->splash - s.dt * 3.6f);
+        if (d->x >= pw) d->x = fmodf(d->x, pw);
+        if (d->y >= (float)(voice_rows * 4)) {
+            if (s.listening && s.level > 0.08f) { d->sx = d->x; d->splash = 1.f; }
+            d->y = fmodf(d->y, 4.f);
+            d->x = voice_unit() * pw;
+        }
+    }
+
+    // Update prism spectrum bands
+    for (int b = 0; b < band_count; ++b) {
+        float u = (float)(b) / (float)(band_count - 1);
+        float h0 = voice_sample(voice_hist, (float)(b) * 1.8f);
+        float h1 = voice_sample(voice_hist, (float)(b) * 1.8f + 3.5f);
+        float z = voice_sample(zcr_hist, (float)(b) * 1.8f);
+        float bell = expf(-2.2f * u * u);
+        float hi = fabsf(h0 - h1) * 1.6f + z * 0.9f * u;
+        float tgt = s.finishing
+            ? (0.14f + 0.16f * sinf(s.t * 3.2f - u * 5.f)) * bell
+            : voice_clamp((h0 * bell * 1.15f + hi * (0.4f + 0.8f * h0))
+                          * (0.85f + 0.3f * sinf(s.t * (5.f + b * 0.6f))), 0.f, 1.f);
+        if (s.onset && b < 8) tgt = fminf(1.f, tgt + 0.28f * (1.f - u));
+        float rate_k = tgt > band_val[b] ? 0.04f : 0.15f;
+        band_val[b] += (tgt - band_val[b]) * (1.f - expf(-s.dt / rate_k));
+        band_peak[b] = fmaxf(band_val[b], band_peak[b] - s.dt * 0.52f);
     }
 }
 
@@ -435,19 +473,197 @@ static void draw_ripple(int w, VoiceSignal s) {
     }
 }
 
+static void draw_terrain(int w, VoiceSignal s) {
+    float avail = (3 - s.line) * 4;
+    int max_px = w * 2;
+    int ridges = avail >= 12.f ? 3 : 2;
+    float min_y[voice_width * 2];
+    for (int px = 0; px < max_px; ++px) min_y[px] = (float)(voice_rows * 4);
+    float ridge_gap = avail >= 12.f ? 2.7f : 1.5f;
+    float peak_h = avail >= 8.f ? 5.8f : 2.5f;
+
+    for (int r = 0; r < ridges; ++r) {
+        float base_y = 15.0f - (float)(r) * ridge_gap;
+        uint8_t tone = r == 0 ? 2 : (r == 1 ? 1 : 0);
+        float prev_y = base_y;
+        bool had_prev = false;
+        for (int px = 0; px < max_px; ++px) {
+            float u = ((float)(px) - (float)(w)) / (float)(w);
+            if (fabsf(u) > 0.86f * s.presence) { had_prev = false; continue; }
+            float bell = expf(-3.8f * u * u) * s.presence;
+            float age = (float)(r) * 20.f + fabsf(u) * 34.f;
+            float h = voice_sample(voice_hist, age);
+            float z = voice_sample(zcr_hist, age);
+            if (s.finishing) h = 0.22f * (1.f - 0.15f * r);
+            float detail = 0.60f + 0.40f * sinf(px * (0.24f + z * 0.45f) + r * 2.3f - s.t * 1.6f);
+            float y = base_y - (0.35f + h * peak_h * detail) * bell;
+            if (y < min_y[px]) {
+                if (had_prev && prev_y < min_y[px - 1]) {
+                    float top = fminf(y, prev_y);
+                    float bot = fminf(min_y[px] - 0.1f, fmaxf(y, prev_y));
+                    if (top <= bot) voice_stroke_v(px, top, bot, tone);
+                } else {
+                    voice_dot((float)(px), y, tone);
+                }
+                min_y[px] = y;
+            }
+            prev_y = y;
+            had_prev = true;
+        }
+    }
+}
+
+static void draw_prism(int w, VoiceSignal s) {
+    static const char *bars[8] = {"▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"};
+    int cx = w / 2;
+    int span = (w - 4) / 2;
+    if (span < 2) span = 2;
+    if (span > band_count) span = band_count;
+    bool tall = (s.line <= 1);
+    int levels = tall ? 16 : 8;
+    int bot_row = voice_rows - 1;
+    int top_row = tall ? voice_rows - 2 : voice_rows - 1;
+
+    for (int b = 0; b < span; ++b) {
+        float v = band_val[b] * s.presence;
+        float pk = band_peak[b] * s.presence;
+        int h = (int)(voice_clamp(lroundf(v * (float)(levels)), 0.f, (float)(levels)));
+        int ph = (int)(voice_clamp(lroundf(pk * (float)(levels)), 0.f, (float)(levels)));
+        int cols_pair[2] = {cx - 1 - b, cx + b};
+        for (int side = 0; side < 2; ++side) {
+            int c = cols_pair[side];
+            if (c < 0 || c >= w) continue;
+            if (h == 0) {
+                voice_put(c, bot_row, "·", 0, 1);
+            } else if (!tall) {
+                uint8_t tone = h >= 6 ? 2 : (h >= 3 ? 1 : 0);
+                voice_put(c, bot_row, bars[h - 1], tone, 4);
+            } else if (h <= 8) {
+                voice_put(c, bot_row, bars[h - 1], h >= 6 ? 1 : 0, 4);
+            } else {
+                voice_put(c, bot_row, "█", 1, 4);
+                voice_put(c, top_row, bars[h - 9], 2, 5);
+            }
+            if (ph > h && ph > 1) {
+                int pr = tall ? (ph > 8 ? top_row : bot_row) : bot_row;
+                if (!cells[pr][c].glyph) voice_put(c, pr, ph > (tall ? 11 : 5) ? "▔" : "·", 2, 6);
+            }
+        }
+    }
+}
+
+static void draw_aurora(int w, VoiceSignal s) {
+    float avail = (3 - s.line) * 4;
+    int max_px = w * 2;
+    int top_limit = (s.line + 1) * 4;
+    float max_h = fminf(avail + 1.f, 11.f);
+    int tick = (int)(s.t * 14.f);
+
+    for (int px = 0; px < max_px; ++px) {
+        float u = ((float)(px) - (float)(w)) / (float)(w);
+        if (fabsf(u) > s.presence * 0.94f) continue;
+        float fold = sinf(px * 0.085f + s.t * 0.95f) * 0.55f
+                   + sinf(px * 0.19f - s.t * (1.4f + s.zcr * 1.8f)) * 0.45f;
+        float ribbon = fmaxf(0.f, fold * 0.5f + 0.5f);
+        float h_sig = voice_sample(voice_hist, fabsf(u) * 44.f);
+        if (s.finishing) h_sig = 0.28f;
+        float env = expf(-2.2f * u * u) * s.presence;
+        float base_y = 14.2f - sinf(px * 0.06f + s.t * 0.7f) * 1.3f * env;
+        float height = (1.2f + (0.35f + h_sig * 1.05f) * ribbon * max_h) * env;
+        int y_bot = (int)(voice_clamp(lroundf(base_y), (float)(top_limit), (float)(voice_rows * 4 - 1)));
+        int y_top = (int)(voice_clamp(lroundf(base_y - height), (float)(top_limit > 0 ? top_limit - 1 : 0), (float)(y_bot)));
+        for (int y = y_top; y <= y_bot; ++y) {
+            float frac = (float)(y_bot - y) / fmaxf(1.f, (float)(y_bot - y_top));
+            float dens = (1.f - frac * 0.72f) * (0.45f + ribbon * 0.55f);
+            if (y != y_bot && voice_hash01(px * 41 + y * 83 + tick * 7) > dens) continue;
+            uint8_t tone = (y >= y_bot - 1 && (h_sig > 0.25f || ribbon > 0.65f || s.finishing)) ? 2
+                         : (frac < 0.48f ? 1 : 0);
+            voice_dot((float)(px), (float)(y), tone);
+        }
+    }
+}
+
+static void draw_tide(int w, VoiceSignal s) {
+    float avail = (3 - s.line) * 4;
+    int max_px = w * 2;
+    float max_h = fminf(avail * 0.85f, 8.8f);
+    int layers = avail >= 8.f ? 3 : 2;
+
+    for (int L = 0; L < layers; ++L) {
+        float depth = (float)(L) / (float)(layers > 1 ? layers - 1 : 1);
+        float base_y = 15.2f - (1.f - depth) * (avail >= 8.f ? 2.8f : 0.8f);
+        float spd = 1.6f + L * 1.15f;
+        float freq = 0.055f + L * 0.032f;
+        for (int px = 0; px < max_px; ++px) {
+            float u = ((float)(px) - (float)(w)) / (float)(w);
+            if (fabsf(u) > s.presence * 0.94f) continue;
+            float h_sig = voice_sample(voice_hist, fabsf(u) * 46.f + L * 8.f);
+            float z_sig = voice_sample(zcr_hist, fabsf(u) * 46.f);
+            if (s.finishing) h_sig = 0.22f;
+            float env = expf(-2.2f * u * u) * s.presence;
+            float wave = sinf(px * freq - s.t * spd + L * 1.8f) * 0.65f
+                       + sinf(px * (freq * 2.1f + z_sig * 0.06f) + s.t * (spd * 0.7f)) * 0.35f;
+            float amp = (0.45f + h_sig * max_h * (0.45f + 0.38f * depth)) * env;
+            float cy = base_y - (0.5f + 0.5f * wave) * amp;
+            uint8_t crest_tone = (L == layers - 1) ? ((wave > 0.35f && h_sig > 0.25f) ? 2 : 1)
+                               : (L == 1 ? 1 : 0);
+            voice_dot((float)(px), cy, crest_tone);
+            if (L == layers - 1 && wave > 0.62f && h_sig > 0.30f && voice_hash01(px * 23 + (int)(s.t * 16.f)) < 0.45f)
+                voice_dot((float)(px), cy - 1.2f, 2);
+            if (L == layers - 1 && env > 0.20f) {
+                for (int y = (int)(ceilf(cy)) + 1; y < voice_rows * 4; ++y)
+                    if (voice_hash01(px * 19 + y * 43 + (int)(s.t * 6.f)) < 0.26f * env)
+                        voice_dot((float)(px), (float)(y), 0);
+            }
+        }
+    }
+}
+
+static void draw_rain(int w, VoiceSignal s) {
+    int active = s.finishing ? 14 : (int)(voice_clamp(14.f + s.level * 34.f, 14.f, (float)(drop_count)));
+    float slant = s.finishing ? 0.f : (0.28f + s.zcr * 1.15f);
+    float min_y = (float)(s.line * 4);
+    for (int i = 0; i < active; ++i) {
+        struct Drop d = drops[i];
+        if (d.y >= min_y) {
+            int segs = (int)(voice_clamp(lroundf(d.len * (0.7f + s.level * 0.6f)), 2.f, 4.f));
+            for (int k = 0; k < segs; ++k) {
+                float py = d.y - (float)(k);
+                float px = d.x - (float)(k) * slant;
+                if (py < min_y) break;
+                uint8_t tone = (k == 0 && (s.level > 0.30f || s.onset)) ? 2 : (k <= 1 ? 1 : 0);
+                voice_dot(px, py, tone);
+            }
+        }
+        if (d.splash > 0.05f) {
+            float r = (1.f - d.splash) * 3.2f;
+            float lift = sinf(d.splash * 3.14159f) * 1.6f;
+            uint8_t tone = d.splash > 0.55f ? 2 : 1;
+            voice_dot(d.sx - r, 15.f - lift, tone);
+            voice_dot(d.sx + r, 15.f - lift, tone);
+            if (d.splash > 0.45f) voice_dot(d.sx, 15.f - lift * 1.2f, tone);
+        }
+    }
+    for (int px = 0; px < w * 2; px += 4)
+        if (voice_hash01(px * 13 + (int)(s.t * 8.f)) < 0.35f + s.level * 0.35f)
+            voice_dot((float)(px), 15.f, 0);
+}
+
 static const struct {
     const char *name;
     void (*draw)(int, VoiceSignal);
 } voice_styles[] = {
     {"dust", draw_dust}, {"ink", draw_ink}, {"ember", draw_ember},
-    {"static", draw_static}, {"trace", draw_trace}, {"ripple", draw_ripple}
+    {"static", draw_static}, {"trace", draw_trace}, {"ripple", draw_ripple},
+    {"terrain", draw_terrain}, {"prism", draw_prism}, {"aurora", draw_aurora},
+    {"tide", draw_tide}, {"rain", draw_rain}
 };
 #define VOICE_COUNT (sizeof voice_styles / sizeof voice_styles[0])
 
 static void voice_draw(int style, int w, double elapsed, double delta, int level,
                        int zcr, int line, int caret, bool finishing, bool reset) {
     static VoiceSignal s;
-    static float slow, onset, changed;
+    static float slow, onset, changed, floor_est, span;
     memset(cells, 0, sizeof cells);
     if ((unsigned)style >= VOICE_COUNT || w < 4 || w > voice_width || line < 0 || line > 2) return;
     if (reset) {
@@ -455,7 +671,11 @@ static void voice_draw(int style, int w, double elapsed, double delta, int level
         memset(zcr_hist, 0, sizeof zcr_hist);
         memset(embers, 0, sizeof embers);
         memset(rings, 0, sizeof rings);
+        memset(band_val, 0, sizeof band_val);
+        memset(band_peak, 0, sizeof band_peak);
         hist_acc = ember_acc = ring_acc = slow = onset = changed = 0;
+        floor_est = -1.f;
+        span = 0.28f;
         s = (VoiceSignal){0};
         voice_seed = 37;
         for (int i = 0; i < grain_count; i++) {
@@ -464,11 +684,44 @@ static void voice_draw(int style, int w, double elapsed, double delta, int level
             grains[i].phase = voice_unit() * 6.283f;
             grains[i].speed = voice_unit();
         }
+        for (int i = 0; i < drop_count; i++) {
+            drops[i].x = voice_unit() * (float)(w * 2);
+            drops[i].y = voice_unit() * (float)(voice_rows * 4);
+            drops[i].speed = 16.f + voice_unit() * 18.f;
+            drops[i].len = 1.5f + voice_unit() * 2.5f;
+            drops[i].sx = 0.f;
+            drops[i].splash = 0.f;
+        }
     }
     voice_cols = w;
     s.t = elapsed;
     s.dt = voice_clamp(delta, 0, 0.1f);
-    float target = finishing ? 0 : level * 0.01f;
+    /* Adapt animation gain to the microphone's noise floor and speaking range
+     * so quiet or insensitive inputs still span the full visual height. */
+    float raw = finishing ? 0.f : level * 0.01f;
+    if (!finishing) {
+        if (floor_est < 0.f) {
+            if (raw > 0.f || s.t > 0.12f) floor_est = fminf(raw, 0.12f);
+        } else if (raw < floor_est) {
+            floor_est += (raw - floor_est) * (1.f - expf(-s.dt / 0.16f));
+        } else {
+            float cap = fminf(raw, 0.22f);
+            if (cap > floor_est)
+                floor_est += (cap - floor_est) * (1.f - expf(-s.dt / 8.0f));
+        }
+        float fl = floor_est < 0.f ? 0.f : floor_est;
+        float above = fmaxf(0.f, raw - fl);
+        if (above > span) {
+            span += (above - span) * (1.f - expf(-s.dt / 0.08f));
+        } else if (above > 0.03f) {
+            float target_span = fmaxf(0.08f, above * 1.05f);
+            if (target_span < span)
+                span += (target_span - span) * (1.f - expf(-s.dt / 1.1f));
+        }
+    }
+    float fl = floor_est < 0.f ? 0.f : floor_est;
+    float above = finishing ? 0.f : fmaxf(0.f, raw - fl);
+    float target = finishing ? 0.f : voice_clamp(above / fmaxf(0.08f, span), 0.f, 1.f);
     s.level += (target - s.level) * (1 - expf(-s.dt / (target > s.level ? .045f : .18f)));
     slow += (s.level - slow) * (1 - expf(-s.dt / (s.level > slow ? .14f : .34f)));
     s.zcr += (zcr * .01f - s.zcr) * (1 - expf(-s.dt / .09f));

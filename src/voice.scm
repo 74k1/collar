@@ -3,7 +3,7 @@
 (import (chicken foreign) (chicken pathname) (chicken process-context) (chicken string))
 (foreign-declare "#include \"voice.h\"")
 
-(define *recognizers* '("parakeet" "tinyasr" "moonshine" "whisper"))
+(define *recognizers* '("tinyasr" "parakeet" "moonshine" "whisper"))
 (define voice-count (foreign-value "VOICE_COUNT" int))
 (define voice-name (foreign-lambda* c-string ((int i)) "C_return(voice_styles[i].name);"))
 (define voice-draw (foreign-lambda void "voice_draw" int int double double int int int int bool bool))
