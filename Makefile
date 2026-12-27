@@ -66,6 +66,7 @@ SRCS := \
 	src/settings.scm \
 	src/commands.scm \
 	src/tui.scm \
+	src/rpc.scm \
 	src/main.scm
 
 PREFIX ?= /usr/local

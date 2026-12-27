@@ -25,6 +25,7 @@
 (include "settings.scm")
 (include "commands.scm")
 (include "tui.scm")
+(include "rpc.scm")
 
 (import (chicken base)
         (chicken file)
@@ -3662,6 +3663,21 @@
              (check-equal "ordinary answers are not passwords" (ts-ephemeral-secrets ts) '())
              (check-equal "ask removes the request and FIFO" (directory (asks-dir (ss-dir ss))) '())))
          '("2" paste esc) '((0 "There\n") (0 "Somewhere else\n") (1 "collar: ask: cancelled\n")))))
+
+    (let* ((cfg (load-config '())) (ss (session-create! cfg #t)) (ts (tui-state-new cfg 60 20 #f)))
+      (ts-session-set! ts ss)
+      (ts-vcs-set! ts #f)
+      (check-equal "RPC is off by default" *rpc* #f)
+      (check-equal "RPC refuses editor references" (rpc-text? (utf8-encode-cp #x100000)) #f)
+      (check-equal "RPC refuses controls" (rpc-text? "a\x1bb") #f)
+      (check-true "RPC accepts multiline text" (rpc-text? "one\ntwø"))
+      (tui-send-queued! ts ss '(rpc . "!not a command"))
+      (check-equal "remote messages stay out of Up" (session-prompts ss) '())
+      (check-true "tree prefill cannot enter shell mode" (str-prefix? "rpc · " (tn-label (car (ss-tree-nodes ss)))))
+      (ts-phase-set! ts 'streaming)
+      (check-equal "RPC queues literal text" (rpc-dispatch! ts "send /new") "+")
+      (tui-cancel-active! ts)
+      (check-equal "remote steering does not become a draft" (ed-text (ts-editor ts)) ""))
 
     ;; 18d. Cost budget, child cost roll-up, --no-tools, OSC-8 links & Kitty CSI decoder
     (let* ((cfg (load-config '("--budget" "1.50" "--no-tools" "--ephemeral" "--leash" "vault-shield")))

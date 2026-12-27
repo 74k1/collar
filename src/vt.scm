@@ -86,7 +86,8 @@
 ;; OSC 9;4 terminal tab progress bar: 'clear | 'indeterminate | 'paused | 'error
 (define (tui-emit-progress! ts state)
   (let ((cfg (ts-cfg ts)))
-    (when (not (eq? state (ts-progress-state ts)))
+    (when (and (not (eq? state (ts-progress-state ts)))
+               (or (not (ts-session ts)) (ss-interactive? (ts-session ts))))
       (ts-progress-state-set! ts state)
       (when (or (cfg-progress? cfg) (eq? state 'clear))
         (let ((code (case state

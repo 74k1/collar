@@ -24,6 +24,13 @@
 .Cm sessions
 .Op Fl -json
 .Nm
+.Cm rpc start
+.Op Ar prompt
+.Nm
+.Cm rpc
+.Ar id command
+.Op Ar argument
+.Nm
 .Cm bg
 .Op Fl a | Fl -after
 .Op Fl m Ar note
@@ -265,6 +272,45 @@ separated by tabs.
 With
 .Fl -json ,
 one object per line.
+.It Cm rpc start Op Ar prompt
+Start a session without a terminal as a background job.
+Print its session id, not its job number.
+The session accepts control immediately and waits between turns until stopped.
+It cannot ask for passwords or approvals.
+If the egress setting is ask, it redacts instead.
+.It Cm rpc Ar id Cm status
+Print one JSON object with the session id, phase, outcome, provider, model,
+turn count and cost in USD.
+Use the full session id from
+.Cm sessions
+or
+.Cm rpc start .
+The phase is idle, streaming, tool or waiting for local input.
+The outcome is null until a run ends, then done, failed or stopped.
+.It Cm rpc Ar id Cm send Ar text
+Send a literal message, or queue it as steering during a run.
+The receiver does not interpret shell prefixes, slash commands or keystrokes.
+Success means acceptance, not completion.
+The request, including the command name and space, must fit in 16 KiB.
+.It Cm rpc Ar id Cm answer
+Print the last completed answer when idle with outcome done.
+Replies are limited to 1 MiB.
+.It Cm rpc Ar id Cm model Ar provider/model
+Change the model for the next request without saving a default.
+.It Cm rpc Ar id Cm interrupt
+Cancel the current run and leave the session open.
+.It Cm rpc Ar id Cm stop
+Exit the session and cancel its run.
+A local command, voice recording or draft prevents remote exit.
+.Pp
+For example, to run a review alongside another session:
+.Bd -literal -offset indent
+id=$(collar rpc start 'Review the parser') || exit 1
+collar rpc "$id" status
+# When idle with outcome done:
+collar rpc "$id" answer
+collar rpc "$id" stop
+.Ed
 .It Cm bg Oo Fl a | Fl -after Oc Oo Fl m Ar note Oc Oo Fl - Oc Ar command
 Start
 .Ar command
@@ -758,6 +804,17 @@ and gitignored files untouched).
 Name this session, or print its id and name.
 .It /clear , /new
 Start a new session.
+.It /rpc Op on | off
+Show, enable or revoke local control of this session.
+Control is off by default, including on resume.
+While the footer shows rpc, any process running as your Unix user can
+send prompts, read answers, change the model, interrupt or stop the session.
+This includes agents in other directories.
+Only enable control if you trust them with this session's permissions.
+The socket is in the private session directory.
+Local password and approval prompts cannot be answered remotely.
+Switching sessions or exiting closes the socket.
+Turning control off discards queued remote messages but does not cancel a run.
 .It /btw Ar question
 Ask the current model a side question, even during a run.
 It gets the conversation up to the last complete exchange, without tools.

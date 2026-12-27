@@ -88,6 +88,7 @@
     (reverse out)))
 
 (define (tui-install-session! ts ss)
+  (rpc-close! ts)
   (tui-cancel-active! ts #t)
   (ts-steer-queue-set! ts '())
   (ts-followup-queue-set! ts '())
@@ -155,6 +156,7 @@
 ;; Slots: #(0:start-ms 1:in 2:out 3:call-ms 4:live-chars 5:call-start-ms 6:unused
 ;;          7:cached 8:ttft-ms 9:calls 10:cost-usd 11:start-wall)
 (define (tui-run-begin! ts)
+  (when *rpc* (rpc-outcome-set! *rpc* #f))
   (ts-outcome-set! ts #f)
   (unless (ts-run ts)
     (ts-run-set! ts (vector (now-ms) 0 0 0 0 #f #f
@@ -269,8 +271,9 @@
       (ts-dirty?-set! ts #t)
       (tui-emit-progress! ts (if failed? 'error 'clear))
       (ts-outcome-set! ts (cond (interrupted? 'stopped) (failed? 'failed) (else 'done)))
+      (when *rpc* (rpc-outcome-set! *rpc* (ts-outcome ts)))
       (when interrupted? (tui-append-item! ts (vector 'notice "Interrupted" #f)))
-      (unless interrupted?
+      (unless (or interrupted? (and ss (not (ss-interactive? ss))))
         (tui-alert! ts (string-append (tui-project-name) (if failed? ": failed after " ": done in ") (fmt-duration dur))
                     (tui-last-line ts (if failed? 'notice 'assistant)))))))
 
@@ -346,6 +349,7 @@
     ("/name"       "[text]"     "name this session")
     ("/new"        ""           "start a new session")
     ("/clear"      ""           "start a new session")
+    ("/rpc"        "[on|off]"   "allow this account to control this session")
     ("/btw"        "question"   "ask without changing the conversation")
     ("/jobs"       ""           "what runs in the background")
     ("/usage"      ""           "plan and credit use per provider")
@@ -428,7 +432,7 @@
                  (sync (vector asst #f #f 0))
                  (sys-p (build-system-prompt (ss-shell-name ss)
                                              (ss-proto ss) (session-prompt-files! ss (ts-cfg ts))
-                                             #f #t))
+                                             #f (ss-interactive? ss)))
                  (req (prov-build-request (ss-proto ss) (ss-model ss) sys-p
                                           (ss-items-vec ss) (ss-shell-name ss)
                                           provider: (ss-provider ss)
@@ -512,7 +516,7 @@
          (ts-pending-tcs-set! ts (cdr tcs))
          (tui-append-item! ts t-item)
          (let ((sj (shell-job-start! cid sh cmd to
-                                     (session-child-env ss (ts-cfg ts) #t)
+                                     (session-child-env ss (ts-cfg ts) (ss-interactive? ss))
                                      (session-sandbox-spec (ts-cfg ts) ss))))
            (ts-tool-job-set! ts (cons sj t-item))
            (ts-phase-set! ts 'tool)))))))
@@ -576,7 +580,7 @@
   (let ((left (append (ts-steer-queue ts) (ts-followup-queue ts))))
     (ts-steer-queue-set! ts '())
     (ts-followup-queue-set! ts '())
-    (for-each (lambda (m) (tui-send-queued! ts (ts-session ts) m)) left)))
+    (for-each (lambda (m) (when (eq? (car m) 'command) (tui-send-queued! ts (ts-session ts) m))) left)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Slash commands
@@ -604,10 +608,9 @@
   (let ((cfg (ts-cfg ts)))
     (unless (and (not thinking) (equal? prov (cfg-provider cfg)) (equal? id (cfg-model cfg)))
       (cfg-thinking-set! cfg thinking))
+    (unless (equal? prov (cfg-provider cfg)) (cfg-base-url-set! cfg #f))
     (cfg-provider-set! cfg prov)
     (cfg-model-set! cfg id)
-    ;; Clear stale --base-url override when switching to a different provider
-    (cfg-base-url-set! cfg #f)
     (if (ts-session ts)
         (session-refresh-endpoint! (ts-session ts) cfg)
         (cfg-resolve-thinking! cfg prov id))
@@ -913,6 +916,7 @@
                  "`/` commands: "
                  (str-join (map (lambda (e) (string-append "`" (car e) "`")) *slash-commands*) " "))
                 #f)))
+      ((string=? cmd "/rpc") (tui-rpc! ts arg))
       ((string=? cmd "/btw")
        (if (string=? arg "")
            (tui-flash! ts "usage: /btw question" 2000)
@@ -988,6 +992,7 @@
        (ts-wake-queue-set! ts '())
        (ts-wake-after-queue-set! ts '())
        (tui-cancel-active! ts #t)
+       (rpc-close! ts)
        (ts-last-dir-set! ts (tui-saved-dir ts))
        (ts-session-set! ts #f)
        (ts-items-set! ts '())

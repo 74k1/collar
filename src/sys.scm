@@ -1286,6 +1286,94 @@ static int collar_tcp_accept_nb(int lfd) {
 }
 ")
 
+;;; A local stream, one request and one reply. Only the command line client
+;;; waits for I/O. The session polls its listener or the current connection.
+(foreign-declare #<<C
+#include <sys/un.h>
+
+static int collar_rpc_peer(int fd) {
+#ifdef __linux__
+    struct { pid_t pid; uid_t uid; gid_t gid; } u;
+    socklen_t n = sizeof u;
+    return getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &u, &n) == 0 &&
+           n == sizeof u && u.uid == geteuid();
+#else
+    uid_t uid;
+    gid_t gid;
+    return getpeereid(fd, &uid, &gid) == 0 && uid == geteuid();
+#endif
+}
+
+static int collar_rpc_socket(const char *path, int server) {
+    struct sockaddr_un addr = {0};
+    size_t n = strlen(path);
+    if (n >= sizeof addr.sun_path) return -1;
+    addr.sun_family = AF_UNIX;
+    memcpy(addr.sun_path, path, n + 1);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) goto fail;
+    if (server) {
+        if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0) goto fail;
+        mode_t old = umask(0177);
+        int rc = bind(fd, (struct sockaddr *)&addr, sizeof addr);
+        umask(old);
+        if (rc < 0) goto fail;
+        if (listen(fd, 8) < 0) { unlink(path); goto fail; }
+    } else {
+        struct timeval timeout = { 2, 0 };
+        if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout) < 0 ||
+            connect(fd, (struct sockaddr *)&addr, sizeof addr) < 0 ||
+            !collar_rpc_peer(fd)) goto fail;
+    }
+    return fd;
+fail:
+    close(fd);
+    return -1;
+}
+C
+)
+
+;; Hold the directory lock until the socket is removed. A socket left by
+;; SIGKILL is stale only if we can take that lock.
+(define rpc-lock-dir
+  (foreign-lambda* int ((nonnull-c-string dir))
+    "int fd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+     struct stat st;
+     if (fd < 0) C_return(-1);
+     if (fstat(fd, &st) < 0 || st.st_uid != geteuid() || (st.st_mode & 077) ||
+         flock(fd, LOCK_EX | LOCK_NB) < 0) { close(fd); C_return(-1); }
+     if (fstatat(fd, \"rpc.sock\", &st, AT_SYMLINK_NOFOLLOW) == 0) {
+         if (!S_ISSOCK(st.st_mode) || unlinkat(fd, \"rpc.sock\", 0) < 0) { close(fd); C_return(-1); }
+     } else if (errno != ENOENT) { close(fd); C_return(-1); }
+     C_return(fd);"))
+
+(define rpc-socket (foreign-lambda int "collar_rpc_socket" nonnull-c-string bool))
+
+(define rpc-accept
+  (foreign-lambda* int ((int listener))
+    "int fd = accept(listener, NULL, NULL);
+     if (fd < 0) C_return(-1);
+     if (!collar_rpc_peer(fd) || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 ||
+         fcntl(fd, F_SETFL, O_NONBLOCK) < 0) { close(fd); C_return(-1); }
+     C_return(fd);"))
+
+(define rpc-exchange
+  (foreign-lambda* int ((int fd) (scheme-pointer req) (int len) (scheme-pointer buf) (int cap))
+    "if (collar_write_all(fd, req, len) < 0 || shutdown(fd, SHUT_WR) < 0) C_return(-1);
+     double end = collar_now_ms() + 5000;
+     int used = 0;
+     while (used < cap) {
+         int ms = (int)(end - collar_now_ms());
+         struct pollfd p = { fd, POLLIN, 0 };
+         if (ms <= 0 || poll(&p, 1, ms) <= 0) C_return(-1);
+         ssize_t n = read(fd, (char *)buf + used, cap - used);
+         if (n < 0) C_return(-1);
+         if (!n) C_return(used);
+         used += n;
+     }
+     C_return(-1);"))
+
 ;;; Poll event masks
 (define POLLIN  (foreign-value "POLLIN" int))
 (define POLLOUT (foreign-value "POLLOUT" int))

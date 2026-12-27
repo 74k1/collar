@@ -580,7 +580,8 @@
                                       dim)))
                        '()))
          ;; what still runs is never the part that gives way, and says which key shows it
-         (left (append (list (vector 0 loc dim))
+         (left (append (if *rpc* (list (vector 0 "rpc" (lambda (s) (theme-fg 'warning s)))) '())
+                       (list (vector 0 loc dim))
                        (if sname (list (vector 3 sname dim)) '())
                        meter
                        dbg-segs
@@ -1437,6 +1438,12 @@
           (session-refresh-endpoint! ss cfg)))
       (ts-dirty?-set! ts #t))))
 
+(define (tui-agent-fds ts add!)
+  (when *rpc*
+    (add! (or (rpc-peer *rpc*) (rpc-listener *rpc*)) (if (rpc-reply *rpc*) POLLOUT POLLIN)))
+  (when (ts-stream ts) (add! (ps-fd (ts-stream ts))))
+  (when (ts-tool-job ts) (add! (sj-fd (car (ts-tool-job ts))))))
+
 (define (tui-compute-timeout-ms ts)
   (let ((now (now-ms))
         (best #f))
@@ -1445,6 +1452,7 @@
         (let ((d (max 0 (- t now))))
           (set! best (if best (min best d) d)))))
     (add-deadline! *config-check-ms*)
+    (when *rpc* (add-deadline! (rpc-deadline *rpc*)))
     (when (ts-esc-pending-ms ts) (add-deadline! (ts-esc-pending-ms ts)))
     (when (ts-flash-until-ms ts)
       (when (ts-flash-msg ts) (add-deadline! (ts-flash-until-ms ts))))
@@ -1688,7 +1696,7 @@
              (done? (shell-job-pump! sj)))
         (tui-pump-shown-output! ts sj it done? now)
         (when done? (tui-finish-user-job! ts))))
-    (tui-asks-tick! ts now)
+    (when (and (ts-session ts) (ss-interactive? (ts-session ts))) (tui-asks-tick! ts now))
     (when (ts-jobs-panel ts) (ts-dirty?-set! ts #t))
     (when (and (ts-run ts) (eq? (ts-phase ts) 'idle))
       (tui-run-end! ts #f))
@@ -1728,6 +1736,7 @@
          (revs (make-s32vector max-fds 0)))
     (define (leave!)
       (tty-leave-raw!)
+      (rpc-close! ts)
       (handle-exceptions exn
         (fprintf (current-error-port) "collar: session cleanup failed: ~A\n" exn)
         (begin (tui-close-panels! ts) (tui-cancel-active! ts #t)))
@@ -1772,24 +1781,19 @@
               (when (and (ts-held-model ts) (eq? (ts-phase ts) 'idle))
                 (tui-apply-held-model! ts))
               (let ((nfds 0))
-                (define (add-poll-fd! fd)
+                (define (add-poll-fd! fd #!optional (events POLLIN))
                   (when (and (>= fd 0) (< nfds max-fds))
                     (s32vector-set! fds nfds fd)
-                    (s32vector-set! evs nfds POLLIN)
+                    (s32vector-set! evs nfds events)
                     (set! nfds (+ nfds 1))))
                 ;; fd 0: stdin, unless another program has the terminal and its keys
                 (unless (ts-away ts) (add-poll-fd! 0))
                 ;; SIGWINCH self-pipe
                 (add-poll-fd! winch-fd)
-                ;; Active LLM SSE fd
-                (when (ts-stream ts)
-                  (add-poll-fd! (ps-fd (ts-stream ts))))
+                (tui-agent-fds ts add-poll-fd!)
                 (when (ts-btw-panel ts)
                   (let ((ps (vector-ref (ts-btw-panel ts) 0)))
                     (when ps (add-poll-fd! (ps-fd ps)))))
-                ;; Active shell child fd
-                (when (ts-tool-job ts)
-                  (add-poll-fd! (sj-fd (car (ts-tool-job ts)))))
                 (when (ts-user-job ts)
                   (add-poll-fd! (sj-fd (vector-ref (ts-user-job ts) 0))))
                 (when *voice* (add-poll-fd! (vector-ref (vs-proc *voice*) 1)))
@@ -1820,6 +1824,7 @@
                          (ts-in-buf-set! ts (string-append (ts-in-buf ts) chunk))
                          (read-in))))))
                 (tui-drain-input! ts)
+                (when (and *rpc* (not (ts-quit? ts)) (zero? (tty-exit-signal))) (rpc-tick! ts *rpc*))
                 ;; The self-pipe wakes poll for both resize and termination.
                 ;; First resize snaps in 0ms; continuous window-drag bursts coalesce at ~60Hz.
                 (let ((now (now-ms)))

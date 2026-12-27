@@ -35,6 +35,7 @@
 (include "settings.scm")
 (include "commands.scm")
 (include "tui.scm")
+(include "rpc.scm")
 
 (define (collar-usage)
   (display
@@ -44,6 +45,8 @@
     "       collar [options] -p <prompt>      run once: the answer on stdout, nothing else\n"
     "       <command> | collar [-p <prompt>]  stdin is the prompt, or is appended to it\n"
     "       collar sessions [--json]          id, age, turns, name, cwd; newest first\n"
+    "       collar rpc start [prompt]         start a managed session and print its id\n"
+    "       collar rpc <id> <command>         status, answer, send text, model provider/model, interrupt, stop\n"
     "       collar bg [-a] [-m note] <cmd>    start in background (-a: wake after the run)\n"
     "       collar jobs [-a] [--json]         number, state, time, command\n"
     "       collar wait [-t seconds] [n...]   return when they have ended, with their status\n"
@@ -91,6 +94,8 @@
      (codex-usage-main))
     ((and (pair? args) (string=? (car args) "sessions"))
      (sessions-main (cdr args)))
+    ((equal? args '("_rpc")) (rpc-serve!))
+    ((and (pair? args) (string=? (car args) "rpc")) (rpc-main (cdr args)))
     ((and (pair? args) (string=? (car args) "bg"))
      (bg-main (cdr args)))
     ((and (pair? args) (string=? (car args) "jobs"))

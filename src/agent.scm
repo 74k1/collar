@@ -1428,7 +1428,7 @@
   "[harness] The conversation was moved to another point in its history. Files on disk were not changed with it, so they can differ from what the conversation shows.")
 
 ;; A session is named after the first thing you ask. A command you ran yourself is not that.
-(define (session-append-user! ss text #!optional (names? #t) (images '()) (record-tree? #t) (vcs-tree #f))
+(define (session-append-user! ss text #!optional (names? #t) (images '()) (record-tree? #t) (vcs-tree #f) (remote? #f))
   (session-ensure-tree! ss)
   (when (and names? (string=? (ss-name ss) ""))
     (let ((ls (str-split-lines (str-trim text))))
@@ -1441,7 +1441,8 @@
     (session-write-transcript! ss)
     (when record-tree?
       (ss-moved?-set! ss #f)
-      (session-tree-push! ss 'user (tree-one-line text 160) text #f #f (vector item) vcs-tree))))
+      (session-tree-push! ss 'user (tree-one-line (if remote? (string-append "rpc · " text) text) 160)
+                          (and (not remote?) text) #f #f (vector item) vcs-tree))))
 
 ;; thinking-blocks: what the provider's own form has beside text and commands, to go back as it
 ;; came. A model that does not get its reasoning back makes the same plan again after each command.
