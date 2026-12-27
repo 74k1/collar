@@ -1,4 +1,4 @@
-.Dd December 25, 2026
+.Dd December 27, 2026
 .Dt COLLAR 1
 .Os
 .Sh NAME
@@ -649,7 +649,7 @@ Shell commands, slash commands and login prompts require manual submission.
 On Linux, install the optional
 .Nm collar-voice
 package on PATH.
-It includes the English models and records from PipeWire.
+It includes the local speech models and records from PipeWire.
 It does not save audio.
 .It Alt+R
 At the prompt or during dictation, toggle sending after silence without
@@ -874,10 +874,12 @@ In Speech, select a PipeWire source by node name
 In the list, Ctrl+R starts or stops a level test.
 Set
 .Li recognizer
-to parakeet (default), moonshine or whisper.
+to parakeet (default), tinyasr, moonshine or whisper.
+Parakeet, Moonshine and Whisper are English-only;
+TinyASR detects and recognizes English, German, Bulgarian and Russian.
 If
 .Li contextualVocabulary
-is true (default), Parakeet refreshes up to 80 hints at each recording.
+is true (default), Parakeet and TinyASR refresh up to 80 hints at each recording.
 These include the send phrase (English letters and spaces), draft words,
 backticked names in the latest assistant reply and AGENTS.md, and names
 in the working directory.
