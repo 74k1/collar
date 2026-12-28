@@ -954,6 +954,16 @@
                   (< (str-index-of sec "ROOT_RULE") (str-index-of sec "SUB_RULE"))))
     (set-environment-variable! "COLLAR_NO_AGENTS_MD" "1")
     (check-equal "COLLAR_NO_AGENTS_MD disables discovery" (load-agents-md-section sub) "")
+    (check-true "the environment names the directory and the repository around it"
+                (str-contains? (load-environment-section sub)
+                               (string-append "cwd: " sub "\nrepository: " repo " (git)\nos: ")))
+    (mkdir-p-mode! (make-pathname repo ".jj") #o700)
+    (check-true "a repository with .jj is a jj repository"
+                (str-contains? (load-environment-section sub) (string-append "repository: " repo " (jj)\n")))
+    (check-true "no repository is no line"
+                (str-contains? (load-environment-section "/") "cwd: /\nos: "))
+    (check-true "the prompt has the environment of this directory"
+                (str-contains? (load-prompt-files #f #f) (string-append "\ncwd: " (current-directory) "\n")))
     (let ((p (build-system-prompt "nu" 'openai-responses ""))
           (pi (build-system-prompt "nu" 'openai-responses "" #f #t)))
       (check-true "the prompt describes the shell, agency, and editable transcript"

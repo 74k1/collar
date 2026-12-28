@@ -90,6 +90,8 @@ unless
 .Ev COLLAR_NO_AGENTS_MD
 is set to 1 or true.
 A session keeps the text these files had when it started: an edit counts from the next session.
+The prompt ends with the working directory, the repository and its kind (jj or git),
+the operating system and the date, as they were when the session started.
 .Pp
 With a prompt,
 .Nm
@@ -1435,9 +1437,9 @@ Fetched when a model is called and the file is a day old.
 The conversation.
 The model may edit it, and so may you.
 .It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /prompt.md
-What the instruction files and
+What the instruction files,
 .Pa memory.md
-added to the system prompt when the session started.
+and the environment added to the system prompt when the session started.
 To make the session read them again, delete this file.
 .It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /tree.jsonl
 Sidecar branching history for

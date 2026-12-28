@@ -9,9 +9,11 @@
         (only (chicken file posix) file-stat regular-file?)
         (chicken io)
         (chicken pathname)
+        (only (chicken platform) machine-type software-version)
         (chicken port)
         (chicken process-context)
-        (chicken string))
+        (chicken string)
+        (only (chicken time posix) seconds->local-time time->string))
 
 (define *collar-version* (sys-collar-version))
 
@@ -928,12 +930,27 @@
                             (str-trim-right raw))))
               (string-append "\n\n# Persistent memory (" p ")\n" body))))))
 
-;; What your files add to the prompt.
+;; Where and when the session started.
+(define (load-environment-section #!optional (cwd (current-directory)))
+  (let ((root (vcs-root (vcs-detect cwd))))
+    (string-append
+     "\n\n# Environment at session start\n"
+     "cwd: " cwd "\n"
+     (if root
+         (string-append "repository: " root
+                        (if (directory-exists? (make-pathname root ".jj")) " (jj)\n" " (git)\n"))
+         "")
+     "os: " (symbol->string (software-version)) " " (symbol->string (machine-type)) "\n"
+     "date: " (time->string (seconds->local-time) "%Y-%m-%d"))))
+
+;; What your files and the environment add to the prompt. The environment changes most often,
+;; so it is last: a provider can reuse only what comes before a change.
 (define (load-prompt-files seed-path sys-path)
   (when seed-path (seed-memory-if-missing! seed-path))
   (string-append (load-system-prompt-section sys-path)
                  (load-memory-md-section)
-                 (load-agents-md-section)))
+                 (load-agents-md-section)
+                 (load-environment-section)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The runtime description is the same in the terminal and in a pipe.
