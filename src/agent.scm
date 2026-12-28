@@ -226,7 +226,7 @@
                       context-tokens total-in total-cached total-out total-cost
                       cmd-seq interactive? name named? created budget
                       forked-from tree-head tree-next-id tree-nodes tree-pending tree-edited? prev-tree-head
-                      model-entry moved? base-url-given window converted?)
+                      model-entry moved? base-url-given window converted? heard)
   session-state?
   (dir             ss-dir)
   (transcript-path ss-transcript-path)
@@ -266,7 +266,9 @@
   ;; The base URL the operator gave, or #f for the provider's own: meta.json keeps it for -c
   (base-url-given  ss-base-url-given  ss-base-url-given-set!)
   (window          ss-window          ss-window-set!)        ;; the model's known window in tokens, or #f
-  (converted?      ss-converted?      ss-converted?-set!))   ;; the conversation is in a new form; the next prompt says so
+  (converted?      ss-converted?      ss-converted?-set!)    ;; the conversation is in a new form; the next prompt says so
+  ;; (ms of the last word to or from the operator, or reminder; replies without text since; reminders)
+  (heard           ss-heard           ss-heard-set!))
 
 (define (session-over-budget? ss)
   (let ((b (ss-budget ss)))
@@ -392,7 +394,7 @@
                           0 0 0 0 0.0
                           0 interactive? "" #f (now-epoch) (cfg-budget cfg)
                           #f 0 1 '() #f #f 0 (model-lookup-entry provider model) #f
-                          (cfg-base-url cfg) #f #f))))
+                          (cfg-base-url cfg) #f #f (list (now-ms) 0 0)))))
 
 ;; Without the thinking: Anthropic blocks, Responses reasoning items and the reasoning
 ;; field of a Chat message.
@@ -670,7 +672,7 @@
                                           0 interactive? (meta-str meta "name") (eq? (json-alist-ref meta "named" #f) #t)
                                           (meta-int meta "created" (now-epoch)) (cfg-budget cfg)
                                           ff 0 1 '() #f #f 0 (model-lookup-entry provider model) #f
-                                          (cfg-base-url cfg) #f #f)))
+                                          (cfg-base-url cfg) #f #f (list (now-ms) 0 0))))
              (ss-context-tokens-set! ss (meta-int meta "context" 0))
              (ss-total-in-set! ss (meta-int meta "in" 0))
              (ss-total-cached-set! ss (meta-int meta "cached" 0))
@@ -1485,6 +1487,27 @@
      (if (and (number? b) (> b 0)) (string-append " / $" (fmt-fixed b 2)) "")
      " | " (fmt-fixed elapsed-min 1) " min elapsed")))
 
+;; A model can run commands for an hour without a word to the person who waits. After so many
+;; replies without text, or so long with at least one, the meter is followed by a line that
+;; asks for a word. A reminder starts both counts again, up to a number of reminders.
+(define *silence-replies* 8)
+(define *silence-ms* 120000)
+(define *silence-reminders* 8)
+
+(define (session-heard! ss)
+  (ss-heard-set! ss (list (now-ms) 0 0)))
+
+(define (silence-note ss)
+  (let* ((now (now-ms)) (heard (ss-heard ss)) (silent (cadr heard)) (sent (caddr heard)))
+    (if (and (ss-interactive? ss) (> silent 0) (< sent *silence-reminders*)
+             (or (>= silent *silence-replies*) (>= (- now (car heard)) *silence-ms*)))
+        (begin
+          (ss-heard-set! ss (list now 0 (+ sent 1)))
+          (string-append "\n[harness] The user has not heard from you in a while. "
+                         "With your next command, say in a sentence or two what you found and what is left. "
+                         "If you repeat yourself or do not get closer, ask the user."))
+        "")))
+
 ;;; Native transcript append helpers per protocol
 
 (define (vec-append-list vec lst)
@@ -1520,6 +1543,7 @@
 ;; A session is named after the first thing you ask. A command you ran yourself is not that.
 (define (session-append-user! ss text #!optional (names? #t) (images '()) (record-tree? #t) (vcs-tree #f) (remote? #f))
   (session-ensure-tree! ss)
+  (session-heard! ss)
   (when (and names? (string=? (ss-name ss) ""))
     (let ((ls (str-split-lines (str-trim text))))
       (when (pair? ls) (ss-name-set! ss (truncate-to-width (car ls) 60 "")))))
@@ -1594,6 +1618,9 @@
 
 (define (session-append-assistant! ss text thinking tool-calls #!optional (thinking-blocks '()))
   (ss-prev-items-vec-set! ss (vector))      ; an answer came: the provider took the transcript as it is
+  (if (string=? (str-trim text) "")
+      (let ((heard (ss-heard ss))) (ss-heard-set! ss (list (car heard) (+ (cadr heard) 1) (caddr heard))))
+      (session-heard! ss))
   (let ((new-items (assistant-items (ss-proto ss) text thinking-blocks tool-calls)))
     (ss-items-vec-set! ss (vec-append-list (ss-items-vec ss) new-items))
     (session-write-transcript! ss)
@@ -1625,7 +1652,7 @@
 (define (session-append-tool-results! ss results edit-note #!optional (vcs-tree #f) (wake-note #f))
   (let* ((tail (string-append (if (and (string? wake-note) (> (string-length wake-note) 0))
                                   (string-append "\n\n" wake-note) "")
-                              "\n" (session-meter-line ss) (jobs-meter-note (ss-dir ss))))
+                              "\n" (session-meter-line ss) (jobs-meter-note (ss-dir ss)) (silence-note ss)))
          (note (if (string? edit-note) (string-append "\n[harness warning] " edit-note) ""))
          (new-items (tool-result-items (ss-proto ss) results (string-append note tail))))
     ;; The model sees this copy only if we retry after HTTP 400.
