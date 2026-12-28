@@ -2533,6 +2533,19 @@
           (check-true "a changed working copy is another" (and (vcs-id? b) (not (equal? a b))))
           (check-equal "the real index is left untouched" (run "git status --porcelain") "?? a.txt\n?? b.txt")))))
 
+  (let* ((repo (create-temporary-directory))
+         (run (lambda (cmd) (vcs-run-cmd (string-append "cd " (shell-word repo) " && " cmd))))
+         (diff (lambda ()
+                 (let ((r (vcs-run-cmd (string-append "PAGER=cat; export PAGER; set -- " (shell-word repo) "; " *diff-script*))))
+                   (cons (car r) (strip-terminal-sequences (cdr r)))))))
+    (run "git init -q . && echo one > a && git add a && git -c user.name=t -c user.email=t@t commit -q --no-gpg-sign -m a")
+    (check-equal "/diff has nothing to show in a clean repository" (diff) '(#f . ""))
+    (run "echo two > a && echo new > 'b c'")
+    (let ((d (diff)))
+      (check-equal "/diff shows a changed file and a new one"
+                   (cons (car d) (map (lambda (s) (str-contains? (cdr d) s)) '("-one" "+two" "b/b c" "+new")))
+                   '(#t #t #t #t #t)))
+    (delete-directory repo #t))
   ;; Verify vcs-detect works in both Git and JJ working copies without touching .git/.jj
   (for-each
    (lambda (kind)

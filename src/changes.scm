@@ -124,6 +124,20 @@
    "git add -A >/dev/null 2>&1; "
    "git write-tree 2>/dev/null"))
 
+;; /diff: what is not committed in the repository at $1, new files too, in $PAGER. It exits
+;; 3 if that is nothing. An error of jj or git is shown in place of the difference.
+(define *diff-script*
+  (string-append
+   "cd \"$1\" || exit 1\n"
+   "if [ -e .jj ]; then d=$(jj diff --color=always 2>&1)\n"
+   "else d=$(git diff --color=always HEAD 2>&1\n"
+   "         git ls-files -zo --exclude-standard | xargs -0 -r -n1 git diff --color=always --no-index -- /dev/null 2>&1)\n"
+   "fi\n"
+   "[ -n \"$d\" ] || exit 3\n"
+   ;; a short difference stays on screen too: -+F takes back the F of a LESS=FRX
+   "export LESS=\"${LESS:-} -R -+F\"\n"
+   "printf '%s\\n' \"$d\" | ${PAGER:-less}\n"))
+
 ;; Split `s` on NUL bytes preserving empty fields; drops the single trailing empty
 ;; field produced by a final NUL terminator.
 (define (vcs-split-nul s)
