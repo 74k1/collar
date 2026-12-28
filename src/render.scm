@@ -1057,25 +1057,25 @@
 ;;; Visual selection highlighting & clean-copy extraction
 ;;; ---------------------------------------------------------------------------
 
-;; Wrap visible spans in reverse video (\x1b[7m...\x1b[27m), re-applying \x1b[7m
-;; after any nested SGR sequence so highlighting survives inner color resets.
-(define (apply-selection-highlight text)
+;; Wrap visible spans in reverse video, or in what the SGR sequences `on` and `off` stand for,
+;; re-applying `on` after any nested SGR sequence so highlighting survives inner color resets.
+(define (apply-selection-highlight text #!optional (on "\x1b[7m") (off "\x1b[27m"))
   (let ((len (string-length text)))
-    (let loop ((i 0) (start 0) (acc (list "\x1b[7m")))
+    (let loop ((i 0) (start 0) (acc (list on)))
       (if (>= i len)
-          (string-concat-rev (cons "\x1b[27m" (if (< start len) (cons (substring text start len) acc) acc)))
+          (string-concat-rev (cons off (if (< start len) (cons (substring text start len) acc) acc)))
           (if (= (char->integer (string-ref text i)) 27)
               (let ((esc-end (ansi-seq-end text i)))
                 (if esc-end
                     (let ((seq (substring text i esc-end)))
                       (if (ansi-sgr? seq)
                           (let ((acc1 (if (< start i) (cons (substring text start i) acc) acc)))
-                            (loop esc-end esc-end (cons "\x1b[7m" (cons seq acc1))))
+                            (loop esc-end esc-end (cons on (cons seq acc1))))
                           (loop esc-end start acc)))
                     (loop (+ i 1) start acc)))
               (loop (+ i 1) start acc))))))
 
-(define (highlight-line-range line start-col end-col)
+(define (highlight-line-range line start-col end-col #!optional (on "\x1b[7m") (off "\x1b[27m"))
   (let* ((lw (visible-width line))
          (sc (max 0 (min start-col lw)))
          (ec (max sc (min end-col lw))))
@@ -1083,7 +1083,7 @@
         line
         (string-append
          (slice-by-column line 0 sc #t)
-         (apply-selection-highlight (slice-by-column line sc (- ec sc) #t))
+         (apply-selection-highlight (slice-by-column line sc (- ec sc) #t) on off)
          (slice-by-column line ec (max 0 (- lw ec)) #t)))))
 
 ;; Apply selection highlight to viewport lines (vector of strings).

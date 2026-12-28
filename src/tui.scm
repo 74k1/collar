@@ -1249,7 +1249,7 @@
          (tui-handle-picker-key! ts key)))
     (*voice* (voice-key! ts key))
     (*find* (tui-find-key! ts key))
-    ((eq? key 'ctrl-f) (tui-find! ts "" (lambda (r) #t)))
+    ((eq? key 'ctrl-f) (tui-find! ts "" car))
     ((eq? key 'alt-r) (voice-toggle! ts))
     ((eq? key 'ctrl-r)
      (bash-completion-stop! #t)

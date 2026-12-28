@@ -733,8 +733,12 @@ Shift gives the click to the terminal, because
 reads the mouse itself.
 .It Ctrl+F
 Find text in the conversation as it is typed, upper and lower case alike.
-Up or Enter goes to the match before, Down to the one after it, and Esc closes the
-search and leaves the view where it is.
+Up or Enter goes to the match before and Down to the one after it, round at either end.
+Esc closes the search and leaves the view where it is.
+With
+.Dq vim keys
+on, n and N do the same as Up and Down after one of those keys, until you type more of the
+text.
 It searches the rows that can be scrolled to: the output of a folded command is not
 among them until Ctrl+O shows it, and a match does not span two rows.
 .It Ctrl+L
