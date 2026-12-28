@@ -867,8 +867,12 @@ Ask the current model a side question, even during a run.
 It gets the conversation up to the last complete exchange, without tools.
 The request counts toward the session budget.
 Neither the question nor the answer goes in the transcript or the tree.
-Scroll with Up, Down, Page Up or Page Down.
-Esc closes the answer or cancels only the side request.
+The answer stands above the prompt, and what you send then is the next question; the
+model gets the side conversation so far as well.
+Commands that start with / or \&! work as before.
+Scroll with Page Up, Page Down, the wheel, or Up and Down in an empty prompt.
+Esc stops an answer, or else closes the side conversation, and what you typed stays in
+the prompt.
 .It /jobs
 The session's background jobs, the picked one's whole command, and the end of its log.
 .It /usage

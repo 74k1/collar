@@ -579,7 +579,9 @@
   (ts-wake-after-queue-set! ts '())
   (ts-phase-set! ts 'idle)
   (tui-run-end! ts #t)
-  (when discard? (ts-outcome-set! ts #f))
+  (when discard?
+    (ts-outcome-set! ts #f)
+    (tui-btw-close! ts))
   (when (tui-has-queued? ts)
     (tui-dequeue-to-editor! ts))
   ;; What stays queued is the output of your ! commands: into the transcript, as when
@@ -928,7 +930,7 @@
       ((string=? cmd "/btw")
        (if (string=? arg "")
            (tui-flash! ts "usage: /btw question" 2000)
-           (tui-open-btw-panel! ts arg)))
+           (tui-btw-ask! ts arg)))
       ((string=? cmd "/export")
        (let* ((ss (ts-session ts))
               (path (cond ((not (string=? arg "")) (expand-home arg))
@@ -1119,6 +1121,8 @@
       ((= (string-length typed) 0) #f)
       ((and mode (ts-user-job ts))
        (tui-flash! ts "a command of yours is running" 1400))
+      ((and (tui-btw-stream ts) (not mode) (not (slash-command-text? text)))
+       (tui-flash! ts "/btw is still answering" 1400))
       (else
        (editor-history-push! ed text (eq? mode 'private) (tui-pills-expand ts text 'editor))
        (ed-hist-idx-set! ed -1)
@@ -1143,6 +1147,7 @@
             (tui-append-item! ts (vector 'notice (cdr res) (eq? (car res) 'error)))
             (when (eq? (car res) 'ok)
               (tui-flash! ts (string-append "logged in · " (ls-provider ls)) 2200))))
+         ((ts-btw-panel ts) (tui-btw-ask! ts text))
          ((not (eq? (ts-phase ts) 'idle))
           (if (eq? queue-mode 'followup)
               (ts-followup-queue-set! ts (append (ts-followup-queue ts) (list text)))

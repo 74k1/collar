@@ -1126,7 +1126,7 @@
                      '(#f #f #f #f #f)))
 
       (run-with-mock
-       18931 "btw" 1
+       18931 "btw" 2
        (lambda (cap)
          (let* ((cfg (load-config '())) (ts (tui-state-new cfg 60 20 #f)))
            (cfg-provider-set! cfg "anthropic")
@@ -1137,10 +1137,17 @@
              (session-append-assistant! ss "" "" (list (vector "a" "sh" '(("command" . "pwd")) "{}")))
              (ts-phase-set! ts 'tool)
              (let ((before (ss-items-vec ss)) (head (ss-tree-head ss)))
-               (tui-handle-slash! ts "/btw side question")
-               (let wait ((n 500))
-                 (when (and (> n 0) (vector-ref (ts-btw-panel ts) 0))
+               (define (wait n)
+                 (when (and (> n 0) (tui-btw-stream ts))
                    (tui-pump-btw! ts) (sleep-ms 10) (wait (- n 1))))
+               (define (dock)
+                 (receive (rows _ _c) (tui-render-dock ts 60 30 0) (map strip-terminal-sequences rows)))
+               (define (sent n)
+                 (vector->list (json-alist-ref (json-parse (read-file-string (make-pathname cap (string-append "req-" (number->string n) ".json"))))
+                                               "messages" #())))
+               (tui-handle-slash! ts "/btw side question")
+               (check-true "/btw says how to stop it" (str-contains? (str-join (dock) "\n") "esc stops"))
+               (wait 500)
                (let* ((req (json-parse (read-file-string (make-pathname cap "req-1.json"))))
                       (messages (json-alist-ref req "messages" #())))
                  (check-equal "a side question has no tools" (assoc "tools" req) #f)
@@ -1148,14 +1155,27 @@
                               (map (lambda (m) (json-alist-ref m "content" #f)) (vector->list messages))
                               '("original" "side question")))
                (check-true "the side answer appears in its panel"
-                           (str-contains? (str-join (btw-render (ts-btw-panel ts) 60 20) " ") "OK"))
+                           (str-contains? (str-join (dock) " ") "OK"))
+               (for-each (lambda (k) (tui-handle-key! ts k)) '("a" "n" "d" "?" enter))
+               (check-equal "a reply goes to /btw, not to the run" (list (ts-steer-queue ts) (ed-text (ts-editor ts))) '(() ""))
+               (tui-handle-key! ts "x")
+               (tui-handle-key! ts 'enter)
+               (check-equal "during an answer the next question waits in the prompt" (ed-text (ts-editor ts)) "x")
+               (wait 500)
+               (check-equal "the model gets the side conversation again"
+                            (map (lambda (m) (json-alist-ref m "role" #f)) (sent 2)) '("user" "user" "assistant" "user"))
+               (check-equal "and the reply last" (json-alist-ref (last (sent 2)) "content" #f) "and?")
+               (let ((rows (dock)))
+                 (check-true "both exchanges stand above the prompt"
+                             (and (member " ┃ side question" rows) (member " ┃ and?" rows) (member " ┃ x" (map str-trim-right rows)))))
                (tui-handle-key! ts 'esc)
+               (check-equal "what you typed stays" (ed-text (ts-editor ts)) "x")
                (check-equal "closing the panel leaves the running turn alone"
                             (list (ts-btw-panel ts) (ts-phase ts) (ss-items-vec ss) (ss-tree-head ss))
                             (list #f 'tool before head))
                (check-equal "a side request adds usage but not turns or context"
                             (list (ss-total-in ss) (ss-total-out ss) (ss-turn-count ss) (ss-context-tokens ss))
-                            '(160 25 0 0)))))))
+                            '(320 50 0 0)))))))
 
       ;; 8a. Freehand transcript edit adoption + strictly 1 tool on wire
       (run-with-mock

@@ -276,7 +276,7 @@
 
 ;; Render rail editor rows + cursor screen offset.
 ;; Returns (values rendered-lines-list cursor-row-in-editor cursor-col-in-editor).
-(define (editor-render ed width busy? show-hw-cursor? #!optional (login-active? #f) (shell-mode #f) (pill-label #f) (path-at? #f))
+(define (editor-render ed width busy? show-hw-cursor? #!optional (login-active? #f) (shell-mode #f) (pill-label #f) (path-at? #f) (hint #f))
   (let* ((rail-col (if busy? 'dim 'accent))
          ;; In shell mode the gutter is the mark the row will carry: ! or !!
          (prefix (cond ((eq? shell-mode 'private) (gutter 'private))
@@ -292,6 +292,7 @@
                         (login-active? "waiting for the browser · or paste the callback url or a key · esc cancels")
                         ((eq? shell-mode 'private) "your shell · the model does not see this")
                         (shell-mode "your shell · the model gets the output with your next message")
+                        (hint hint)
                         (busy? "enter steers · alt+enter queues · esc cancels")
                         (else "")))
          (max-vis 6))
@@ -700,7 +701,7 @@
     ((ts-askpass ts) (tui-handle-askpass-key! ts (str-replace-all text "\n" "")))
     ((ts-secret ts) (tui-handle-secret-key! ts (str-replace-all text "\n" "")))
     ((ts-settings ts) (tui-handle-settings-key! ts (str-replace-all text "\n" "")))
-    ((or (ts-jobs-panel ts) (ts-usage-panel ts) (ts-btw-panel ts) (ts-egress-gate ts) (ts-dir-prompt ts) (ts-choice-prompt ts)) #f)
+    ((or (ts-jobs-panel ts) (ts-usage-panel ts) (ts-egress-gate ts) (ts-dir-prompt ts) (ts-choice-prompt ts)) #f)
     ((ts-resume-panel ts) (tui-handle-resume-panel-key! ts (str-replace-all text "\n" " ")))
     ((ts-tree-panel ts) (tui-handle-tree-panel-key! ts (str-replace-all text "\n" " ")))
     ((ts-model-panel ts) (tui-handle-model-panel-key! ts (str-replace-all text "\n" " ")))
