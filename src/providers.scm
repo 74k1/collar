@@ -221,7 +221,7 @@
                      tool-blocks http-status stop-reason
                      in-tok cached-tok out-tok
                      on-text on-thinking done?
-                     relay-wfd thinking-blocks claude-state error cost)
+                     relay-wfd thinking-blocks claude-state error cost retry-after)
   prov-stream?
   (proto           ps-proto)
   (pid             ps-pid)
@@ -254,7 +254,9 @@
   (claude-state    ps-claude-state    ps-claude-state-set!)
   ;; #f or the message of an error the provider sent inside the stream
   (error           ps-error           ps-error-set!)
-  (cost            ps-cost            ps-cost-set!))
+  (cost            ps-cost            ps-cost-set!)
+  ;; #f or the seconds the provider asks to be left alone
+  (retry-after     ps-retry-after     ps-retry-after-set!))
 
 (define (make-prov-stream proto pid fd req-path cfg-path relay-pid extra-files
                           line-buf raw-acc text-acc thinking-acc
@@ -267,7 +269,7 @@
                      tool-blocks http-status stop-reason
                      in-tok cached-tok out-tok
                      on-text on-thinking done?
-                     relay-wfd thinking-blocks claude-state #f #f))
+                     relay-wfd thinking-blocks claude-state #f #f #f))
 
 (define *claude-usage-credits-error*
   "Claude Code billing: the plan limit is used up and the request drew from usage credits. Collar aborted it and does not spend usage credits.")
@@ -760,7 +762,7 @@
                "header = \"Accept: text/event-stream, application/json\"\n"
                auth-hdr
                extra-hdr-str
-               "write-out = \"\\n__COLLAR_HTTP_STATUS__:%{http_code}\\n\"\n"))
+               "write-out = \"\\n__COLLAR_HTTP_STATUS__:%{http_code} %header{retry-after}\\n\"\n"))
              (curl-bin (or (get-environment-variable "COLLAR_CURL") (sys-default-curl))))
         (prov-write-request! req-path proto req-obj)
         (write-file-atomic! cfg-path cfg-text #o600)
@@ -1223,8 +1225,12 @@
           (ps-handle-claude-code-line! ps line))
         (cond
           ((str-prefix? "__COLLAR_HTTP_STATUS__:" line)
-           (let ((code (string->number (substring line (string-length "__COLLAR_HTTP_STATUS__:")))))
-             (when code (ps-http-status-set! ps code))))
+           ;; "503 20", or "200 " without the header; a curl older than 7.84 prints the header's name
+           (let* ((words (string-split (substring line (string-length "__COLLAR_HTTP_STATUS__:")) " "))
+                  (code (and (pair? words) (string->number (car words))))
+                  (after (and (pair? words) (pair? (cdr words)) (string->number (cadr words)))))
+             (when code (ps-http-status-set! ps code))
+             (when (and (exact-integer? after) (>= after 0)) (ps-retry-after-set! ps after))))
           ((str-prefix? "event:" line) #f)
           ((str-prefix? "data:" line)
            (let ((payload (str-trim (substring line 5))))
@@ -1402,11 +1408,35 @@
     `((ok?             . ,(not err))
       (status          . ,status)
       (error           . ,err)
+      (retry-after     . ,(ps-retry-after ps))
       (text            . ,text)
       (thinking        . ,(string-concat-rev (ps-thinking-acc ps)))
       (thinking-blocks . ,tblocks)
       (tool-calls      . ,tcs)
       (usage           . ,(vector (ps-in-tok ps) (ps-cached-tok ps) (ps-out-tok ps) (ps-cost ps))))))
+
+;; A request that the provider could not serve just then is sent again, up to this many times.
+(define *retry-limit* 5)
+;; curl: no address, no connection, a timeout, a broken TLS or HTTP/2 connection, an empty reply
+(define *curl-connection-errors*
+  '("curl: (6)" "curl: (7)" "curl: (16)" "curl: (28)" "curl: (35)" "curl: (52)" "curl: (55)" "curl: (56)" "curl: (92)"))
+
+;; -> the milliseconds to wait before the request is sent again, or #f if that would not help.
+;; attempt: how often it was sent again already.
+(define (prov-retry-wait res attempt)
+  (let* ((status (cdr (assoc 'status res)))
+         (err (cdr (assoc 'error res)))
+         (text (if (string? err) (string-downcase err) ""))
+         (asked (let ((p (assoc 'retry-after res))) (and p (cdr p))))
+         (says? (lambda (words) (any (lambda (w) (str-contains? text w)) words))))
+    (and err
+         (< attempt *retry-limit*)
+         (or (memv status '(408 429 500 502 503 504 529))
+             (and (= status 0) (says? *curl-connection-errors*))
+             (and (<= 200 status 299) (says? '("overloaded"))))     ; an error inside the stream
+         (not (says? '("quota" "usage limit" "billing" "credit")))  ; a used-up plan stays used up
+         (or (not asked) (<= asked 60))
+         (* 1000 (if asked (max 1 asked) (expt 2 (+ attempt 1)))))))
 
 ;; Wait for one complete response in headless mode.
 (define (prov-run-sync! proto base-url api-key req-obj work-dir #!key (extra-headers '()))

@@ -698,6 +698,12 @@
                     (if (string=? nxt cur) cur (loop nxt))))))
     (truncate-to-width clean max-w "…")))
 
+;; What the operator reads while a request waits to be sent again.
+(define (retry-note res attempt wait-ms)
+  (string-append (tree-one-line (terminal-label (cdr (assoc 'error res))) 160)
+                 " · trying again in " (number->string (quotient wait-ms 1000)) " s ("
+                 (number->string (+ attempt 1)) " of " (number->string *retry-limit*) ")"))
+
 (define (tool-result-error? body)
   (and (string? body)
        (let* ((mi (str-index-of body "\n[harness] turn "))
@@ -1787,11 +1793,21 @@
                                               thinking: (ss-thinking ss)
                                               session-id: (session-id ss)
                                               no-tools?: (cfg-no-tools? cfg)))
-                     (res (prov-run-sync! (ss-proto ss) (ss-base-url ss)
-                                          (ss-api-key ss) req (ss-dir ss)
-                                          extra-headers: (ss-extra-headers ss))))
-                (check-stop!)
-                (session-record-usage! ss res)
+                     (res (let send ((attempt 0))
+                            (let* ((r (prov-run-sync! (ss-proto ss) (ss-base-url ss)
+                                                      (ss-api-key ss) req (ss-dir ss)
+                                                      extra-headers: (ss-extra-headers ss)))
+                                   (_ (check-stop!))
+                                   (wait (prov-retry-wait r attempt)))
+                              (session-record-usage! ss r)
+                              (if wait
+                                  (let ((due (+ (now-ms) wait)))
+                                    (fprintf (current-error-port) "collar: ~A\n" (retry-note r attempt wait))
+                                    (let nap ()
+                                      (check-stop!)
+                                      (when (< (now-ms) due) (sleep-ms 100) (nap)))
+                                    (send (+ attempt 1)))
+                                  r)))))
                 (cond
                   ;; HTTP 400 after transcript edit: revert automatically & retry once (Appendix B)
                   ((and (not (cdr (assoc 'ok? res)))

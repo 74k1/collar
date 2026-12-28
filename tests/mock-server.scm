@@ -15,6 +15,7 @@
 ;;;;   goal-loop      Turn 1: replies without tool ("not ready") -> goal verify fails.
 ;;;;                  Turn 2: calls bash to create pass-flag file.
 ;;;;                  Turn 3: replies "GOAL_DONE" -> goal verify passes.
+;;;;   overloaded     Turn 1: HTTP 503 with "Retry-After: 1". After that "SERVED".
 ;;;;   nested         One shell call runs two headless children before the parent replies.
 
 (import (chicken base)
@@ -65,10 +66,11 @@
             events)
   (flush-output out))
 
-(define (send-error-response out code msg)
+(define (send-error-response out code msg #!optional (header ""))
   (let ((body (json->string `(("error" . (("message" . ,msg)))))))
     (fprintf out "HTTP/1.1 ~A Bad Request\r\n" code)
     (display "Content-Type: application/json\r\n" out)
+    (display header out)
     (fprintf out "Content-Length: ~A\r\n" (string-length body))
     (display "Connection: close\r\n\r\n" out)
     (display body out)
@@ -152,6 +154,10 @@
          (list '(("choices" . #((("delta" . (("reasoning" . "still working"))) ("finish_reason" . "length")))))
                '(("choices" . #()) ("usage" . (("prompt_tokens" . 262412) ("completion_tokens" . 16384))))
                "[DONE]")))
+      ((string=? scenario "overloaded")
+       (if (= turn-num 1)
+           (send-error-response out 503 "overloaded" "Retry-After: 1\r\n")
+           (send-sse-response out (openai-chat-text-events "SERVED"))))
       ((string=? scenario "empty-answer")
        (send-sse-response out (openai-chat-text-events "")))
       ((string=? scenario "freehand-edit")

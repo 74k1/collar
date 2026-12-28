@@ -415,6 +415,7 @@
     (session-ingest-name! ss)
     (if (session-over-budget? ss)
         (begin
+          (ts-retry-set! ts #f)
           (tui-append-item! ts (vector 'notice
                                        (string-append "Session budget reached ($" (fmt-fixed (ss-total-cost ss) 4)
                                                       " / $" (fmt-fixed (ss-budget ss) 2)
@@ -445,6 +446,7 @@
             (let ((ps (handle-exceptions exn
                         (begin
                           (tui-append-item! ts (vector 'notice (string-append "Request error: " (condition->message exn)) #t))
+                          (ts-retry-set! ts #f)
                           (ts-phase-set! ts 'idle)
                           (tui-run-end! ts #f #t)
                           #f)
@@ -526,6 +528,7 @@
            (ts-phase-set! ts 'tool)))))))
 
 (define (tui-cancel-active! ts #!optional (discard? #f))
+  (ts-retry-set! ts #f)
   (when (ts-stream ts)
     (tui-flush-stream! ts (ts-stream ts) (now-ms) #t)
     (prov-abort! (ts-stream ts))

@@ -1637,6 +1637,15 @@ Nothing is summarised and nothing is cut: what the model takes from the
 record, and when, is for it to decide with its shell.
 The request is then made again.
 .Pp
+If the provider is overloaded or cannot be reached (HTTP 408, 429, 500, 502, 503,
+504 or 529, or a failed connection),
+.Nm
+sends the request again after 2, 4, 8, 16 and 32 seconds, or after the time the
+provider asks for in
+.Li Retry-After .
+If that time is longer than a minute, or a plan or quota is used up, the run ends
+with the error.
+.Pp
 A background job is not confined either.
 Unless you choose to stop it, it continues when
 .Nm

@@ -1085,6 +1085,26 @@
        '("output-limit" "empty-answer") '("output limit" "no answer or command"))
 
       (run-with-mock
+       18927 "overloaded" 2
+       (lambda (cap)
+         (let ((res (capture-cmd (list collar-bin "-p" "answer" "--provider" "openrouter"
+                                       "--base-url" "http://127.0.0.1:18927" "--session" (make-pathname tmp "overloaded"))
+                                 '(("OPENROUTER_API_KEY" . "test-key")))))
+           (check-equal "a request the provider could not serve is sent again" (car res) 0)
+           (check-true "after the time the provider asked for" (str-contains? (cdr res) "trying again in 1 s (1 of 5)"))
+           (check-true "and its answer is the answer" (str-contains? (cdr res) "SERVED")))))
+      (let ((wait (lambda (status err after attempt)
+                    (prov-retry-wait `((status . ,status) (error . ,err) (retry-after . ,after)) attempt))))
+        (check-equal "the waits double" (map (lambda (n) (wait 503 "HTTP 503" #f n)) '(0 1 2 3 4 5))
+                     '(2000 4000 8000 16000 32000 #f))
+        (check-equal "a refused connection and an overload inside the stream are tried again"
+                     (list (wait 0 "HTTP 0: curl: (7) Failed to connect" #f 0) (wait 200 "Overloaded" #f 0)) '(2000 2000))
+        (check-equal "a success, a bad request, a bad certificate, a used-up plan and a long wait are not"
+                     (list (wait 200 #f #f 0) (wait 400 "HTTP 400" #f 0) (wait 0 "HTTP 0: curl: (60) SSL" #f 0)
+                           (wait 429 "You exceeded your current quota" #f 0) (wait 429 "slow down" 3600 0))
+                     '(#f #f #f #f #f)))
+
+      (run-with-mock
        18931 "btw" 1
        (lambda (cap)
          (let* ((cfg (load-config '())) (ts (tui-state-new cfg 60 20 #f)))

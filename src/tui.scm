@@ -42,7 +42,7 @@
                   egress-gate egress-allowed
                   last-tps last-frame-ms
                   ;; /resume panel, cross-directory resume prompt, /tree panel & two-choice prompt
-                  resume-panel dir-prompt tree-panel choice-prompt held-model usage-panel btw-panel user-job outcome)
+                  resume-panel dir-prompt tree-panel choice-prompt held-model usage-panel btw-panel user-job retry outcome)
   tui-state?
   (cfg                ts-cfg                ts-cfg-set!)
   (cols               ts-cols               ts-cols-set!)
@@ -135,6 +135,7 @@
   (usage-panel        ts-usage-panel        ts-usage-panel-set!)    ;; #f | (#(provider job rows) ...) while /usage is open
   (btw-panel          ts-btw-panel          ts-btw-panel-set!)     ;; #f | #(stream question origin scroll answer)
   (user-job           ts-user-job           ts-user-job-set!)       ;; #f | #(sj tool-item queue): your ! or !! command
+  (retry              ts-retry              ts-retry-set!)          ;; #f | (times sent again . due-ms) of a request the provider could not serve
   (outcome            ts-outcome            ts-outcome-set!))       ;; #f | done | stopped | failed: the last run, until a key or focus
 
 (define (tui-state-new cfg cols rows branch)
@@ -156,7 +157,7 @@
                   #f '() #f #f #f
                   #t 'clear #f #f #f '() #f '()
                   #f 0.0
-                  #f #f #f #f #f #f #f #f #f))
+                  #f #f #f #f #f #f #f #f #f #f))
 
 ;; Notes: a few words at the bottom right of the transcript, on no ground of their own,
 ;; that go away by themselves. The newest is the lowest. flash-msg holds them as
@@ -1613,6 +1614,8 @@
           (tui-append-item! ts (vector 'notice (cdr res) (eq? (car res) 'error)))
           (when (eq? (car res) 'ok)
             (tui-flash! ts (string-append "logged in · " (ls-provider ls)) 2200)))))
+    (when (and (ts-retry ts) (not (ts-stream ts)) (>= now (cdr (ts-retry ts))))
+      (tui-start-llm-turn! ts))
     ;; Active LLM stream
     (when (and (eq? (ts-phase ts) 'streaming) (ts-stream ts))
       (let* ((ps (ts-stream ts))
@@ -1620,7 +1623,9 @@
         (tui-flush-stream! ts ps now done?)
         (when done?
           (let* ((res (prov-stream-result ps))
-                 (ss (ts-session ts)))
+                 (ss (ts-session ts))
+                 (attempt (if (ts-retry ts) (car (ts-retry ts)) 0)))
+            (ts-retry-set! ts #f)
             (ts-stream-set! ts #f)
             (ts-stream-sync-set! ts #f)
             (session-record-usage! ss res)
@@ -1644,6 +1649,10 @@
                => (lambda (note)
                     (tui-append-item! ts (vector 'notice note #f))
                     (tui-start-llm-turn! ts)))
+              ((prov-retry-wait res attempt)
+               => (lambda (wait)
+                    (tui-append-item! ts (vector 'notice (retry-note res attempt wait) #f))
+                    (ts-retry-set! ts (cons (+ attempt 1) (+ now wait)))))
               ((not (cdr (assoc 'ok? res)))
                (tui-append-item! ts (vector 'notice (cdr (assoc 'error res)) #t))
                (ts-phase-set! ts 'idle)
