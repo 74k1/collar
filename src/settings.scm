@@ -249,7 +249,7 @@
         (voice-choice "recognizer" "recognizer" *recognizers* cfg-recognizer cfg-recognizer-set!
                       "Local speech model (Ctrl+R in the prompt starts dictation)")
         (toggle "contextual vocabulary" "contextualVocabulary"
-                "Give Parakeet and TinyASR names from the prompt and working directory" cfg-vocabulary cfg-vocabulary-set!)
+                "Give Peel and Parakeet names from the prompt and working directory" cfg-vocabulary cfg-vocabulary-set!)
         (vector "send phrase"
                 (lambda (cfg) (let ((s (cfg-voice-phrase cfg))) (if (string=? s "") "disabled" s)))
                 (lambda (ts dir) (set! *voice-phrase-edit* (cfg-voice-phrase (ts-cfg ts))))

@@ -481,7 +481,7 @@
               (or (get-environment-variable "COLLAR_BIN_NAME") "collar")
               (current-shell)
               #f #f #f #f
-              "random" "random" "shuffle" "tinyasr" "auto" #t
+              "random" "random" "shuffle" "peel" "auto" #t
               "send tweet" #f 2
               #t #t #f 120
               '() '() #f #f #f #f #f

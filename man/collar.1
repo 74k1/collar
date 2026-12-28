@@ -674,9 +674,10 @@ Case and trailing punctuation do not matter.
 The phrase itself is not sent. Say it alone to send an existing draft.
 Shell commands, slash commands and login prompts require manual submission.
 .Pp
-On Linux, install the optional
+On Linux, this needs the
 .Nm collar-voice
 package on PATH.
+The default flake package includes it.
 It includes the local speech models and records from PipeWire.
 It does not save audio.
 .It Alt+R
@@ -925,12 +926,10 @@ In Speech, select a PipeWire source by node name
 In the list, Ctrl+R starts or stops a level test.
 Set
 .Li recognizer
-to tinyasr (default), parakeet, moonshine or whisper.
-TinyASR detects and recognizes English, German, Bulgarian and Russian;
-Parakeet, Moonshine and Whisper are English-only.
+to peel (default), parakeet, moonshine or whisper. All are English-only.
 If
 .Li contextualVocabulary
-is true (default), TinyASR and Parakeet refresh up to 80 hints at each recording.
+is true (default), Peel and Parakeet refresh up to 80 hints at each recording.
 These include the send phrase (English letters and spaces), draft words,
 backticked names in the latest assistant reply and AGENTS.md, and names
 in the working directory.

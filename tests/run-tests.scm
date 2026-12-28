@@ -3026,9 +3026,9 @@
          (v (make-voice #f 'record 0 0 "off" "" 0 "" 0 0 "Run it" #f #f))
          (quiet! (lambda (frames) (do ((i 0 (+ i 1))) ((= i frames)) (voice-level! v 0)))))
     (ts-phase-set! ts 'streaming)
-    (check-equal "voice defaults to tinyasr and a command, not a timer"
+    (check-equal "voice defaults to peel and a command, not a timer"
                  (list (cfg-recognizer cfg) (cfg-voice-phrase cfg) (cfg-voice-auto-send cfg) (cfg-voice-silence cfg))
-                 '("tinyasr" "send tweet" #f 2))
+                 '("peel" "send tweet" #f 2))
     (check-equal "only whole words at the end issue a voice command"
                  (map (lambda (s) (voice-without-phrase s "send tweet"))
                       '("send tweet" "Run, SEND Tweet!" "Run. Send tweet." "resend tweet" "send tweet later"))

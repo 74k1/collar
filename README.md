@@ -23,14 +23,9 @@ writes. See [collar(1)](man/collar.1) for the exceptions.
 
 ## Local dictation
 
-On Linux with PipeWire, run from the checkout:
-
-```sh
-nix shell path:.#collar-voice path:.#collar -c collar
-```
-
-The optional `collar-voice` package has the recorder, the recognizers and
-four local models (890 MB). The main package does not include it.
+On Linux with PipeWire, the default package includes `collar-voice`: the
+recorder, the recognizers and four English models (840 MB). To leave it out,
+use `github:74k1/collar#collar`. `#collar-voice` is that package alone.
 
 Press **Ctrl+R** to record up to 30 seconds. Press **Ctrl+R** again to insert
 at the cursor, or **Esc** to discard. To send the whole prompt, end with
@@ -44,11 +39,9 @@ and edit the send phrase. Clear the phrase to disable it. Shell commands,
 slash commands and login prompts still require manual submission.
 Recognition runs locally. Audio stays in memory.
 
-In `/settings`, open **Speech** to choose TinyASR (default), Parakeet, Moonshine or
-Whisper. TinyASR detects and recognizes English, German, Bulgarian and Russian;
-Parakeet, Moonshine and Whisper are English-only. In the microphone list, **Ctrl+R**
-tests the selected input.
-With contextual vocabulary on, TinyASR and Parakeet take hints from the send phrase,
+In `/settings`, open **Speech** to choose Peel (default), Parakeet, Moonshine or
+Whisper. In the microphone list, **Ctrl+R** tests the selected input.
+With contextual vocabulary on, Peel and Parakeet take hints from the send phrase,
 draft, backticked names in the latest reply and `AGENTS.md`, and filenames
 in the working directory. It refreshes the list when recording starts.
 Under **Appearance**, open **voice animation** to preview the eleven styles

@@ -1,4 +1,4 @@
-{ lib, runCommandLocal, fetchurl, gzip }:
+{ lib, runCommandLocal, fetchurl }:
 let
   archives = lib.mapAttrsToList
     (name: hash: fetchurl {
@@ -10,29 +10,28 @@ let
       "whisper-tiny.en" = "sha256-K9bPllyLs+Bo75+iGROH7mOp36Kk43WCqBCWQcIABd0=";
       "nemo-parakeet-tdt-0.6b-v2-int8" = "sha256-MhOOV2tPB0FVuzxR86fCQsdBlItfzixuZwz79DzNR3U=";
     };
-  tinyasrRev = "7a22af6ecb5b28aab96afb92be6b528b079a4d7d";
-  tinyasrFiles = lib.mapAttrs
-    (name: hash: fetchurl {
-      url = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/${tinyasrRev}/models/${name}.gz";
+  peel = lib.mapAttrsToList
+    (path: hash: fetchurl {
+      url = "https://huggingface.co/BananaPeelLabs/peel-listen-1/resolve/53107e98fa259856a11193e615781767f2d0a968/${path}";
       inherit hash;
     })
     {
-      "en-ru-uk.tzf" = "sha256-UhXU5skLnBGfEmeGLYODO6W26pwoxd9Ovv5CZeJvL1M=";
-      "fr-de.tzf" = "sha256-utgkUDriJQq6uQBONuhjdG5UAgngEgCiKUMU4YWmsiY=";
-      "bg-sr-hr-bs-sl-mk.tzf" = "sha256-WggY+IEptMoVpuVoSQEymgVmYdm4uAJdaayLskLZ0Yk=";
-      "tinylid.bin" = "sha256-QCN5Y9YBKzGsimKj7+iH8KGhoH7W3Zm/Cz5ItzkCmHY=";
-      "silero_vad.onnx" = "sha256-T0/QlPfQWoUtA3xcGQyR/SwLhwR/T3iNpjrXMi5/vBM=";
+      "71mb/encoder.int8.onnx" = "sha256-HUrr+IdpwyopsMV6J7ZstuhXsoFqQlQ/RHFakruQMpk=";
+      "71mb/decoder.int8.onnx" = "sha256-9WMTBlEzfMRsBRsWEP7KEMVG7+CDHUqeSt0luJZUO6o=";
+      "71mb/joiner.int8.onnx" = "sha256-eqgKDzT8mJLO0Hhso1LkeUYjhtuiZXiFNaGY+nGLLLc=";
+      "71mb/tokens.txt" = "sha256-oji3oPpnqmvpmMoT3RKdacUGOZcFg+MiMt0UnlRIIQo=";
+      "bpe.vocab" = "sha256-YbHRBBkg8sSKNRpid1qgMXCpDcG6HMvF2mAKjqlIY7E=";
     };
 in
-runCommandLocal "collar-voice-models" { nativeBuildInputs = [ gzip ]; } ''
-  mkdir -p "$out/tinyasr"
+runCommandLocal "collar-voice-models" { } ''
+  mkdir -p "$out/peel-listen-1"
+  for file in ${toString peel}; do
+    ln -s "$file" "$out/peel-listen-1/''${file#*-}"
+  done
   # voice.cc reads the int8 Whisper files, not the full-precision ones.
   for archive in ${toString archives}; do
     tar -xjf "$archive" -C "$out" --exclude=test_wavs --exclude='tiny.en-*coder.onnx'
   done
-  ${lib.concatStringsSep "\n" (lib.mapAttrsToList (name: file: ''
-    gzip -dc ${file} > "$out/tinyasr/${name}"
-  '') tinyasrFiles)}
   cd "$out/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
   # NeMo exports the BPE pieces in merge order, with a final transducer blank.
   awk '$1 != "<blk>" {printf "%s\t%.1f\n", $1, ($2 ? 1-$2 : 0)}' tokens.txt >bpe.vocab

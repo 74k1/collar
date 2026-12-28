@@ -3,7 +3,7 @@
 (import (chicken foreign) (chicken pathname) (chicken process-context) (chicken string))
 (foreign-declare "#include \"voice.h\"")
 
-(define *recognizers* '("tinyasr" "parakeet" "moonshine" "whisper"))
+(define *recognizers* '("peel" "parakeet" "moonshine" "whisper"))
 (define voice-count (foreign-value "VOICE_COUNT" int))
 (define voice-name (foreign-lambda* c-string ((int i)) "C_return(voice_styles[i].name);"))
 (define voice-draw (foreign-lambda void "voice_draw" int int double double int int int int bool bool))
@@ -154,7 +154,7 @@
   (let* ((cfg (ts-cfg ts)) (ed (ts-editor ts)) (text (ed-text ed))
          (record? (eq? mode 'record)) (list? (integer? mode))
          (engine (if record? (cfg-recognizer cfg) "meter"))
-         (hints (if (and record? (cfg-vocabulary cfg) (member engine '("parakeet" "tinyasr")))
+         (hints (if (and record? (cfg-vocabulary cfg) (member engine '("peel" "parakeet")))
                     (let ((reply (find (lambda (it) (and (eq? (vector-ref it 0) 'assistant) (string? (vector-ref it 1)))) (reverse (ts-items ts)))))
                       (voice-hints (cfg-voice-phrase cfg) (utf8-truncate-prefix text 1024)
                         (append (if reply (voice-terms (utf8-truncate-prefix (vector-ref reply 1) 8192)) '())
