@@ -640,21 +640,46 @@ In shell mode, bash completes the line the cursor is on
 .It Esc , No with vi keys
 If the setting
 .Dq vim keys
-is on, Esc in a prompt with text leaves insert mode, and an N stands at its left.
+is on, Esc leaves insert mode, and an N stands at the left of the prompt.
 The keys are then
-.Li h j k l 0 ^ $ w b e gg G
+.Li h j k l 0 ^ $ w b e W B E gg G
+and
+.Li f F t T \&; \&,
 to move,
 .Li i a I A o O
 to insert,
 .Li d c y
-with a move,
-.Li iw
-or doubled for a line,
-.Li x X D C s S p P
+with a move, a text object or doubled for a line,
+.Li x X D C s S r p P ,
+.Li \&.
+to repeat a change and
+.Li u
+to undo it.
+A text object is
+.Li i
+or
+.Li a
+with
+.Li w W \(dq \(aq \` \&( [ {
+or
+.Li < .
+A number before a command repeats it.
+.Li v
 and
-.Li u .
+.Li V
+select characters or lines, with a V at the left, for
+.Li d x c s y r p ;
+.Li o
+goes to the other end.
+.Pp
+In an empty prompt
+.Li j k gg G
+scroll the conversation.
+.Li /
+finds text in it, as Ctrl+F does.
 Enter sends as before.
-A second Esc, or one in an empty prompt, does what Esc does without vi keys.
+With vi keys Esc does not stop a run or your command: Ctrl+C does.
+When nothing runs, Esc outside insert mode does what it does without vi keys.
 .It Alt+O
 All that the last command printed, in
 .Ev PAGER
