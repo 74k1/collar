@@ -117,6 +117,11 @@
            ("content" . ,(vector `(("type" . "input_text") ("text" . ,system-prompt)))))
          (vector->list items-vec))))
 
+;; The OpenAI models that reason when no level is sent.
+(define (openai-reasoning-model? model)
+  (and (any (lambda (p) (str-prefix? p model)) '("gpt-5" "gpt-6" "o1" "o3" "o4"))
+       (not (str-contains? model "-chat"))))
+
 ;;; Build JSON request payload for the active provider protocol.
 ;;; items-vec: vector of provider-native message/input objects.
 (define (prov-build-request proto model system-prompt items-vec shell-name
@@ -177,13 +182,15 @@
          (append
           `(("model" . ,model)
             ("input" . ,(responses-input system-prompt items-vec))
+            ;; The transcript is the record: without this OpenAI keeps one as well
+            ("store" . #f)
             ("stream" . #t))
           cache-key
           (if no-tools? '() `(("tools" . ,tools)))
+          (if eff `(("reasoning" . (("effort" . ,eff) ("summary" . "auto")))) '())
           ;; A model that does not reason refuses the include, and has no level to send
-          (if eff
-              `(("reasoning" . (("effort" . ,eff) ("summary" . "auto")))
-                ("include" . #("reasoning.encrypted_content")))
+          (if (or eff (openai-reasoning-model? model))
+              '(("include" . #("reasoning.encrypted_content")))
               '()))))
       (else
        ;; openai-chat / openrouter

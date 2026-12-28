@@ -727,12 +727,15 @@
                      "openrouter"
                      '(("HTTP-Referer" . "https://github.com/collar")
                        ("X-Title" . "collar"))))
-            ((string=? chosen "openai-responses")
+            ;; Only OpenAI's Responses API gives the reasoning back to send again. A server
+            ;; at another URL is taken to have the Chat API.
+            ((or (string=? chosen "openai-responses")
+                 (and (string=? chosen "openai") (not (cfg-base-url cfg))))
              (values 'openai-responses
                      (or (cfg-base-url cfg) "https://api.openai.com/v1")
                      (or (cfg-model cfg) "gpt-5")
                      (or ok "")
-                     "openai-responses"
+                     chosen
                      '()))
             (else
              ;; openai or generic openai-compatible

@@ -720,6 +720,16 @@
                  (list (json-alist-ref (req "16384") "thinking" #f)
                        (> (json-alist-ref (req "16384") "max_tokens" 0) 16384))
                  '((("type" . "enabled") ("budget_tokens" . 16384)) #t)))
+  (let ((resp (lambda (model) (prov-build-request 'openai-responses model "sys" #() "bash"))))
+    (check-equal "OpenAI is told not to keep the conversation" (json-alist-ref (resp "gpt-5") "store" 'absent) #f)
+    (check-equal "a model that reasons by itself is asked for its reasoning, another is not"
+                 (map (lambda (m) (and (json-alist-ref (resp m) "include" #f) #t)) '("gpt-5" "o3" "gpt-4.1" "gpt-5-chat-latest"))
+                 '(#t #t #f #f)))
+  (check-equal "openai has the Responses API at its own address and the Chat API at another"
+               (map (lambda (args)
+                      (receive (proto . _) (cfg-resolve-endpoint (load-config (append '("--provider" "openai") args))) proto))
+                    '(() ("--base-url" "http://127.0.0.1:1/v1")))
+               '(openai-responses openai-chat))
   (check-true "the tool names the timeout that a command without one gets"
               (str-contains? (json->string (prov-build-request 'anthropic "m" "sys" #() "bash" default-timeout-s: 3600))
                              "(default 3600)"))
