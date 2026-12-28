@@ -702,6 +702,7 @@
     ((ts-tree-panel ts) (tui-handle-tree-panel-key! ts (str-replace-all text "\n" " ")))
     ((ts-model-panel ts) (tui-handle-model-panel-key! ts (str-replace-all text "\n" " ")))
     ((ts-picker ts) (tui-handle-picker-key! ts (str-replace-all text "\n" " ")))
+    (*find* (tui-find-key! ts (str-replace-all text "\n" " ")))
     (else (tui-paste-text! ts text))))
 
 ;; Text pasted into the prompt: a path of an image attaches it, a long text folds to a note.

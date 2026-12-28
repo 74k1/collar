@@ -647,6 +647,7 @@
        (values (append (picker-render pk cols (max 5 (- rows 2 (length preview))) now) preview) #f #f)))
     ((and *voice* (eq? (vs-mode *voice*) 'record))
      (values (voice-render ts cols now) #f #f))
+    (*find* (values (find-render cols) #f #f))
     (else
      (let* ((qrows (render-queued-rail-rows (map (lambda (s) (tui-pills-expand ts s 'label)) (filter string? (ts-steer-queue ts)))
                                             (map (lambda (s) (tui-pills-expand ts s 'label)) (filter string? (ts-followup-queue ts)))
@@ -748,6 +749,7 @@
             (set! screen
                   (apply-selection-to-screen screen content-vec ss se
                                              st 0 0 0 (- vp-h 1) 0 (- cols 1))))))
+      (when *find* (find-mark! screen st vp-h))
       ;; Notes, at the bottom right of the transcript: the newest lowest, and all of them
       ;; above the jump-to-bottom mark when that is shown
       (let loop ((ns (or (ts-flash-msg ts) '()))
@@ -1240,6 +1242,8 @@
              (voice-start! ts 'meter (voice-selected (ts-picker ts))))
          (tui-handle-picker-key! ts key)))
     (*voice* (voice-key! ts key))
+    (*find* (tui-find-key! ts key))
+    ((eq? key 'ctrl-f) (tui-find! ts "" (lambda (r) #t)))
     ((eq? key 'alt-r) (voice-toggle! ts))
     ((eq? key 'ctrl-r)
      (bash-completion-stop! #t)

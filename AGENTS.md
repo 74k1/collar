@@ -28,6 +28,7 @@ All modules are whole-program `include`d from [src/main.scm](src/main.scm) into 
 - `src/editor.scm` — Multiline `┃` rail prompt editor, history, Tab path completion, paste & image pills, and external `$EDITOR`.
 - `src/completion.scm` — Tab in shell mode: an interactive bash completes the line with its own readline, beside the event loop.
 - `src/panels.scm` — Filterable choice lists, `/models`, `/thinking`, `/resume`, `/tree`, `/jobs`, and `/usage` docks, and background job wakes.
+- `src/find.scm` — Ctrl+F: find text in the rows of the transcript.
 - `src/settings.scm` — `/settings` tabs (Appearance, Transcript, Terminal, Agent & Safety, Providers) and `askpass` / secret / egress-gate docks.
 - `src/commands.scm` — Transcript rebuild, run stats, shell mode, slash command table & handlers, and TUI agent-turn orchestration.
 - `src/tui.scm` — Fullscreen alt-screen `tui-state`, frame layout, `*row-cache*` synchronized row-diff painter with btop-style transparent/theme bg, mouse & keyboard dispatch, and main `poll(2)` event loop.

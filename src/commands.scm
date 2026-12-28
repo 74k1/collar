@@ -910,6 +910,7 @@
                  "`ctrl+c` clear prompt (twice to leave) · `ctrl+d` leave\n"
                  "`ctrl+o` cycle commands: collapsed · compact · expanded · `ctrl+t` toggle thoughts\n"
                  "click a command to expand or collapse its output\n"
+                 "`ctrl+f` find in the conversation\n"
                  "`ctrl+l` models · `alt+n` cycle favourite models · `tab` complete a command\n"
                  "`ctrl+r` dictate or finish · `esc` discard · end with the send phrase to submit\n"
                  "`alt+r` toggle sending the prompt after silence · `/settings` → Speech sets the phrase and delay\n"

@@ -712,6 +712,12 @@ Other links, and every link over SSH, open on Ctrl+Shift+click.
 Shift gives the click to the terminal, because
 .Nm
 reads the mouse itself.
+.It Ctrl+F
+Find text in the conversation as it is typed, upper and lower case alike.
+Up or Enter goes to the match before, Down to the one after it, and Esc closes the
+search and leaves the view where it is.
+It searches the rows that can be scrolled to: the output of a folded command is not
+among them until Ctrl+O shows it, and a match does not span two rows.
 .It Ctrl+L
 Choose a model.
 Tab switches between
