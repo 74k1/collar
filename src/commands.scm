@@ -353,6 +353,7 @@
     ("/rpc"        "[on|off]"   "allow this account to control this session")
     ("/btw"        "question"   "ask without changing the conversation")
     ("/diff"       ""           "what is not committed")
+    ("/export"     "[file]"     "write the conversation as markdown")
     ("/jobs"       ""           "what runs in the background")
     ("/usage"      ""           "plan and credit use per provider")
     ("/settings"   ""           "what config.sexp holds")
@@ -928,6 +929,20 @@
        (if (string=? arg "")
            (tui-flash! ts "usage: /btw question" 2000)
            (tui-open-btw-panel! ts arg)))
+      ((string=? cmd "/export")
+       (let* ((ss (ts-session ts))
+              (path (cond ((not (string=? arg "")) (expand-home arg))
+                          (ss (string-append "collar-" (session-id ss) ".md"))
+                          (else #f))))
+         (cond
+           ((or (not ss) (null? (ts-items ts))) (tui-flash! ts "no conversation yet" 2000))
+           ((file-exists? path)
+            (tui-append-item! ts (vector 'notice (string-append "`" path "` exists. Give another name: `/export file`") #t)))
+           (else
+            (handle-exceptions exn
+              (tui-append-item! ts (vector 'notice (string-append "Not exported: " (condition->message exn)) #t))
+              (write-file-atomic! path (items->markdown (if (string=? (ss-name ss) "") (session-id ss) (ss-name ss)) (ts-items ts)) #o600)
+              (tui-append-item! ts (vector 'notice (string-append "Exported to `" path "`") #f)))))))
       ((string=? cmd "/diff")
        (let ((root (vcs-root (vcs-detect (current-directory)))))
          (if (not root)

@@ -2202,6 +2202,29 @@
                   (and (str-contains? (json->string last) "printf idle")
                        (null? (ts-steer-queue ts)) (null? (ts-followup-queue ts))
                        (eq? (ts-phase ts) 'idle)))))
+  ;; /export
+  (let ((tool (make-tool-item "c1" "sh" "cat x" 10 'error "```\nin\n```" #t)))
+    (vector-set! tool 10 1)
+    (check-equal "the conversation as markdown: no thoughts, no notices, a fence that holds"
+                 (items->markdown "a\nname" (list (vector 'user "hi " #f)
+                                                  (vector 'assistant "" "hm" "Pondering...")
+                                                  tool
+                                                  (vector 'notice "x" #f)
+                                                  (vector 'assistant "Done." "" "")))
+                 "# a name\n\n## User\n\nhi\n\n````\n$ cat x\n```\nin\n```\n````\n\nexit: 1\n\n## Model\n\nDone.\n"))
+  (let* ((dir (create-temporary-directory)) (path (make-pathname dir "out.md"))
+         (ts (tui-state-new (load-config '()) 80 24 #f))
+         (notice (lambda () (vector-ref (last (ts-items ts)) 1))))
+    (tui-ensure-session! ts)
+    (ts-items-set! ts (list (vector 'user "hi" #f)))
+    (tui-handle-slash! ts (string-append "/export " path))
+    (check-equal "/export writes the file for you alone"
+                 (list (notice) (bitwise-and (file-permissions path) #o777))
+                 (list (string-append "Exported to `" path "`") #o600))
+    (tui-handle-slash! ts (string-append "/export " path))
+    (check-true "and does not replace one" (str-contains? (notice) "exists"))
+    (delete-directory dir #t))
+
   ;; Ctrl+F
   (check-equal "a match is found by its columns, in any case, across colours and wide characters"
                (find-spans (string-append "\x1b[31m日 Err\x1b[0mor, error") "ERR") '((3 . 6) (10 . 13)))

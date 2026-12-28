@@ -402,3 +402,34 @@
         (truncate-to-width (string-append left (make-string (- width 1 lw hw) #\space) hint) width "…")
         (truncate-to-width left width "…"))))
 
+;;; ---------------------------------------------------------------------------
+;;; /export: the conversation as Markdown
+;;; ---------------------------------------------------------------------------
+
+;; Text in a fence longer than any run of backticks in it.
+(define (markdown-fenced text)
+  (let loop ((fence "```"))
+    (if (str-contains? text fence)
+        (loop (string-append fence "`"))
+        (string-append fence "\n" text (if (str-suffix? "\n" text) "" "\n") fence))))
+
+;; Prompts, answers, and commands with what they printed; no thoughts and no notices.
+(define (items->markdown name items)
+  (string-append
+   "# " (one-line-summary name 200) "\n"
+   (str-join
+    (map (lambda (it)
+           (case (vector-ref it 0)
+             ((user) (string-append "\n## User\n\n" (str-trim (vector-ref it 1)) "\n"))
+             ((assistant)
+              (let ((text (str-trim (vector-ref it 1))))
+                (if (string=? text "") "" (string-append "\n## Model\n\n" text "\n"))))
+             ((tool)
+              (let ((end (vector-ref it 10)))
+                (string-append
+                 "\n" (markdown-fenced (string-append "$ " (vector-ref it 3) "\n" (vector-ref it 6))) "\n"
+                 (if (or (not end) (eqv? end 0)) ""
+                     (string-append "\nexit: " (if (number? end) (number->string end) (symbol->string end)) "\n")))))
+             (else "")))
+         items)
+    "")))

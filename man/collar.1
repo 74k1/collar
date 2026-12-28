@@ -794,6 +794,13 @@ Show what is not committed in the repository, new files too, in
 .Li jj diff
 in a jj repository, else
 .Li git diff HEAD .
+.It /export Op Ar file
+Write the conversation to a file as Markdown, mode 0600: prompts, answers, and
+commands with what they printed.
+Without a name it is
+.Pa collar- Ns Ar id Ns Pa .md
+in the current directory.
+A file that exists is not replaced.
 .It /tree
 Open the session tree (or press Esc twice on an empty idle prompt).
 Tab cycles
