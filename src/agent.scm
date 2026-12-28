@@ -226,7 +226,7 @@
                       context-tokens total-in total-cached total-out total-cost
                       cmd-seq interactive? name named? created budget
                       forked-from tree-head tree-next-id tree-nodes tree-pending tree-edited? prev-tree-head
-                      model-entry moved? base-url-given)
+                      model-entry moved? base-url-given window)
   session-state?
   (dir             ss-dir)
   (transcript-path ss-transcript-path)
@@ -264,7 +264,8 @@
   (model-entry     ss-model-entry     ss-model-entry-set!)   ;; the catalog's entry for the model: window, images
   (moved?          ss-moved?          ss-moved?-set!)        ;; /tree moved the conversation; the next prompt says so
   ;; The base URL the operator gave, or #f for the provider's own: meta.json keeps it for -c
-  (base-url-given  ss-base-url-given  ss-base-url-given-set!))
+  (base-url-given  ss-base-url-given  ss-base-url-given-set!)
+  (window          ss-window          ss-window-set!))       ;; the model's known window in tokens, or #f
 
 (define (session-over-budget? ss)
   (let ((b (ss-budget ss)))
@@ -390,7 +391,7 @@
                           0 0 0 0 0.0
                           0 interactive? "" #f (now-epoch) (cfg-budget cfg)
                           #f 0 1 '() #f #f 0 (model-lookup-entry provider model) #f
-                          (cfg-base-url cfg)))))
+                          (cfg-base-url cfg) #f))))
 
 ;; Without the thinking: Anthropic blocks, Responses reasoning items and the reasoning
 ;; field of a Chat message.
@@ -460,6 +461,7 @@
       (ss-base-url-given-set! ss (cfg-base-url cfg))
       (ss-thinking-set! ss (cfg-resolve-thinking! cfg provider model))
       (ss-model-entry-set! ss (model-lookup-entry provider model))
+      (ss-window-set! ss #f)
       (cond
         ((and (not (eq? (proto-schema-family old-proto) (proto-schema-family proto)))
               (> (vector-length (ss-items-vec ss)) 0))
@@ -662,7 +664,7 @@
                                           0 interactive? (meta-str meta "name") (eq? (json-alist-ref meta "named" #f) #t)
                                           (meta-int meta "created" (now-epoch)) (cfg-budget cfg)
                                           ff 0 1 '() #f #f 0 (model-lookup-entry provider model) #f
-                                          (cfg-base-url cfg))))
+                                          (cfg-base-url cfg) #f)))
              (ss-context-tokens-set! ss (meta-int meta "context" 0))
              (ss-total-in-set! ss (meta-int meta "in" 0))
              (ss-total-cached-set! ss (meta-int meta "cached" 0))
@@ -1457,13 +1459,16 @@
     (string-append (number->string whole) "." pad fstr)))
 
 ;; Freehand Appendix B status footer:
-;; [harness] turn <t> | context <c> tokens | total in <i> (cached <k>) out <o> | $<d>[ / $<budget>] | <m> min elapsed
+;; [harness] turn <t> | context <c>[ / <window>] tokens | total in <i> (cached <k>) out <o> | $<d>[ / $<budget>] | <m> min elapsed
 (define (session-meter-line ss)
   (let ((elapsed-min (/ (max 0 (- (now-ms) (ss-start-ms ss))) 60000.0))
         (b (ss-budget ss)))
     (string-append
      "[harness] turn " (number->string (ss-turn-count ss))
-     " | context " (number->string (ss-context-tokens ss)) " tokens"
+     " | context " (number->string (ss-context-tokens ss))
+     ;; A request that went through shows that the window is at least that big
+     (let ((w (ss-window ss))) (if (and w (<= (ss-context-tokens ss) w)) (string-append " / " (number->string w)) ""))
+     " tokens"
      " | total in " (number->string (ss-total-in ss))
      " (cached " (number->string (ss-total-cached ss)) ")"
      " out " (number->string (ss-total-out ss))
@@ -1629,6 +1634,7 @@
     (when (or ok? (> (+ in-t out-t) 0))
       (unless side
         (ss-turn-count-set! ss (+ (ss-turn-count ss) 1))
+        (ss-window-set! ss (me-known-ctx (ss-model-entry ss)))
         (when (> in-t 0) (ss-context-tokens-set! ss (+ in-t out-t))))
       (ss-total-in-set! ss (+ (ss-total-in ss) in-t))
       (ss-total-cached-set! ss (+ (ss-total-cached ss) ca-t))

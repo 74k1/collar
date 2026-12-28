@@ -1,6 +1,6 @@
 ;;;; prices.scm -- what a call costs: OpenRouter's public list of models and their prices.
 ;;;;
-;;;; prices.sexp has one row per model: (name max-output tier ...). A tier is
+;;;; prices.sexp has one row per model: (name max-output tier ... (context tokens)). A tier is
 ;;;; (min-prompt-tokens input cached-input output) in US dollars per token, the highest first.
 ;;;; When the file is a day old, a call starts `collar _prices` to replace it: the list is 1 MB,
 ;;;; too much to parse between two frames.
@@ -39,14 +39,16 @@
          (pricing (json-alist-ref m "pricing" #f))
          (base (price-tier pricing))
          (overrides (json-alist-ref pricing "overrides" #f))
-         (cap (json-alist-ref (json-alist-ref m "top_provider" #f) "max_completion_tokens" #f)))
+         (cap (json-alist-ref (json-alist-ref m "top_provider" #f) "max_completion_tokens" #f))
+         (window (json-alist-ref m "context_length" #f)))
     (and (string? id) (not (str-index-of id ":")) base
          (append
           (list (price-name id) (and (number? cap) cap))
           (sort (cons base (filter-map
                             (lambda (o) (and (number? (json-alist-ref o "min_prompt_tokens" #f)) (price-tier o)))
                             (if (vector? overrides) (vector->list overrides) '())))
-                (lambda (a b) (> (car a) (car b))))))))
+                (lambda (a b) (> (car a) (car b))))
+          (if (number? window) `((context ,window)) '())))))
 
 (define (prices-parse raw)
   (let ((data (json-alist-ref (json-parse-safe raw) "data" #f)))
@@ -101,6 +103,11 @@
 
 (define (price-max-output model)
   (let ((row (price-find model))) (and row (cadr row))))
+
+;; The window in tokens, or #f.
+(define (price-context model)
+  (let* ((row (price-find model)) (c (and row (assq 'context (cddr row)))))
+    (and c (cadr c))))
 
 ;; A model that is not listed counts as 3 and 15 dollars per million, so that a budget still ends.
 (define *price-unlisted* '(0 3e-6 3e-7 15e-6))

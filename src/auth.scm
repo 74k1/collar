@@ -789,6 +789,18 @@
       ((str-contains? m "gpt-6")   400000)
       (else 200000))))
 
+;; The window as the provider's catalog has it, else the public price list, else #f: a size
+;; that collar only guessed from the name is nothing for the model to plan by.
+(define (me-known-ctx m)
+  (let ((ctx (me-ctx m)) (id (me-id m)) (prov (me-provider m)))
+    (cond
+      ((not (= ctx (model-default-ctx-window id))) ctx)
+      ;; Claude Code opens the long window of an older model only for its "[1m]" name
+      ((equal? prov "claude-code")
+       (if (and (claude-5-model? id) (not (claude-1m-disabled?))) (price-context id) ctx))
+      ((member prov '("anthropic" "openai" "openai-responses" "openrouter")) (price-context id))
+      (else #f))))
+
 ;; The level a model runs at: the one asked for if the model has it, else the one last
 ;; chosen for it, else the one configuration names if the model has it, else its own.
 ;; A level is never carried from one model to another.
@@ -1332,7 +1344,9 @@
                                         (json-alist-ref row "display_name" #f)
                                         id))
                                 (ctx (or (json-alist-ref row "context_length" #f)
-                                         (json-alist-ref row "context_window" #f))))
+                                         (json-alist-ref row "context_window" #f)
+                                         (json-alist-ref row "max_input_tokens" #f)     ; Anthropic
+                                         (json-alist-ref row "max_model_len" #f))))     ; vLLM
                            (and (string? id) (> (string-length id) 0)
                                 (not (str-suffix? ":batch" id))
                                 ;; codex marks the rows its own picker leaves out

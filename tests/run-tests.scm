@@ -526,7 +526,7 @@
 ;; What a call costs: by name, prompt size and cached input, or as the provider says
 (let ((rows (prices-parse
              (json->string
-              '(("data" . #((("id" . "anthropic/claude-opus-5.6") ("top_provider" . (("max_completion_tokens" . 128000)))
+              '(("data" . #((("id" . "anthropic/claude-opus-5.6") ("context_length" . 1000000) ("top_provider" . (("max_completion_tokens" . 128000)))
                              ("pricing" . (("prompt" . "0.000004") ("completion" . "0.00002")
                                            ("input_cache_read" . "0.0000002") ("input_cache_write" . "0.000005"))))
                             (("id" . "openai/gpt-6.3-astra")
@@ -540,6 +540,12 @@
   (check-equal "variants and models without a fixed price are left out" (map car rows) '("claude-opus-5-6" "gpt-6-3-astra"))
   (write-file-atomic! (prices-path) (call-with-output-string (lambda (p) (write (cons 'collar-prices-v1 rows) p))) #o600)
   (set! *prices-mtime* #f)
+  (check-equal "the window is the catalog's, else the listed one, else not known"
+               (map me-known-ctx
+                    (list (make-model-entry "claude-code" "claude-opus-5-6") (make-model-entry "claude-code" "claude-opus-4-6")
+                          (make-model-entry "codex" "gpt-6.3-astra" #f #f 272000) (make-model-entry "openai" "gpt-6.3-astra")
+                          (make-model-entry "local" "claude-opus-5-6")))
+               '(1000000 200000 272000 #f #f))
   (check-equal "list prices, in millionths of a dollar"
                (map (lambda (model in cached)
                       (inexact->exact (round (* 1e6 (usage-cost model (vector in cached 1000 #f))))))
@@ -3257,6 +3263,16 @@
                      (list (session-check-transcript-edit! (ts-session ts)) (vector-length items)
                            (equal? (json-alist-ref (last (vector->list items)) "content") interrupted-result))
                      '(#f 3 #f))))
+    (let ((ss (session-create! cfg #t))
+          (context (lambda (ss) (let ((l (session-meter-line ss))) (substring l (str-index-of l "context") (str-index-of l " | total"))))))
+      (ss-context-tokens-set! ss 5000)
+      (let ((unknown (context ss)))
+        (ss-window-set! ss 8000)
+        (let ((known (context ss)))
+          (ss-context-tokens-set! ss 9000)
+          (check-equal "the meter names a known window until the conversation is larger"
+                       (list unknown known (context ss))
+                       '("context 5000 tokens" "context 5000 / 8000 tokens" "context 9000 tokens")))))
     (let* ((ss (session-create! cfg #t))
            (ts (tui-state-new cfg 80 24 #f)))
       (session-append-user! ss "first")

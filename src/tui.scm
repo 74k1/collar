@@ -546,7 +546,7 @@
          (meter
           (if (not ss)
               '()
-              (let* ((win (or (me-ctx (ss-model-entry ss)) 0))
+              (let* ((win (or (ss-window ss) (me-ctx (ss-model-entry ss)) 0))
                      (ctx-tok (ss-context-tokens ss))
                      ;; A request that went through shows the window is at least that big
                      (pct (if (and (> win 0) (<= ctx-tok win)) (* (/ ctx-tok win) 100.0) 0.0))
