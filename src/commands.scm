@@ -30,7 +30,7 @@
             (or cancelled? (and ti #t) (and code (not (= code 0))))
             (cond (ti 'timeout) (cancelled? 'cancelled) (skipped? 'skipped) (else code)))))
 
-(define (transcript->display-items items shell-name)
+(define (transcript->display-items items shell-name #!optional cfg)
   (let ((out '()) (tools (make-hash-table equal?)))
     (define (push! it) (set! out (cons it out)))
     (define (add-tool! id args)
@@ -61,7 +61,11 @@
     (do ((i 0 (+ i 1))) ((= i (vector-length items)))
       (let ((it (vector-ref items i)))
         (when (pair? it)
-          (let ((role (json-alist-ref it "role" #f)) (type (json-alist-ref it "type" #f)) (content (json-alist-ref it "content" #f)))
+          (let ((role (json-alist-ref it "role" #f)) (type (json-alist-ref it "type" #f)) (content (json-alist-ref it "content" #f))
+                (thinking (item-thinking it)))
+            ;; The transcript does not keep the label that stood beside the spinner
+            (unless (string=? (str-trim thinking) "")
+              (push! (vector 'assistant "" thinking (if cfg (spinner-label cfg) ""))))
             (cond
               ((equal? type "function_call") (add-tool! (json-alist-ref it "call_id" "") (json-alist-ref it "arguments" "{}")))
               ((equal? type "function_call_output") (set-result! (json-alist-ref it "call_id" "") (json-alist-ref it "output" "")))
@@ -97,7 +101,7 @@
   (ts-session-set! ts ss)
   (ed-hist-idx-set! (ts-editor ts) -1)
   (ts-flips-set! ts '())
-  (ts-items-set! ts (transcript->display-items (ss-items-vec ss) (ss-shell-name ss)))
+  (ts-items-set! ts (transcript->display-items (ss-items-vec ss) (ss-shell-name ss) (ts-cfg ts)))
   (tui-clear-selection! ts)
   (ts-follow-end?-set! ts #t)
   (ts-dirty?-set! ts #t))

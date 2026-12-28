@@ -132,6 +132,13 @@
     (let loop ((i (- total 1)) (acc '()))
       (if (< i 0) acc (loop (- i 1) (cons (thinking-label-at i nsfw?) acc))))))
 
+;; The label the config names, or any one.
+(define (spinner-label cfg)
+  (let ((lbl (cfg-spinner-label cfg)) (nsfw? (cfg-nsfw cfg)))
+    (if (or (not lbl) (string=? lbl "random") (string=? lbl "__random__"))
+        (thinking-label-at (spinner-rand-int (thinking-label-total nsfw?)) nsfw?)
+        lbl)))
+
 ;; Rotate active spinner & label according to config ("random" shuffles).
 ;; Returns (values interval-ms frames-vec label-string).
 (define (spinner-rotate cfg)
@@ -141,10 +148,78 @@
                   (or (spinner-find-index sp-cfg)
                       (spinner-find-index "dots2")
                       0)))
-         (paced (spinner-load-paced idx))
-         (lbl-cfg (cfg-spinner-label cfg))
-         (nsfw? (cfg-nsfw cfg))
-         (lbl (if (or (not lbl-cfg) (string=? lbl-cfg "random") (string=? lbl-cfg "__random__"))
-                  (thinking-label-at (spinner-rand-int (thinking-label-total nsfw?)) nsfw?)
-                  lbl-cfg)))
-    (values (car paced) (cdr paced) lbl)))
+         (paced (spinner-load-paced idx)))
+    (values (car paced) (cdr paced) (spinner-label cfg))))
+
+;;; What was being done, once it is done: "Reading the file..." -> "Read the file"
+
+;; #f: a word that is not a verb, or a label that has none
+(define *past-forms*
+  '(("beginning" . "began") ("being" . "was") ("bending" . "bent") ("binding" . "bound") ("biting" . "bit")
+    ("blowing" . "blew") ("breaking" . "broke") ("breeding" . "bred") ("bringing" . "brought")
+    ("building" . "built") ("buying" . "bought") ("catching" . "caught") ("choosing" . "chose")
+    ("coming" . "came") ("cumming" . "came") ("becoming" . "became") ("cutting" . "cut") ("digging" . "dug")
+    ("doing" . "did") ("drawing" . "drew") ("driving" . "drove") ("feeding" . "fed") ("feeling" . "felt")
+    ("fighting" . "fought") ("finding" . "found") ("forgetting" . "forgot") ("gatekeeping" . "gatekept") ("getting" . "got")
+    ("giving" . "gave") ("going" . "went") ("grinding" . "ground") ("having" . "had") ("hiding" . "hid")
+    ("hitting" . "hit") ("holding" . "held") ("keeping" . "kept") ("kneeling" . "knelt") ("knowing" . "knew")
+    ("leading" . "led") ("leaving" . "left") ("letting" . "let") ("losing" . "lost") ("lying" . "lay")
+    ("making" . "made") ("meeting" . "met") ("overriding" . "overrode") ("overthinking" . "overthought")
+    ("overwriting" . "overwrote") ("paying" . "paid") ("putting" . "put") ("quitting" . "quit")
+    ("reading" . "read") ("rebuilding" . "rebuilt") ("redoing" . "redid") ("rereading" . "reread")
+    ("resetting" . "reset") ("rethinking" . "rethought") ("rewriting" . "rewrote") ("running" . "ran")
+    ("saying" . "said") ("seeing" . "saw") ("seeking" . "sought") ("selling" . "sold") ("sending" . "sent")
+    ("setting" . "set") ("shedding" . "shed") ("shooting" . "shot") ("shutting" . "shut") ("sitting" . "sat")
+    ("speaking" . "spoke") ("speedrunning" . "speedran") ("spending" . "spent") ("spinning" . "spun") ("splitting" . "split")
+    ("standing" . "stood") ("stealing" . "stole") ("sticking" . "stuck") ("taking" . "took")
+    ("teaching" . "taught") ("telling" . "told") ("thinking" . "thought") ("throwing" . "threw")
+    ("troubleshooting" . "troubleshot") ("understanding" . "understood") ("undoing" . "undid")
+    ("wearing" . "wore") ("weaving" . "wove") ("winning" . "won") ("writing" . "wrote")
+    ("anything" . #f) ("ceiling" . #f) ("during" . #f) ("evening" . #f) ("everything" . #f)
+    ("morning" . #f) ("nothing" . #f) ("pending" . #f) ("something" . #f)
+    ("aftercare and autoscaling" . #f) ("breaking change: everything" . #f)
+    ("breathless from refactoring" . #f) ("catnip-assisted debugging" . #f)
+    ("dynamic programming (and the other dp)" . #f) ("programming socks on" . #f)))
+
+;; -> the word in the past tense, or #f if it is not a verb in -ing.
+(define (past-word w)
+  (let* ((n (string-length w))
+         (hyphen (str-last-index-of w "-"))
+         (at (if hyphen (+ hyphen 1) 0))
+         (verb (string-downcase (substring w at n)))
+         (known (assoc verb *past-forms*))
+         (vowel? (lambda (c) (memv c '(#\a #\e #\i #\o #\u)))))
+    (cond
+      (known
+       (and (cdr known)
+            (string-append (substring w 0 at)
+                           (if (char-upper-case? (string-ref w at))
+                               (string (char-upcase (string-ref (cdr known) 0)))
+                               (substring (cdr known) 0 1))
+                           (substring (cdr known) 1 (string-length (cdr known))))))
+      ((not (str-suffix? "ing" verb)) #f)
+      (else
+       (let ((stem (reverse (string->list (substring verb 0 (- (string-length verb) 3))))))
+         (cond
+           ((null? stem) (string-append (substring w 0 (- n 3)) "ed"))                 ; Zeno-ing
+           ((not (any (lambda (c) (or (vowel? c) (eqv? c #\y))) stem)) #f)              ; string
+           ((and (eqv? (car stem) #\y) (pair? (cdr stem)) (not (vowel? (cadr stem))))
+            (string-append (substring w 0 (- n 4)) "ied"))
+           ((eqv? (car stem) #\e) (string-append (substring w 0 (- n 3)) "d"))
+           (else (string-append (substring w 0 (- n 3)) "ed"))))))))
+
+;; The verb is one of the first `reach` words, as in "Rubber ducking". One that "and" joins
+;; to it changes too.
+(define (past-tense s reach)
+  (let* ((s (if (str-suffix? "..." s) (substring s 0 (- (string-length s) 3)) s))
+         (known (assoc (string-downcase s) *past-forms*)))
+    (if (and known (not (cdr known)))
+        s
+        (let loop ((ws (string-split s " ")) (left reach) (prev #f) (out '()))
+          (if (null? ws)
+              (str-join (reverse out) " ")
+              (let ((past (and (if (eq? left 'found) (string=? prev "and") (> left 0)) (past-word (car ws)))))
+                (loop (cdr ws)
+                      (cond (past 'found) ((number? left) (- left 1)) (else left))
+                      (car ws)
+                      (cons (or past (car ws)) out))))))))

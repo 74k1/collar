@@ -522,10 +522,13 @@ Press Ctrl+T to toggle thoughts between
 .Cm shown
 and
 .Cm hidden .
-Hidden thoughts are counted on a row at the top of their work burst.
+Hidden thoughts share one row at the top of their work burst.
+It names the last finished thought: the title the model gave it, or the label that
+stood beside the spinner, in the past tense.
+A single thought that you fold shows the same name.
 When commands are collapsed too, the two join into a single foldable row:
 .Pp
-.Dl + 2 thoughts · 6 commands · 1 failed · 4.5s
+.Dl + Read the goal loop · 2 thoughts · 6 commands · 1 failed · 4.5s
 .Pp
 A collapsed row is one row.
 When a command in it failed, the row ends in
@@ -1013,7 +1016,15 @@ With the Responses API,
 shows plaintext reasoning as it arrives.
 It keeps plaintext and encrypted reasoning in
 .Pa transcript.json
-and sends it back only to the same provider and model.
+and sends it back.
+After a model switch the new model gets it too.
+If a provider refuses it with HTTP 400 or 422,
+.Nm
+removes it from the transcript and sends the request again.
+.Pp
+If the new model has a different API, messages, commands and command output are
+converted to its form.
+Thinking and images are not.
 .Ss Code blocks
 In tagged Markdown fences, names in declarations use base0D, write targets
 use base0A, literals use base0B and comments use base0F.

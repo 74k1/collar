@@ -289,47 +289,71 @@
     ((openai-responses codex) 'responses)
     (else                     'chat)))
 
-;; Extract plain (cons role text) summaries when switching wire protocol mid-session.
-(define (extract-portable-messages items-vec)
-  (let ((n (vector-length items-vec)))
-    (let loop ((i 0) (acc '()))
-      (if (= i n)
-          (reverse acc)
-          (let ((it (vector-ref items-vec i)))
-            (if (not (json-object? it))
-                (loop (+ i 1) acc)
-                (let ((role (json-alist-ref it "role" #f))
-                      (content (json-alist-ref it "content" #f)))
-                  (cond
-                    ((and (string? role) (or (string=? role "user") (string=? role "assistant")) (string? content))
-                     (if (> (string-length (str-trim content)) 0)
-                         (loop (+ i 1) (cons (cons role content) acc))
-                         (loop (+ i 1) acc)))
-                    ((and (string? role) (or (string=? role "user") (string=? role "assistant")) (vector? content))
-                     (let ((txt (str-join
-                                 (filter-map (lambda (b)
-                                               (and (json-object? b)
-                                                    (let ((t (json-alist-ref b "text" #f)))
-                                                      (and (string? t) (> (string-length (str-trim t)) 0) t))))
-                                             (vector->list content))
-                                 "\n")))
-                       (if (> (string-length txt) 0)
-                           (loop (+ i 1) (cons (cons role txt) acc))
-                           (loop (+ i 1) acc))))
-                    (else (loop (+ i 1) acc))))))))))
-
-(define (build-portable-items new-proto pairs)
-  (list->vector
-   (map (lambda (p)
-          (let ((role (car p)) (txt (cdr p)))
-            (case new-proto
-              ((openai-responses codex)
-               `(("type" . "message") ("role" . ,role)
-                 ("content" . ,(vector `(("type" . ,(if (string=? role "user") "input_text" "output_text"))
-                                         ("text" . ,txt))))))
-              (else
-               `(("role" . ,role) ("content" . ,txt))))))
-        pairs)))
+;; The transcript in the form of another API: what was said, the commands and what they
+;; printed. Thinking and images stay behind. A call gets a new ID, because an API can
+;; refuse the form of another's, or an ID that occurs again.
+(define (transcript-convert proto items)
+  (let ((out '()) (text '()) (calls '()) (results '()) (n 0))
+    (define (emit! its) (set! out (append (reverse its) out)))
+    (define (flush!)
+      (let ((made (reverse calls)))
+        (when (or (pair? text) (pair? made))
+          (emit! (assistant-items proto (str-join (reverse text) "\n") '() (map cdr made))))
+        (when (pair? made)
+          (emit! (tool-result-items
+                  proto
+                  (map (lambda (c)
+                         (let ((r (assoc (car c) results)))
+                           (cons (vector-ref (cdr c) 0) (if r (cdr r) interrupted-result))))
+                       made)
+                  "")))
+        (set! text '())
+        (set! calls '())
+        (set! results '())))
+    (define (blank? t) (string=? (str-trim t) ""))
+    (define (say! t)
+      (unless (blank? t)
+        (when (pair? results) (flush!))
+        (set! text (cons t text))))
+    (define (call! id name args)
+      (when (pair? results) (flush!))
+      (set! n (+ n 1))
+      (let* ((raw (if (string? args) args (json->string args)))
+             (parsed (json-parse-safe raw)))
+        (set! calls (cons (cons id (vector (string-append "call_" (number->string n)) name
+                                           (if (json-object? parsed) parsed '()) raw))
+                          calls))))
+    (define (result! id body)
+      (when (assoc id calls)
+        (set! results (cons (cons id (tree-item-text body)) results))))
+    (for-each
+     (lambda (it)
+       (let ((type (json-alist-ref it "type")) (role (json-alist-ref it "role")) (content (json-alist-ref it "content")))
+         (cond
+           ((equal? type "function_call")
+            (call! (json-alist-ref it "call_id") (json-alist-ref it "name") (json-alist-ref it "arguments" "{}")))
+           ((equal? type "function_call_output") (result! (json-alist-ref it "call_id") (json-alist-ref it "output")))
+           ((equal? role "tool") (result! (json-alist-ref it "tool_call_id") content))
+           ((equal? role "user")
+            (for-each (lambda (b) (result! (json-alist-ref b "tool_use_id") (json-alist-ref b "content")))
+                      (blocks-of content "tool_result"))
+            (let ((t (tree-item-text content)))
+              (unless (blank? t)
+                (flush!)
+                (emit! (list (user-item proto t '()))))))
+           ((equal? role "assistant")
+            (say! (tree-item-text content))
+            (for-each (lambda (b) (call! (json-alist-ref b "id") (json-alist-ref b "name") (json-alist-ref b "input" '())))
+                      (blocks-of content "tool_use"))
+            (let ((tcs (json-alist-ref it "tool_calls")))
+              (when (vector? tcs)
+                (for-each (lambda (c)
+                            (let ((f (json-alist-ref c "function" '())))
+                              (call! (json-alist-ref c "id") (json-alist-ref f "name") (json-alist-ref f "arguments" "{}"))))
+                          (vector->list tcs))))))))
+     (vector->list items))
+    (flush!)
+    (list->vector (reverse out))))
 
 ;; Atomically claim a fresh session directory under `root`.
 (define (session-alloc-dir! root prefix)
@@ -368,8 +392,8 @@
                           #f 0 1 '() #f #f 0 (model-lookup-entry provider model) #f
                           (cfg-base-url cfg)))))
 
-;; Thinking belongs to the model and provider it came from, and goes when either changes:
-;; Anthropic blocks, Responses reasoning items and the reasoning field of a Chat message.
+;; Without the thinking: Anthropic blocks, Responses reasoning items and the reasoning
+;; field of a Chat message.
 (define (strip-thinking items-vec)
   (define (not-thinking? v)
     (not (member (json-alist-ref v "type" #f) '("thinking" "redacted_thinking" "reasoning"))))
@@ -383,6 +407,41 @@
                           (else p)))
                       it))
         (filter not-thinking? (vector->list items-vec)))))
+
+;; The thinking an item shows as text, in any of these forms.
+(define (item-thinking it)
+  (define (field obj key)
+    (let ((t (json-alist-ref obj key)))
+      (if (and (string? t) (not (string=? t ""))) (list t) '())))
+  (define (fields key name)
+    (let ((parts (json-alist-ref it key)))
+      (if (vector? parts) (append-map (lambda (p) (field p name)) (vector->list parts)) '())))
+  (str-join (append (fields "content" "thinking")
+                    (if (equal? (json-alist-ref it "type") "reasoning")
+                        (append (fields "summary" "text") (fields "content" "text"))
+                        '())
+                    (field it "reasoning_content")
+                    (field it "reasoning")
+                    (fields "reasoning_details" "summary")
+                    (fields "reasoning_details" "text"))
+            "\n\n"))
+
+;; A model gets the thinking of the one before it. Many take it or ignore it.
+(define (thinking-refusal? status text)
+  (and (memv status '(400 422))
+       (string? text)
+       (let ((t (string-downcase text)))
+         (any (lambda (w) (str-contains? t w)) '("reasoning" "encrypted" "thinking" "signature" "thought")))))
+
+;; -> what to tell the operator, or #f if there was no thinking to remove.
+(define (session-drop-thinking! ss)
+  (let ((items (strip-thinking (ss-items-vec ss))))
+    (and (not (equal? items (ss-items-vec ss)))
+         (begin
+           (ss-items-vec-set! ss items)
+           (session-write-transcript! ss)
+           (session-tree-push! ss 'edit "earlier thinking removed" #f #f #t items)
+           "The provider refused the earlier thinking. It was removed from the transcript. Retrying."))))
 
 ;; Refresh session endpoint/auth/thinking from cfg (e.g. after /models, /thinking, or Codex refresh).
 (define (session-refresh-endpoint! ss cfg)
@@ -404,16 +463,13 @@
       (cond
         ((and (not (eq? (proto-schema-family old-proto) (proto-schema-family proto)))
               (> (vector-length (ss-items-vec ss)) 0))
-         (let ((portable (extract-portable-messages (ss-items-vec ss))))
-           (ss-prev-items-vec-set! ss (vector))      ; a copy in the old form is nothing to go back to
-           (ss-items-vec-set! ss (build-portable-items proto portable))
-           (session-write-transcript! ss)
-           (session-tree-push! ss 'edit (string-append "switched to " model) #f #f #t (ss-items-vec ss))))
+         (ss-prev-items-vec-set! ss (vector))      ; a copy in the old form is nothing to go back to
+         (ss-items-vec-set! ss (transcript-convert proto (ss-items-vec ss)))
+         (session-write-transcript! ss)
+         (session-tree-push! ss 'edit (string-append "switched to " model) #f #f #t (ss-items-vec ss)))
         ((and (or (not (equal? old-provider provider)) (not (equal? old-model model)))
               (> (vector-length (ss-items-vec ss)) 0))
-         (ss-items-vec-set! ss (strip-thinking (ss-items-vec ss)))
-         (session-write-transcript! ss)
-         (session-tree-push! ss 'edit (string-append "switched to " model) #f #f #t (ss-items-vec ss)))))))
+         (session-write-meta! ss))))))
 
 (define (blocks-of content type)
   (if (vector? content)
@@ -1049,7 +1105,7 @@
                          (> (vector-length items) 0)
                          (not (eq? (proto-schema-family (tn-proto target))
                                    (proto-schema-family (ss-proto ss)))))
-                    (build-portable-items (ss-proto ss) (extract-portable-messages items))
+                    (transcript-convert (ss-proto ss) items)
                     items)))
            (ss-items-vec-set! ss adapted)
            (ss-prev-items-vec-set! ss (vector))
@@ -1138,7 +1194,7 @@
                           (> (vector-length items) 0)
                           (not (eq? (proto-schema-family (tn-proto target))
                                     (proto-schema-family (ss-proto ss)))))
-                     (build-portable-items (ss-proto ss) (extract-portable-messages items))
+                     (transcript-convert (ss-proto ss) items)
                      items))
                 (new-dir (session-alloc-dir! (sessions-root) "s-"))
                 (new-id (pathname-strip-directory new-dir))
@@ -1446,61 +1502,63 @@
 
 ;; thinking-blocks: what the provider's own form has beside text and commands, to go back as it
 ;; came. A model that does not get its reasoning back makes the same plan again after each command.
-(define (session-append-assistant! ss text thinking tool-calls #!optional (thinking-blocks '()))
-  (ss-prev-items-vec-set! ss (vector))      ; an answer came: the provider took the transcript as it is
-  (let ((new-items
-         (case (ss-proto ss)
-           ((anthropic claude-code)
-            (let ((blocks
-                   (append
-                    (if (list? thinking-blocks) thinking-blocks '())
-                    (if (> (string-length text) 0)
-                        (list `(("type" . "text") ("text" . ,text)))
-                        '())
-                    (map (lambda (tc)
-                           `(("type" . "tool_use")
-                             ("id" . ,(vector-ref tc 0))
-                             ("name" . ,(vector-ref tc 1))
-                             ("input" . ,(vector-ref tc 2))))
-                         tool-calls))))
-              (list `(("role" . "assistant")
-                      ("content" . ,(if (null? blocks) "" (list->vector blocks)))))))
-           ((openai-responses codex)
+(define (assistant-items proto text thinking-blocks tool-calls)
+  (case proto
+    ((anthropic claude-code)
+     (let ((blocks
             (append
-             thinking-blocks
-             (if (and (> (string-length text) 0)
-                      (not (any (lambda (b) (equal? (json-alist-ref b "type" #f) "message")) thinking-blocks)))
-                 (list `(("type" . "message") ("role" . "assistant")
-                         ("content" . ,(vector `(("type" . "output_text") ("text" . ,text))))))
+             (if (list? thinking-blocks) thinking-blocks '())
+             (if (> (string-length text) 0)
+                 (list `(("type" . "text") ("text" . ,text)))
                  '())
              (map (lambda (tc)
-                    `(("type" . "function_call")
-                      ("call_id" . ,(vector-ref tc 0))
+                    `(("type" . "tool_use")
+                      ("id" . ,(vector-ref tc 0))
                       ("name" . ,(vector-ref tc 1))
-                      ("arguments" . ,(let ((r (vector-ref tc 3)))
-                                        (if (> (string-length r) 0) r "{}")))
-                      ,@(if (eq? (ss-proto ss) 'codex)
-                            `(("namespace" . ,*codex-tool-namespace*))
-                            '())))
-                  tool-calls)))
-           (else
-            ;; openai-chat
-            (list
-             (append
-              `(("role" . "assistant")
-                ("content" . ,(if (> (string-length text) 0) text 'null)))
-              thinking-blocks
-              (if (pair? tool-calls)
-                  `(("tool_calls"
-                     . ,(list->vector
-                         (map (lambda (tc)
-                                `(("id" . ,(vector-ref tc 0))
-                                  ("type" . "function")
-                                  ("function" . (("name" . ,(vector-ref tc 1))
-                                                 ("arguments" . ,(let ((r (vector-ref tc 3)))
-                                                                   (if (> (string-length r) 0) r "{}")))))))
-                              tool-calls))))
-                  '())))))))
+                      ("input" . ,(vector-ref tc 2))))
+                  tool-calls))))
+       (list `(("role" . "assistant")
+               ("content" . ,(if (null? blocks) "" (list->vector blocks)))))))
+    ((openai-responses codex)
+     (append
+      thinking-blocks
+      (if (and (> (string-length text) 0)
+               (not (any (lambda (b) (equal? (json-alist-ref b "type" #f) "message")) thinking-blocks)))
+          (list `(("type" . "message") ("role" . "assistant")
+                  ("content" . ,(vector `(("type" . "output_text") ("text" . ,text))))))
+          '())
+      (map (lambda (tc)
+             `(("type" . "function_call")
+               ("call_id" . ,(vector-ref tc 0))
+               ("name" . ,(vector-ref tc 1))
+               ("arguments" . ,(let ((r (vector-ref tc 3)))
+                                 (if (> (string-length r) 0) r "{}")))
+               ,@(if (eq? proto 'codex)
+                     `(("namespace" . ,*codex-tool-namespace*))
+                     '())))
+           tool-calls)))
+    (else
+     ;; openai-chat
+     (list
+      (append
+       `(("role" . "assistant")
+         ("content" . ,(if (> (string-length text) 0) text 'null)))
+       thinking-blocks
+       (if (pair? tool-calls)
+           `(("tool_calls"
+              . ,(list->vector
+                  (map (lambda (tc)
+                         `(("id" . ,(vector-ref tc 0))
+                           ("type" . "function")
+                           ("function" . (("name" . ,(vector-ref tc 1))
+                                          ("arguments" . ,(let ((r (vector-ref tc 3)))
+                                                            (if (> (string-length r) 0) r "{}")))))))
+                       tool-calls))))
+           '()))))))
+
+(define (session-append-assistant! ss text thinking tool-calls #!optional (thinking-blocks '()))
+  (ss-prev-items-vec-set! ss (vector))      ; an answer came: the provider took the transcript as it is
+  (let ((new-items (assistant-items (ss-proto ss) text thinking-blocks tool-calls)))
     (ss-items-vec-set! ss (vec-append-list (ss-items-vec ss) new-items))
     (session-write-transcript! ss)
     (if (pair? tool-calls)
@@ -1749,6 +1807,12 @@
                    => (lambda (record)
                         (fprintf (current-error-port)
                                  "collar: the provider refused the conversation as it stood, too long or too large; it is kept in ~A\n" record)
+                        (turn-loop reverted-once?)))
+                  ((and (not (cdr (assoc 'ok? res)))
+                        (thinking-refusal? (cdr (assoc 'status res)) (cdr (assoc 'error res)))
+                        (session-drop-thinking! ss))
+                   => (lambda (note)
+                        (fprintf (current-error-port) "collar: ~A\n" note)
                         (turn-loop reverted-once?)))
                   ((not (cdr (assoc 'ok? res)))
                    (when (cfg-json? cfg)

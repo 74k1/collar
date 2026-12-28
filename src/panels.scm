@@ -910,7 +910,7 @@
                 (begin
                   (ed-hist-idx-set! ed -1)
                   (ts-flips-set! ts '())
-                  (ts-items-set! ts (transcript->display-items (ss-items-vec ss) (ss-shell-name ss)))
+                  (ts-items-set! ts (transcript->display-items (ss-items-vec ss) (ss-shell-name ss) (ts-cfg ts)))
                   (tui-clear-selection! ts)
                   (ts-follow-end?-set! ts #t)
                   (when prefill

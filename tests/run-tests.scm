@@ -854,7 +854,9 @@
   (check-equal "reload keeps the active model and thinking level"
                (list (ss-provider ss) (ss-model ss) (ss-thinking ss)) (list "box" "m" thinking))
   (check-equal "the converted transcript keeps the prompt"
-               (extract-portable-messages (ss-items-vec ss)) '(("user" . "keep this")))
+               (ss-items-vec ss)
+               '#((("type" . "message") ("role" . "user")
+                   ("content" . #((("type" . "input_text") ("text" . "keep this")))))))
   (write-file-atomic! path "(collar-config-v1 (settings" #o600)
   (tui-check-config! ts 2000)
   (check-equal "an incomplete save keeps the last good config" *palette-name* "Nord")
@@ -1439,7 +1441,7 @@
                      (json-alist-ref (vector-ref (json-alist-ref (vector-ref prepared 4) "content" #()) 0) "text" "")
                      "Continue.")
         (let ((stripped (strip-thinking items)))
-          (check-equal "strip-thinking drops thinking on model switch"
+          (check-equal "strip-thinking drops thinking blocks"
                        (length (filter (lambda (b)
                                          (member (json-alist-ref b "type" "") '("thinking" "redacted_thinking")))
                                        (vector->list (json-alist-ref (vector-ref stripped 2) "content" #()))))
@@ -2078,6 +2080,12 @@
     (check-equal "manually folding a visible thought leaves no line count"
                  (map strip-terminal-sequences (thought-rows "a thought\nand more" #f 60))
                  '(" + thought"))
+    (check-equal "a folded thought has the label that stood beside the spinner, or its own title"
+                 (map (lambda (it) (strip-terminal-sequences (car (thought-rows (vector-ref it 2) #f 60 #f (thought-label it)))))
+                      (list (vector 'assistant "" "hm" "Touching grass...")
+                            (vector 'assistant "" "**Reading the goal loop**\n\nThe check runs first." "Touching grass...")
+                            (vector 'assistant "" "**Note** that it runs first." "Rubber ducking...")))
+                 '(" + Touched grass" " + Read the goal loop" " + Rubber ducked"))
     (check-equal "nothing thought is no row" (thought-rows "  \n" #t 60) '())
     (receive (dock cur-r _c) (tui-render-dock ts 80 24 0)
       (check-equal "the commands are listed above the prompt" (length dock) 5)
@@ -2870,6 +2878,20 @@
                    (list *voice* (vector-ref (car (ts-flash-msg ts)) 1))
                    '(#f "Cannot run collar-voice. Check that it is installed"))))
 
+  (check-equal "a label that names no verb in -ing stays, and every other one goes to the past"
+               (map (lambda (l) (past-tense l 3))
+                    '("Weaving..." "Trying..." "Freeing..." "FizzBuzzing..." "Re-reading my prompt..." "Zeno-ing toward completion..."
+                      "Deploying and going offline..." "Based." "The bus is approaching..." "Programming socks on..."))
+               '("Wove" "Tried" "Freed" "FizzBuzzed" "Re-read my prompt" "Zeno-ed toward completion"
+                 "Deployed and went offline" "Based." "The bus is approaching" "Programming socks on"))
+  (check-equal "a title changes only if it starts with the verb"
+               (map (lambda (l) (past-tense l 1)) '("String handling" "Code formatting" "Exploring tests and running them"))
+               '("String handling" "Code formatting" "Explored tests and ran them"))
+  (check-equal "a long label gives way to the counts"
+               (strip-terminal-sequences
+                (block-row (list (make-tool-item "c" "bash" "x" 9 'error "" #t #f)) 2 (make-string 90 #\x) #f 60))
+               (string-append " + " (make-string 14 #\x) "… · 2 thoughts · 1 command · 1 failed   ^O"))
+
   ;;; 16b. Transcript: compact commands, inline thoughts, and joined collapse
   (let* ((cfg (load-config '()))
          (ts (tui-state-new cfg 80 24 #f))
@@ -2915,6 +2937,13 @@
       (tui-handle-mouse! ts 0 6 blk-r #t)
       (check-true "clicking joined collapse unfolds commands" (flipped? (ts-flips ts) 'block c1))
       (check-true "and selects nothing" (not (ts-sel-anchor ts))))
+    (vector-set! b 3 "Touching grass...")
+    (tui-set-detail! ts 1)
+    (plain)                                 ; the rows kept from before have no label
+    (tui-set-detail! ts 0)
+    (check-true "the joined row starts with what the last thought was"
+                (>= (row-with (plain) "+ Touched grass · 2 thoughts · 2 commands · 1 failed · 1.5s") 0))
+    (vector-set! b 3 "")
     (tui-set-detail! ts 1)
     (let* ((rows (plain))
            (th-r (row-with rows "2 thoughts")))
@@ -4217,7 +4246,39 @@
       (tui-handle-key! ts 'ctrl-c)
       (check-equal "second Ctrl+C quits" (ts-quit? ts) #t))
 
-    ;; What a model thought goes back to it in the form it came in, and goes when the model changes
+    ;; Another API gets the commands and what they printed, in its own form
+    (let* ((call (lambda (id cmd) (let ((a `(("command" . ,cmd)))) (vector id "bash" a (json->string a)))))
+           (said (lambda (proto a b)
+                   (list->vector
+                    (append (list (user-item proto "go" '()))
+                            (assistant-items proto "Looking." '() (list (call a "ls") (call b "pwd")))
+                            (tool-result-items proto `((,a . "x\n[exit 0]") (,b . "/tmp\n[exit 0]")) "\n[harness] turn 1")
+                            (assistant-items proto "Done." '() '())))))
+           (protos '(anthropic openai-responses codex openai-chat)))
+      (for-each
+       (lambda (from)
+         (for-each
+          (lambda (to)
+            (check-equal (format "~A to ~A keeps commands and output" from to)
+                         (transcript-convert to (said from "functions.bash:0" "functions.bash:1"))
+                         (said to "call_1" "call_2")))
+          protos))
+       protos)
+      (check-equal "thinking stays behind, an open call is answered, and a result without a call goes"
+                   (transcript-convert
+                    'openai-chat
+                    (vector `(("role" . "assistant")
+                              ("content" . ,(vector '(("type" . "thinking") ("thinking" . "hm") ("signature" . "s"))
+                                                    '(("type" . "tool_use") ("id" . "a") ("name" . "bash") ("input" . (("command" . "ls")))))))
+                            `(("role" . "user")
+                              ("content" . ,(vector '(("type" . "tool_result") ("tool_use_id" . "gone") ("content" . "?"))
+                                                    '(("type" . "text") ("text" . "next")))))))
+                   (list->vector
+                    (append (assistant-items 'openai-chat "" '() (list (call "call_1" "ls")))
+                            (tool-result-items 'openai-chat `(("call_1" . ,interrupted-result)) "")
+                            (list (user-item 'openai-chat "next" '()))))))
+
+    ;; What a model thought goes back to it, and to the next model, in the form it came in
     (for-each
      (lambda (api thinking events expected)
        (let* ((cfg (load-config '()))
@@ -4238,11 +4299,26 @@
            (session-append-assistant! ss (get 'text) (get 'thinking) (get 'tool-calls) (get 'thinking-blocks))
            (check-equal (string-append api " gets its reasoning back")
                         (map json->string (vector->list (ss-items-vec ss))) (map json->string expected))
+           (check-equal (string-append api " shows its reasoning again on resume")
+                        (map (lambda (it) (vector-ref it 2)) (transcript->display-items (ss-items-vec ss) "sh"))
+                        (append (if (string=? thinking "") '() (list thinking)) '("")
+                                (if (pair? (get 'tool-calls)) '("sh") '())))
            (cfg-model-set! cfg "m2")
            (cfg-model-named?-set! cfg #t)
-           (let ((sent (json->string (ss-items-vec (session-load! cfg (ss-dir ss) #f)))))
-             (check-true (string-append api " reasoning does not go to another model")
-                         (and (str-contains? sent "Looking.") (not (str-contains? sent "PLAN"))))))))
+           (let* ((loaded (session-load! cfg (ss-dir ss) #f))
+                  (kept (ss-items-vec loaded))
+                  (refused "HTTP 400: Encrypted content could not be verified"))
+             (check-equal (string-append api " reasoning goes to the next model too")
+                          (json->string (vector-ref kept 0)) (json->string (car expected)))
+             (check-true "a refusal of it is told from other refusals"
+                         (and (thinking-refusal? 400 refused) (not (thinking-refusal? 500 refused))
+                              (not (thinking-refusal? 400 "HTTP 400: model not found"))))
+             (check-true (string-append api " reasoning goes when the provider refuses it")
+                         (session-drop-thinking! loaded))
+             (let ((sent (read-file-string (ss-transcript-path loaded))))
+               (check-true "and only the reasoning"
+                           (and (str-contains? sent "Looking.") (not (str-contains? sent "PLAN")))))
+             (check-equal "once" (session-drop-thinking! loaded) #f)))))
      '("openai-responses" "openai-responses" "openai-chat" "openai-chat")
      '("" "PLAN" "PLAN" "PLAN")
      '(((("type" . "response.output_item.done") ("output_index" . 0)

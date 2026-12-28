@@ -337,10 +337,21 @@
          (body (render-markdown text inner 0)))
     (cons "" (map (lambda (l) (string-append prefix l)) body))))
 
+;; What a finished thought is called when folded: the title the model gave it, else the label
+;; that stood beside the spinner. #f if it has neither.
+(define (thought-label it)
+  (let* ((th (vector-ref it 2))
+         (end (and (str-prefix? "**" th) (str-index-of th "**" 2)))
+         (title? (and end (or (= (+ end 2) (string-length th)) (char=? (string-ref th (+ end 2)) #\newline))))
+         (label (if title?
+                    (past-tense (terminal-label (substring th 2 end)) 1)
+                    (past-tense (vector-ref it 3) 3))))
+    (and (not (string=? label "")) label)))
+
 ;; Thoughts: strictly 2 global states (shown dimmed/italicized in full with ~, or hidden).
 ;; Clicking an individual thought folds/restores that one thought.
 ;; -> rows and mark, as markdown-rows gives them. A mark is the start of the last line.
-(define (thought-rows thinking full? width #!optional mark)
+(define (thought-rows thinking full? width #!optional mark label)
   (let* ((t (str-trim thinking))
          (from (if mark (vector-ref mark 0) 0))
          (inner (max 8 (- width (gutter-width) 1))))
@@ -352,7 +363,7 @@
               (map (lambda (l) (row (gutter-pad) l)) (cdr rows)))))
     (cond
       ((string=? t "") (values '() #f))
-      ((not full?) (values (list (string-append (gutter 'shut) (theme-fg 'dim "thought"))) #f))
+      ((not full?) (values (list (string-append (gutter 'shut) (theme-fg 'dim (truncate-to-width (or label "thought") inner "…")))) #f))
       ((str-last-index-of t "\n")
        => (lambda (nl)
             (let* ((last (+ nl 1))
@@ -361,21 +372,27 @@
                       (vector last (+ (if mark (vector-ref mark 1) 0) (length more)) #f)))))
       (else (values (rows-of t #t) #f)))))
 
-;; Collapsed work burst row; joins thought count when thoughts are also hidden.
-(define (block-row tools thought-cnt open? width)
+;; Collapsed work burst row. When thoughts are hidden too, it starts with the label of the
+;; last one, and counts them if there are more or none has finished.
+(define (block-row tools thought-cnt label open? width)
   (let* ((with (lambda (st) (length (filter (lambda (it) (eq? (vector-ref it 5) st)) tools))))
          (failed (with 'error))
          (skipped (with 'skipped))
          (ms (list-sum (map (lambda (it) (or (vector-ref it 9) 0)) tools)))
          (count (lambda (n unit) (theme-fg 'muted (string-append (number->string n) " " unit (if (= n 1) "" "s")))))
-         (left (string-append
-                (gutter (if open? 'open 'shut))
-                (str-join (filter identity
-                                  (list (and (> thought-cnt 0) (count thought-cnt "thought"))
+         (counts (str-join (filter identity
+                                  (list (and (> thought-cnt (if label 1 0)) (count thought-cnt "thought"))
                                         (and (pair? tools) (count (length tools) "command"))
                                         (and (> failed 0) (theme-fg 'error (string-append (number->string failed) " failed")))
                                         (and (> skipped 0) (theme-fg 'dim (string-append (number->string skipped) " skipped")))
                                         (and (>= ms 1000) (theme-fg 'dim (fmt-run-ms ms)))))
+                          (theme-fg 'dim " · ")))
+         ;; A long label gives way to the counts
+         (room (- width (gutter-width) (visible-width counts) 9))
+         (name (and label (theme-fg 'muted (truncate-to-width label (max 8 room) "…"))))
+         (left (string-append
+                (gutter (if open? 'open 'shut))
+                (str-join (filter (lambda (s) (and s (not (string=? s "")))) (list name counts))
                           (theme-fg 'dim " · "))))
          ;; A failure is the one thing a closed row hides that you may want at once
          (hint (if (> failed 0) (theme-fg 'dim "^O") ""))
