@@ -26,6 +26,7 @@ All modules are whole-program `include`d from [src/main.scm](src/main.scm) into 
 - `src/drawings.scm` — LaTeX and Mermaid in answers, drawn by programs on `PATH` (RaTeX, `pele-svg`, `resvg`; `utftex`, `mermaid-ascii` as text) while the answer arrives.
 - `src/transcript.scm` — Transcript display items, gutter, 3-stage `Ctrl+O` commands, inline dimmed `~` thoughts, and joined collapse.
 - `src/editor.scm` — Multiline `┃` rail prompt editor, history, Tab path completion, paste & image pills, and external `$EDITOR`.
+- `src/vim.scm` — vi keys in the prompt (setting `vimKeys`).
 - `src/completion.scm` — Tab in shell mode: an interactive bash completes the line with its own readline, beside the event loop.
 - `src/panels.scm` — Filterable choice lists, `/models`, `/thinking`, `/resume`, `/tree`, `/jobs`, and `/usage` docks, and background job wakes.
 - `src/find.scm` — Ctrl+F: find text in the rows of the transcript.

@@ -29,6 +29,7 @@
 (include "drawings.scm")
 (include "transcript.scm")
 (include "editor.scm")
+(include "vim.scm")
 (include "completion.scm")
 (include "panels.scm")
 (include "find.scm")

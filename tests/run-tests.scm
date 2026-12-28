@@ -19,6 +19,7 @@
 (include "drawings.scm")
 (include "transcript.scm")
 (include "editor.scm")
+(include "vim.scm")
 (include "completion.scm")
 (include "panels.scm")
 (include "find.scm")
@@ -2224,6 +2225,39 @@
     (tui-handle-slash! ts (string-append "/export " path))
     (check-true "and does not replace one" (str-contains? (notice) "exists"))
     (delete-directory dir #t))
+
+  ;; Vi keys. A case is a prompt, the keys after Esc, and the prompt then, with | at the cursor.
+  (let* ((ts (tui-state-new (load-config '()) 80 24 #f)) (ed (ts-editor ts))
+         (keys (lambda (s) (for-each (lambda (c) (tui-handle-key! ts (string c))) (string->list s))))
+         (shown (lambda () (string-append (substring (ed-text ed) 0 (ed-cursor ed)) "|" (substring (ed-text ed) (ed-cursor ed)))))
+         (run (lambda (text ks)
+                (set! *vim-pending* #f)
+                (ed-text-set! ed text)
+                (ed-cursor-set! ed (string-length text))
+                (tui-handle-key! ts 'esc)
+                (keys ks)
+                (shown))))
+    (set! *vim-keys?* #t)
+    (for-each
+     (lambda (c) (check-equal (string-append "vi " (car c) " " (cadr c)) (run (car c) (cadr c)) (caddr c)))
+     '(("one two" "" "one tw|o") ("one two" "0" "|one two") ("one two" "bb" "|one two")
+       ("one two" "0w" "one |two") ("one two" "0e" "on|e two") ("one two" "0ee" "one tw|o")
+       ("a.b  c" "0w" "a|.b  c") ("one two" "0dw" "|two") ("one two" "dw" "one t|w")
+       ("one two" "bdw" "one| ") ("one two" "0cwx" "x| two") ("one two" "ciwx" "one x|")
+       ("one two" "0lD" "|o") ("one two" "0x" "|ne two") ("one two" "xp" "one tw|o")
+       ("one two" "Ax" "one twox|") ("one two" "Ix" "x|one two") ("  a" "^" "  |a")
+       ("a\nb\nc" "kdd" "a\n|c") ("a\nb\nc" "dd" "a\n|b") ("a" "dd" "|") ("a\nb" "yyggp" "a\n|b\nb")
+       ("a\nb" "ggddp" "b\n|a") ("a\nb" "Ox" "a\nx|\nb") ("a\nb" "ggox" "a\nx|\nb") ("a\nb" "Gccx" "a\nx|")
+       ("one two" "0dwu" "|one two") ("one two" "dq" "one tw|o") ("hé" "x" "|h") ("éa" "0x" "|a")))
+    (check-true "the mode is shown at the left"
+                (receive (rows _ _c) (editor-render ed 40 #f #f) (str-prefix? "N" (strip-terminal-sequences (car rows)))))
+    (tui-handle-key! ts 'ctrl-c)
+    (keys "i")
+    (check-equal "an emptied prompt is in insert mode" (shown) "i|")
+    (set! *vim-keys?* #f)
+    (tui-handle-key! ts 'esc)
+    (keys "x")
+    (check-equal "without the setting the keys are text" (shown) "ix|"))
 
   ;; Ctrl+F
   (check-equal "a match is found by its columns, in any case, across colours and wide characters"

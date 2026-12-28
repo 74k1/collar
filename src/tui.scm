@@ -1248,6 +1248,7 @@
     ((eq? key 'ctrl-r)
      (bash-completion-stop! #t)
      (voice-start! ts 'record (cfg-microphone (ts-cfg ts))))
+    ((and *vim-keys?* (vim-key! ts key)) (set! *path-steps* #f) (set! *bash-matches* #f))
     (else
       (let* ((ed (ts-editor ts))
              (before (ed-text ed))

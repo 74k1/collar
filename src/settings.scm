@@ -30,6 +30,7 @@
     (set! *panel-style* 'frameless)
     (set! *theme-bg?* #f)
     (set! *debug-view?* #f)
+    (set! *vim-keys?* #f)
     (set! *favourites* '())
     (set! *thinking-levels-by-model* '())
     (let ((cfg (load-config (command-line-arguments) form)))
@@ -161,6 +162,13 @@
                 cfg-copy-on-select cfg-copy-on-select-set!)
         (toggle "hardware cursor" "showHardwareCursor" "Show terminal cursor in editor instead of reverse block"
                 cfg-show-hardware-cursor cfg-show-hardware-cursor-set!)
+        (vector "vim keys"
+                (lambda (cfg) (if *vim-keys?* "on" "off"))
+                (lambda (ts dir)
+                  (set! *vim-keys?* (not *vim-keys?*))
+                  (set! *vim-pending* #f)
+                  (handle-exceptions _ #f (save-user-setting! "vimKeys" *vim-keys?*)))
+                "Vi keys in the prompt: esc leaves insert mode, and N at its left says so")
         (vector "bell"
                 (lambda (cfg) (cfg-bell cfg))
                 (lambda (ts dir)

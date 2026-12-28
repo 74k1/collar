@@ -173,7 +173,7 @@
             ("base16" . ,entries?) ("palette" . ,string?) ("accent" . ,(apply one-of *accent-slots*))
             ("themeBackground" . ,boolean?)
             ("panel" . ,(one-of "frameless" "hairline" "dotted" "recessed"))
-            ("debugView" . ,boolean?)
+            ("debugView" . ,boolean?) ("vimKeys" . ,boolean?)
             ("detail" . ,(one-of "collapsed" "quiet" "compact" "commands" "expanded" "output"))
             ("showThoughts" . ,boolean?) ("diffView" . ,(one-of "collapsed" "files" "expanded"))
             ("favourites" . ,strings?) ("diff" . ,string?) ("diffLimit" . ,(int-in 10 2000))
@@ -279,6 +279,8 @@
           (let ((pn (sexp-ref st "panel" #f)))
             (when (and (string? pn) (member pn '("frameless" "hairline" "dotted" "recessed")))
               (set! *panel-style* (string->symbol pn))))
+          (let ((vk (assoc "vimKeys" st)))
+            (when (and vk (boolean? (cdr vk))) (set! *vim-keys?* (cdr vk))))
           (let ((dv (assoc "debugView" st)))
             (when (and dv (boolean? (cdr dv))) (set! *debug-view?* (cdr dv))))
           (let ((dv (sexp-ref st "detail" #f)))
@@ -351,6 +353,7 @@
 (define *measure* #f)           ; the widest a line of text may be; #f: as wide as the terminal
 (define *panel-style* 'frameless) ; 'frameless | 'hairline (─) | 'dotted (┄) | 'recessed
 (define *theme-bg?* #f)         ; #f transparent terminal bg (btop-style), #t paint theme base00 bg
+(define *vim-keys?* #f)        ; #t the prompt has vi keys
 (define *debug-view?* #f)       ; #t show persisted tok/s, TTFT, ms tool timings, timestamps & frame ms
 (define *favourites* '())       ; the models you starred, as "provider/id", in the order you gave them
 ;; The thinking stops you declared for a model, by "provider/id": a list of levels, or

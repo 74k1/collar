@@ -637,6 +637,24 @@ Complete the command being typed, or else the path before the cursor
 .Pq see Sx Paths .
 In shell mode, bash completes the line the cursor is on
 .Pq see Sx Shell mode .
+.It Esc , No with vi keys
+If the setting
+.Dq vim keys
+is on, Esc in a prompt with text leaves insert mode, and an N stands at its left.
+The keys are then
+.Li h j k l 0 ^ $ w b e gg G
+to move,
+.Li i a I A o O
+to insert,
+.Li d c y
+with a move,
+.Li iw
+or doubled for a line,
+.Li x X D C s S p P
+and
+.Li u .
+Enter sends as before.
+A second Esc, or one in an empty prompt, does what Esc does without vi keys.
 .It Alt+O
 All that the last command printed, in
 .Ev PAGER

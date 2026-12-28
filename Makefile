@@ -61,6 +61,7 @@ SRCS := \
 	src/drawings.scm \
 	src/transcript.scm \
 	src/editor.scm \
+	src/vim.scm \
 	src/completion.scm \
 	src/panels.scm \
 	src/find.scm \
