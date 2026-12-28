@@ -4355,6 +4355,25 @@
                             (tool-result-items 'openai-chat `(("call_1" . ,interrupted-result)) "")
                             (list (user-item 'openai-chat "next" '()))))))
 
+    (let* ((cfg (load-config '("--provider" "anthropic")))
+           (ss (session-create! cfg #t))
+           (to! (lambda (p) (cfg-provider-set! cfg p) (session-refresh-endpoint! ss cfg)))
+           (last-item (lambda () (last (vector->list (ss-items-vec ss)))))
+           (shown (lambda () (filter-map (lambda (it) (and (eq? (vector-ref it 0) 'user) (vector-ref it 1)))
+                                         (transcript->display-items (ss-items-vec ss) "bash")))))
+      (session-append-user! ss "one")
+      (session-append-assistant! ss "yes" "" '())
+      (to! "openrouter")
+      (session-append-user! ss "two")
+      (check-true "the prompt after a conversion tells the model" (str-contains? (json->string (last-item)) converted-text))
+      (session-append-assistant! ss "" "" (list (vector "c" "bash" '(("command" . "ls")) "{\"command\":\"ls\"}")))
+      (session-append-tool-results! ss '(("c" . "x\n[exit 0]")) #f)
+      (to! "anthropic")
+      (check-equal "in the middle of a run a message of its own does" (last-item) (user-item 'anthropic converted-text '()))
+      (session-append-user! ss "three")
+      (check-equal "it is said once" (json-alist-ref (last-item) "content") "three")
+      (check-equal "and the operator does not see it as a prompt" (shown) '("one" "two" "three")))
+
     ;; What a model thought goes back to it, and to the next model, in the form it came in
     (for-each
      (lambda (api thinking events expected)

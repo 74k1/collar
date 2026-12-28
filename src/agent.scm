@@ -226,7 +226,7 @@
                       context-tokens total-in total-cached total-out total-cost
                       cmd-seq interactive? name named? created budget
                       forked-from tree-head tree-next-id tree-nodes tree-pending tree-edited? prev-tree-head
-                      model-entry moved? base-url-given window)
+                      model-entry moved? base-url-given window converted?)
   session-state?
   (dir             ss-dir)
   (transcript-path ss-transcript-path)
@@ -265,7 +265,8 @@
   (moved?          ss-moved?          ss-moved?-set!)        ;; /tree moved the conversation; the next prompt says so
   ;; The base URL the operator gave, or #f for the provider's own: meta.json keeps it for -c
   (base-url-given  ss-base-url-given  ss-base-url-given-set!)
-  (window          ss-window          ss-window-set!))       ;; the model's known window in tokens, or #f
+  (window          ss-window          ss-window-set!)        ;; the model's known window in tokens, or #f
+  (converted?      ss-converted?      ss-converted?-set!))   ;; the conversation is in a new form; the next prompt says so
 
 (define (session-over-budget? ss)
   (let ((b (ss-budget ss)))
@@ -391,7 +392,7 @@
                           0 0 0 0 0.0
                           0 interactive? "" #f (now-epoch) (cfg-budget cfg)
                           #f 0 1 '() #f #f 0 (model-lookup-entry provider model) #f
-                          (cfg-base-url cfg) #f))))
+                          (cfg-base-url cfg) #f #f))))
 
 ;; Without the thinking: Anthropic blocks, Responses reasoning items and the reasoning
 ;; field of a Chat message.
@@ -467,6 +468,11 @@
               (> (vector-length (ss-items-vec ss)) 0))
          (ss-prev-items-vec-set! ss (vector))      ; a copy in the old form is nothing to go back to
          (ss-items-vec-set! ss (transcript-convert proto (ss-items-vec ss)))
+         ;; In the middle of a run there is no next prompt to say it with
+         (let* ((items (ss-items-vec ss)) (n (vector-length items)))
+           (if (and (> n 0) (pair? (item-call-ids proto (vector-ref items (- n 1)) #t)))
+               (ss-items-vec-set! ss (vec-append-list items (list (user-item proto converted-text '()))))
+               (ss-converted?-set! ss #t)))
          (session-write-transcript! ss)
          (session-tree-push! ss 'edit (string-append "switched to " model) #f #f #t (ss-items-vec ss)))
         ((and (or (not (equal? old-provider provider)) (not (equal? old-model model)))
@@ -664,7 +670,7 @@
                                           0 interactive? (meta-str meta "name") (eq? (json-alist-ref meta "named" #f) #t)
                                           (meta-int meta "created" (now-epoch)) (cfg-budget cfg)
                                           ff 0 1 '() #f #f 0 (model-lookup-entry provider model) #f
-                                          (cfg-base-url cfg) #f)))
+                                          (cfg-base-url cfg) #f #f)))
              (ss-context-tokens-set! ss (meta-int meta "context" 0))
              (ss-total-in-set! ss (meta-int meta "in" 0))
              (ss-total-cached-set! ss (meta-int meta "cached" 0))
@@ -1124,6 +1130,7 @@
            (session-log-event! (ss-dir ss) "move" `(("node" . ,target-id) ("files_restored" . ,(not moved?))))
            (ss-context-tokens-set! ss 0)
            (session-write-transcript! ss)
+           (ss-converted?-set! ss (not (eq? adapted items)))
            (if (not (eq? adapted items))
                (session-tree-push! ss 'edit (string-append "converted for " (ss-model ss)) #f #f #t adapted)
                (session-tree-append! ss (tree-head-line target-id moved?)))
@@ -1232,7 +1239,9 @@
                                #o600)
            (write-file-atomic! (make-pathname new-dir "meta.json")
                                (string-append (json->string new-meta) "\n") #o600)
-           (session-load! cfg new-dir interactive?)))))
+           (let ((new (session-load! cfg new-dir interactive?)))
+             (when new (ss-converted?-set! new (not (eq? adapted items))))
+             new)))))
 
 (define (age-string secs)
   (cond ((< secs 60) (string-append (number->string (max 0 secs)) "s"))
@@ -1494,13 +1503,28 @@
 (define moved-text
   "[harness] The conversation was moved to another point in its history. Files on disk were not changed with it, so they can differ from what the conversation shows.")
 
+;; Said once after the conversation went from one API's form to another's.
+(define converted-text
+  "[harness] The conversation was converted from the form of another model's API. Messages, commands and output are all there. Reasoning and images are not: open an image file again if you need it.")
+
+;; The text of a user message without what the harness said in it.
+(define (without-harness-notes text)
+  (let ((note (find (lambda (n) (str-suffix? n text)) (list moved-text converted-text))))
+    (if note
+        (let ((before (substring text 0 (- (string-length text) (string-length note)))))
+          (without-harness-notes (if (str-suffix? "\n\n" before)
+                                     (substring before 0 (- (string-length before) 2))
+                                     before)))
+        text)))
+
 ;; A session is named after the first thing you ask. A command you ran yourself is not that.
 (define (session-append-user! ss text #!optional (names? #t) (images '()) (record-tree? #t) (vcs-tree #f) (remote? #f))
   (session-ensure-tree! ss)
   (when (and names? (string=? (ss-name ss) ""))
     (let ((ls (str-split-lines (str-trim text))))
       (when (pair? ls) (ss-name-set! ss (truncate-to-width (car ls) 60 "")))))
-  (let* ((sent (if (and record-tree? (ss-moved? ss)) (string-append text "\n\n" moved-text) text))
+  (let* ((note (lambda (said? t) (if (and record-tree? said?) (string-append "\n\n" t) "")))
+         (sent (string-append text (note (ss-moved? ss) moved-text) (note (ss-converted? ss) converted-text)))
          (item (user-item (ss-proto ss) sent images)))
     (when (> (vector-length (ss-prev-items-vec ss)) 0)
       (ss-prev-items-vec-set! ss (vec-append-list (ss-prev-items-vec ss) (list item))))
@@ -1508,6 +1532,7 @@
     (session-write-transcript! ss)
     (when record-tree?
       (ss-moved?-set! ss #f)
+      (ss-converted?-set! ss #f)
       (session-tree-push! ss 'user (tree-one-line (if remote? (string-append "rpc · " text) text) 160)
                           (and (not remote?) text) #f #f (vector item) vcs-tree))))
 

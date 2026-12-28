@@ -1031,7 +1031,9 @@ removes it from the transcript and sends the request again.
 .Pp
 If the new model has a different API, messages, commands and command output are
 converted to its form.
-Thinking and images are not.
+Thinking and images are not, and
+.Nm
+tells the model so.
 .Ss Code blocks
 In tagged Markdown fences, names in declarations use base0D, write targets
 use base0A, literals use base0B and comments use base0F.
