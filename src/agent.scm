@@ -1792,6 +1792,7 @@
                                               provider: (ss-provider ss)
                                               thinking: (ss-thinking ss)
                                               session-id: (session-id ss)
+                                              default-timeout-s: (cfg-default-timeout-s cfg)
                                               no-tools?: (cfg-no-tools? cfg)))
                      (res (let send ((attempt 0))
                             (let* ((r (prov-run-sync! (ss-proto ss) (ss-base-url ss)

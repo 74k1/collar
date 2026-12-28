@@ -714,6 +714,9 @@
                  (list (json-alist-ref (req "16384") "thinking" #f)
                        (> (json-alist-ref (req "16384") "max_tokens" 0) 16384))
                  '((("type" . "enabled") ("budget_tokens" . 16384)) #t)))
+  (check-true "the tool names the timeout that a command without one gets"
+              (str-contains? (json->string (prov-build-request 'anthropic "m" "sys" #() "bash" default-timeout-s: 3600))
+                             "(default 3600)"))
   (let ((chat (lambda (th) (prov-build-request 'openai-chat "gpt-x" "sys" #() "bash" provider: "openai" thinking: th)))
         (resp (lambda (th) (prov-build-request 'openai-responses "gpt-x" "sys" #() "bash" thinking: th))))
     (check-equal "an openai level is sent as it is, off as none, and default not at all"

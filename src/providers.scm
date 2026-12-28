@@ -56,7 +56,7 @@
 (define *codex-tool-namespace* "shell")
 
 ;;; Strictly 1 tool definition (the singular shell tool)
-(define (prov-tool-schema proto shell-name)
+(define (prov-tool-schema proto shell-name #!optional (default-timeout-s 120))
   (let ((desc (string-append "Execute a command via " shell-name " in the working directory."))
         (schema `(("type" . "object")
                   ("properties"
@@ -65,7 +65,8 @@
                       ("timeout_s" . (("type" . "integer")
                                       ("minimum" . 1)
                                       ("maximum" . 86400)
-                                      ("description" . "Optional timeout in seconds (default 120)")))))
+                                      ("description" . ,(string-append "Optional timeout in seconds (default "
+                                                                       (number->string default-timeout-s) ")"))))))
                   ("required" . #("command")))))
     (case proto
       ((anthropic)
@@ -119,9 +120,10 @@
 ;;; Build JSON request payload for the active provider protocol.
 ;;; items-vec: vector of provider-native message/input objects.
 (define (prov-build-request proto model system-prompt items-vec shell-name
-                            #!key (provider #f) (thinking "default") (session-id #f) (no-tools? #f))
+                            #!key (provider #f) (thinking "default") (session-id #f) (no-tools? #f)
+                                 (default-timeout-s 120))
   (let ((th (if (string? thinking) thinking "default"))
-        (tools (if no-tools? #() (vector (prov-tool-schema proto shell-name))))
+        (tools (if no-tools? #() (vector (prov-tool-schema proto shell-name default-timeout-s))))
         ;; Calls with the same key go to the server that has the last one in its cache
         (cache-key (if session-id `(("prompt_cache_key" . ,(session-uuid session-id))) '()))
         ;; Anthropic caches only what it is told to

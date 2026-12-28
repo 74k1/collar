@@ -442,7 +442,8 @@
                                           (ss-items-vec ss) (ss-shell-name ss)
                                           provider: (ss-provider ss)
                                           thinking: (ss-thinking ss)
-                                          session-id: (session-id ss))))
+                                          session-id: (session-id ss)
+                                          default-timeout-s: (cfg-default-timeout-s (ts-cfg ts)))))
             (let ((ps (handle-exceptions exn
                         (begin
                           (tui-append-item! ts (vector 'notice (string-append "Request error: " (condition->message exn)) #t))
