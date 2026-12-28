@@ -121,7 +121,7 @@
   (progress-state     ts-progress-state     ts-progress-state-set!)
   (pointer?           ts-pointer?           ts-pointer?-set!)
   (question           ts-question           ts-question-set!)     ;; #f | #(prompt fifo req typed index options scroll)
-  (askpass            ts-askpass            ts-askpass-set!)      ;; #f | #(prompt fifo req typed scroll cmd)
+  (askpass            ts-askpass            ts-askpass-set!)      ;; #f | #(prompt fifo req typed scroll cmd open?); scroll #f: at the row that asks
   (ephemeral-secrets  ts-ephemeral-secrets  ts-ephemeral-secrets-set!) ;; (("password" . val) ...) for active cmd only
   (egress-gate        ts-egress-gate        ts-egress-gate-set!)  ;; #f | #(findings results edit-st mode)
   (egress-allowed     ts-egress-allowed     ts-egress-allowed-set!) ;; list of raw secret strings allowed this session
@@ -915,7 +915,7 @@
        (let ((dir (if (= low 0) -1 1)))
          (if (and (>= y vp-h) (or (ts-askpass ts) (ts-secret ts)))
              (let ((ask (or (ts-askpass ts) (ts-secret ts))))
-               (vector-set! ask 4 (max 0 (+ (vector-ref ask 4) (* dir 3))))
+               (vector-set! ask 4 (max 0 (+ (or (vector-ref ask 4) 0) (* dir 3))))
                (ts-dirty?-set! ts #t))
              (tui-scroll-by! ts (* dir (if alt? 15 3))))))
       ;; Active scrollbar drag
@@ -931,6 +931,8 @@
                (ts-scroll-top-set! ts new-st)
                (ts-follow-end?-set! ts (>= new-st max-st))
                (ts-dirty?-set! ts #t)))))
+      ((and (ts-askpass ts) (>= y vp-h) (not release?) (not motion?) (= low 0))
+       (tui-toggle-askpass! ts))
       ;; Hover / press on scrollbar column
       ((and sb (= x (- cols 1)) (>= y 0) (< y vp-h) (not (ts-sel-press? ts)))
        (ts-sb-hover?-set! ts #t)
@@ -1198,10 +1200,14 @@
      (case key
        ((up down page-up page-down)
         (let* ((ask (or (ts-askpass ts) (ts-secret ts)))
-               (step (if (memq key '(page-up page-down)) (credential-page-size (ts-rows ts)) 1))
+               (page (if (and (ts-askpass ts) (not (vector-ref ask 6)))
+                         *askpass-shut-rows*
+                         (credential-page-size (ts-rows ts))))
+               (step (if (memq key '(page-up page-down)) page 1))
                (delta (if (memq key '(up page-up)) (- step) step)))
-          (vector-set! ask 4 (max 0 (+ (vector-ref ask 4) delta)))
+          (vector-set! ask 4 (max 0 (+ (or (vector-ref ask 4) 0) delta)))
           (ts-dirty?-set! ts #t)))
+       ((ctrl-o) (when (ts-askpass ts) (tui-toggle-askpass! ts)))
        (else (if (ts-askpass ts) (tui-handle-askpass-key! ts key) (tui-handle-secret-key! ts key)))))
     ((ts-question ts) (tui-handle-question-key! ts key))
     ((ts-egress-gate ts)

@@ -677,7 +677,7 @@
                          ;; If two commands run, either may be the one that asks.
                          (cmd (str-join (map (lambda (sj) (string-append "$ " (credential-text (sj-command sj)))) commands)
                                         "\n")))
-                    (ts-askpass-set! ts (vector (if (string=? prompt "") "Password:" prompt) fifo path "" 0 cmd))
+                    (ts-askpass-set! ts (vector (if (string=? prompt "") "Password:" prompt) fifo path "" #f cmd #f))
                     (tui-emit-progress! ts 'paused)
                     (tui-alert! ts (string-append (tui-project-name) ": needs your password")
                                 (one-line-summary cmd 160))
@@ -778,6 +778,22 @@
 (define (credential-page-size rows)
   (max 1 (- rows 7)))
 
+(define *askpass-shut-rows* 5)     ; of the command, until you open the prompt
+
+;; The first row that can be what asks for the password, or #f.
+(define (asking-row rows)
+  (any (lambda (word)
+         (let loop ((rs rows) (i 0))
+           (and (pair? rs)
+                (if (str-contains? (car rs) word) i (loop (cdr rs) (+ i 1))))))
+       '("sudo -A" "sudo" "askpass" "ssh")))
+
+(define (tui-toggle-askpass! ts)
+  (let ((ap (ts-askpass ts)))
+    (vector-set! ap 6 (not (vector-ref ap 6)))
+    (vector-set! ap 4 #f)
+    (ts-dirty?-set! ts #t)))
+
 (define (credential-render ts width rows)
   (let* ((ap (ts-askpass ts))
          (ask (or ap (ts-secret ts)))
@@ -786,13 +802,19 @@
                  (if (string=? text "") '()
                      (map (lambda (line) (string-append "   " (theme-fg slot line)))
                           (wrap-text-with-ansi text inner)))))
-         (details (if ap
-                      (append (wrap (vector-ref ap 5) 'text) (wrap (vector-ref ap 0) 'strong))
-                      (wrap (vector-ref ask 1) 'muted)))
+         (prompt (if ap (wrap (vector-ref ap 0) 'strong) '()))
+         (room (credential-page-size rows))
+         ;; The prompt stays below the command, or scrolls with it if there is no room for both
+         (stays? (< (length prompt) room))
+         (details (append (if ap (wrap (vector-ref ap 5) 'text) (wrap (vector-ref ask 1) 'muted))
+                          (if stays? '() prompt)))
          (total (length details))
-         (page (credential-page-size rows))
+         (full (if stays? (- room (length prompt)) room))
+         (folds? (and ap (> (min total full) *askpass-shut-rows*)))
+         (open? (and ap (vector-ref ap 6)))
+         (page (if (and folds? (not open?)) *askpass-shut-rows* full))
          (last-top (max 0 (- total page)))
-         (top (min last-top (vector-ref ask 4)))
+         (top (min last-top (or (vector-ref ask 4) (and stays? (asking-row details)) last-top)))
          (dim (lambda (s) (theme-fg 'dim s)))
          (typed (vector-ref ask 3))
          (dots (let loop ((i 0) (n 0))
@@ -806,10 +828,15 @@
                                          (number->string total) ") · ")
                           ""))
          (lines (append
-                 (list (string-append "   "
-                                      (if ap (theme-fg 'warning (theme-bold "Password prompt"))
-                                          (string-append (dim "Secret · ") (theme-fg 'strong (vector-ref ask 0))))))
+                 (list (if ap
+                           (string-append (if folds? (gutter (if open? 'open 'shut)) (gutter-pad))
+                                          (theme-fg 'warning (theme-bold "Password prompt"))
+                                          (cond ((not folds?) "")
+                                                (open? (dim " · ^O show less"))
+                                                (else (dim " · ^O show the whole command"))))
+                           (string-append "   " (dim "Secret · ") (theme-fg 'strong (vector-ref ask 0)))))
                  (take (drop details top) page)
+                 (if stays? prompt '())
                  (if (>= rows 8)
                      (list (string-append "   " (dim (if ap "Sent once, never stored." "Stored for later commands."))))
                      '())

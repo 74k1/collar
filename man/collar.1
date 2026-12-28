@@ -442,6 +442,11 @@ Request a one-shot password from the fullscreen interface through a mode 0600
 FIFO inside the session directory and write it to standard output.
 The password never touches disk, is redacted from command output if echoed, and
 is wiped from memory when the command finishes.
+Of a long command the interface shows five rows, from the first one that names
+.Cm sudo
+or
+.Cm ssh .
+Press Ctrl+O or click the prompt to see the whole command.
 In interactive sessions
 .Ev SUDO_ASKPASS ,
 .Ev SSH_ASKPASS ,

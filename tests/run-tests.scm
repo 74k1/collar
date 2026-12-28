@@ -2231,9 +2231,37 @@
     (tui-handle-key! ts 'page-up)
     (check-equal "scrolling back up returns to the top" (vector-ref (ts-secret ts) 4) 0)
     (ts-secret-set! ts #f)
-    (ts-askpass-set! ts (vector "[sudo] password for rastim:" "/nonexistent" "/nonexistent" "" 0 cmd))
+    (ts-askpass-set! ts (vector "[sudo] password for rastim:" "/nonexistent" "/nonexistent" "" #f cmd #f))
     (check-true "the command that asks for a password is wrapped, not cut"
                 (str-contains? (joined (credential-render ts 60 30)) cmd))
+    ;; A long command is shut at the row that asks; the password prompt is always there
+    (let* ((numbered (lambda (from n)
+                        (let loop ((i (+ from n -1)) (acc '()))
+                          (if (< i from) acc (loop (- i 1) (cons (string-append "echo line" (number->string i)) acc))))))
+           (long (str-join (append (numbered 100 40) '("sudo -A bash apply.sh") (numbered 200 8)) "\n"))
+           (shown (lambda () (map (lambda (r) (str-trim (strip-terminal-sequences r))) (credential-render ts 80 40))))
+           (shut '("+ Password prompt · ^O show the whole command"
+                   "sudo -A bash apply.sh" "echo line200" "echo line201" "echo line202" "echo line203"
+                   "[sudo] password for tim:"))
+           (shut? (lambda () (let ((rs (member (car shut) (shown)))) (and rs (equal? (take rs 7) shut))))))
+      (ts-askpass-set! ts (vector "[sudo] password for tim:" "/nonexistent" "/nonexistent" "" #f long #f))
+      (check-true "a long command is shut at the row that asks, above the password prompt" (shut?))
+      (tui-handle-key! ts 'up)
+      (check-true "it scrolls while shut" (and (member "echo line139" (shown)) (not (member "echo line203" (shown)))))
+      (tui-handle-key! ts "p")
+      (tui-handle-key! ts 'ctrl-o)
+      (check-true "ctrl+o opens it and keeps what was typed"
+                  (let ((rs (shown)))
+                    (and (member "- Password prompt · ^O show less" rs) (member "echo line120" rs)
+                         (member "echo line207" rs) (member "[sudo] password for tim:" rs)
+                         (string=? (vector-ref (ts-askpass ts) 3) "p"))))
+      (ts-rows-set! ts 40)
+      (tui-handle-mouse! ts 0 5 (tui-viewport-height ts) #f)
+      (tui-handle-mouse! ts 0 5 (tui-viewport-height ts) #t)
+      (check-true "a click on it shuts it again, at the row that asks" (shut?))
+      (vector-set! (ts-askpass ts) 5 (str-join (numbered 100 40) "\n"))
+      (vector-set! (ts-askpass ts) 4 #f)
+      (check-true "a command that names neither sudo nor ssh shows its end" (and (member "echo line139" (shown)) #t)))
     ;; Request files from children must be bounded regular files, never symlinks
     (let* ((req-dir (make-pathname *test-tmp* "req-bounds"))
            (ok-file (make-pathname req-dir "ok"))
