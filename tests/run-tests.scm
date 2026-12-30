@@ -1428,6 +1428,31 @@
              (check-true "Gemini sends the second shell result with the first"
                          (str-prefix? "second" (json-alist-ref (json-alist-ref (cadr answers) "response") "output")))))))
 
+      (run-with-mock
+       18934 "edit-file" 3
+       (lambda (cap)
+         (let* ((here (current-directory))
+                (work (make-pathname tmp "task"))
+                (argv (list (make-pathname here collar-bin) "-p" "edit notes.txt" "--json"
+                            "--shell" "bash" "--provider" "anthropic" "--base-url" "http://127.0.0.1:18934"
+                            "--session" (make-pathname tmp "sess-task"))))
+           (mkdir-p-mode! work #o700)
+           (let* ((res (dynamic-wind
+                         (lambda () (change-directory work))
+                         (lambda () (capture-cmd argv '(("ANTHROPIC_API_KEY" . "test-key"))))
+                         (lambda () (change-directory here))))
+                  (events (map json-parse (str-split-lines (str-trim (cdr res))))))
+             (check-equal "a failed shell command need not fail the run" (car res) 0)
+             (check-equal "one JSON record per command and one for the answer"
+                          (map (lambda (e) (json-alist-ref e "type")) events) '("sh" "sh" "done"))
+             (check-equal "the first command succeeded" (json-alist-ref (car events) "exit") 0)
+             (check-true "the second command failed" (positive? (json-alist-ref (cadr events) "exit")))
+             (check-equal "the final record includes usage from all three turns"
+                          (map (lambda (k) (json-alist-ref (last events) k)) '("text" "turns" "in" "cached" "out"))
+                          '("EDITED" 3 400 80 85))
+             (check-equal "the second edit is on disk" (read-file-string (make-pathname work "notes.txt"))
+                          "one\n2\nthree\n")))))
+
       ;; 8a. Freehand transcript edit adoption + strictly 1 tool on wire
       (run-with-mock
        18921 "freehand-edit" 4
