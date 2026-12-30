@@ -4,7 +4,7 @@
 
 ## Architecture & Module Layout
 
-All modules are whole-program `include`d from [src/main.scm](src/main.scm) into a single static native ELF binary (`csc -block -inline -specialize -d0 -no-trace`, linked `-static-pie`; do not add `-O3`, see [Makefile](Makefile)):
+The program and tests share the include order in [src/collar.scm](src/collar.scm). The build compiles [src/main.scm](src/main.scm) into a single static native ELF binary (`csc -block -inline -specialize -d0 -no-trace`, linked `-static-pie`; do not add `-O3`, see [Makefile](Makefile)):
 
 - `src/sys.scm` — Audited POSIX/TTY/poll(2)/process-group/`SIGWINCH`/wcwidth/SHA-256/loopback-socket/FIFO/Landlock C FFI, the detached-job supervisor, and async-signal-safe VT restoration.
 - `src/bytes.h` — Text kept outside the Scheme heap: the encoded transcript, JSON strings, terminal-safe text, and the offset index of `tree.jsonl`.

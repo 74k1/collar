@@ -42,37 +42,7 @@ LDLIBS := $(CHICKEN_A) -lm
 endif
 endif
 
-SRCS := \
-	src/sys.scm \
-	src/text.scm \
-	src/voice.scm \
-	src/config.scm \
-	src/auth.scm \
-	src/prices.scm \
-	src/spinners.scm \
-	src/render.scm \
-	src/providers.scm \
-	src/gemini.scm \
-	src/jobs.scm \
-	src/usage.scm \
-	src/changes.scm \
-	src/images.scm \
-	src/secret.scm \
-	src/agent.scm \
-	src/goal.scm \
-	src/vt.scm \
-	src/drawings.scm \
-	src/transcript.scm \
-	src/editor.scm \
-	src/vim.scm \
-	src/completion.scm \
-	src/panels.scm \
-	src/find.scm \
-	src/settings.scm \
-	src/commands.scm \
-	src/tui.scm \
-	src/rpc.scm \
-	src/main.scm
+SRCS := $(wildcard src/*.scm src/*.h)
 
 PREFIX ?= /usr/local
 
@@ -87,7 +57,7 @@ $(BUILD_DIR)/collar-ws: src/ws.c
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LDFLAGS) -lcurl -o $@
 
-$(BUILD_DIR)/collar: $(SRCS) Makefile VERSION src/bytes.h src/spinners_data.h src/syntax.h src/voice.h
+$(BUILD_DIR)/collar: $(SRCS) Makefile VERSION
 	@mkdir -p $(BUILD_DIR)
 	$(CSC) $(CSC_FLAGS) -c src/main.scm -o $@.o
 	$(LINK) $@.o $(LDLIBS) -o $@
