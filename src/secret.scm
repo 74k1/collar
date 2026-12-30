@@ -86,7 +86,9 @@
   (fprintf (current-error-port) "collar: secret: ~A\n" msg)
   status)
 
-;; collar secret [-f] [-t seconds] NAME [why ...]
+(define *secret-usage* "usage: collar secret [-f] [-t seconds] NAME [why]")
+(define *ask-usage* "usage: collar ask [-t seconds] question ['label: description' ...]")
+
 ;; Exit 0 once the value is stored (or already was, without -f), 1 if you refused or
 ;; no answer came in time, 2 if it was misused.
 (define (secret-main args)
@@ -96,8 +98,12 @@
       ((and (pair? xs) (pair? (cdr xs)) (string=? (car xs) "-t"))
        (let ((s (string->number (cadr xs))))
          (if (and s (exact? s) (> s 0)) (parse (cddr xs) again? s) (secret-fail 2 "-t takes a number of seconds"))))
-      ((null? xs)
-       (secret-fail 2 "usage: collar secret [-f] [-t seconds] NAME [why]"))
+      ((null? xs) (secret-fail 2 *secret-usage*))
+      ((member (car xs) '("-h" "--help"))
+       (print *secret-usage*)
+       (print "Ask for a masked value. Later commands receive it as $NAME.")
+       (print "Use -f to replace a stored value. The default timeout is 300 seconds.")
+       0)
       ((not (secret-allowed-name? (car xs)))
        (secret-fail 2 (string-append "not a name a secret can have: " (car xs))))
       (else
@@ -198,8 +204,13 @@
     (cond
       ((not (and (integer? limit) (exact? limit) (<= 1 limit 3600)))
        (fail 2 "-t takes 1 to 3600 seconds"))
+      ((and (not password?) (pair? xs) (member (car xs) '("-h" "--help")))
+       (print *ask-usage*)
+       (print "Give up to nine options. The selected label or written answer goes to stdout.")
+       (print "The default timeout is 300 seconds. For credentials, use collar secret.")
+       0)
       ((> (+ (string-length prompt) 1) *ask-request-limit*) (fail 2 "prompt is too long"))
-      ((not (or password? (question-options xs))) (fail 2 "usage: collar ask question ['label: description' ...]"))
+      ((not (or password? (question-options xs))) (fail 2 *ask-usage*))
       ((not session) (fail 1 "not inside a collar session"))
       ((not (equal? (get-environment-variable "COLLAR_UI") "1")) (fail 1 "requires the fullscreen interface"))
       (else

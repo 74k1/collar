@@ -3875,6 +3875,17 @@
                       (not (directory-exists? (string-append "/proc/" (number->string (sj-pid sj))))))))
     (set-environment-variable! "COLLAR_SESSION" session)
     (set-environment-variable! "COLLAR_UI" "0")
+    (for-each
+     (lambda (flag)
+       (check-true "ask help prints usage without a prompt"
+                   (str-prefix? "usage: collar ask "
+                     (with-output-to-string
+                       (lambda () (check-equal "ask help succeeds" (prompt-main "ask" (list flag)) 0)))))
+       (check-true "secret help prints usage without a prompt"
+                   (str-prefix? "usage: collar secret "
+                     (with-output-to-string
+                       (lambda () (check-equal "secret help succeeds" (secret-main (list flag)) 0))))))
+     '("-h" "--help"))
     (check-equal "a secret that is stored needs no asking" (secret-main '("TOKEN")) 0)
     (check-equal "without the fullscreen interface there is no one to ask" (secret-main '("OTHER")) 1)
     (check-equal "a name that may not be a secret is refused" (secret-main '("PATH")) 2)
