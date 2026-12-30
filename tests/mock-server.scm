@@ -1,6 +1,6 @@
 ;;;; mock-server.scm — Deterministic local HTTP/SSE mock LLM server in pure CHICKEN 5.
 ;;;;
-;;;; Supports Anthropic Messages (/v1/messages), OpenAI Chat (/chat/completions),
+;;;; Supports Gemini, Anthropic Messages (/v1/messages), OpenAI Chat (/chat/completions),
 ;;;; and OpenAI Responses (/responses) scripted via a simple scenario mode:
 ;;;;   mock-server <port> <scenario> <capture-dir>
 ;;;;
@@ -166,6 +166,15 @@
            (send-sse-response out (openai-chat-text-events "SERVED"))))
       ((string=? scenario "empty-answer")
        (send-sse-response out (openai-chat-text-events "")))
+      ((string=? scenario "gemini-call")
+       (let ((part (if (= turn-num 1)
+                       '(("functionCall" . (("name" . "bash") ("id" . "c1")
+                                            ("args" . (("command" . "test -z \"$GEMINI_API_KEY\" && echo key-absent")))))
+                         ("thoughtSignature" . "YWJj"))
+                       '(("text" . "DONE")))))
+         (send-sse-response out
+           (list `(("candidates" . ,(vector `(("content" . (("role" . "model") ("parts" . ,(vector part))))
+                                              ("finishReason" . "STOP")))))))))
       ((string=? scenario "freehand-edit")
        (if (= turn-num 1)
            (let ((cmd (string-append

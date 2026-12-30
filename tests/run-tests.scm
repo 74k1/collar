@@ -1353,6 +1353,27 @@
                             (list (ss-total-in ss) (ss-total-out ss) (ss-turn-count ss) (ss-context-tokens ss))
                             '(320 50 0 0)))))))
 
+      (run-with-mock
+       18933 "gemini-call" 2
+       (lambda (cap)
+         (let ((res (capture-cmd
+                     (list collar-bin "-p" "check" "--shell" "bash" "--provider" "gemini" "--model" "gemini-test"
+                           "--base-url" "http://127.0.0.1:18933" "--session" (make-pathname tmp "sess-gemini"))
+                     '(("GEMINI_API_KEY" . "test-key")))))
+           (check-equal "Gemini completes the second turn" (car res) 0)
+           (check-true "Gemini prints the answer" (str-contains? (cdr res) "DONE"))
+           (let* ((meta (json-parse (read-file-string (make-pathname cap "meta-2.json"))))
+                  (req (json-parse (read-file-string (make-pathname cap "req-2.json"))))
+                  (items (json-alist-ref req "contents"))
+                  (answer (car (gemini-functions (vector-ref items 2) "functionResponse"))))
+             (check-equal "Gemini endpoint" (json-alist-ref meta "path") "/models/gemini-test:streamGenerateContent?alt=sse")
+             (check-equal "Gemini authenticates by header" (json-alist-ref (json-alist-ref meta "headers") "x-goog-api-key") "test-key")
+             (check-equal "Gemini sends the signature back with the call"
+                          (json-alist-ref (vector-ref (json-alist-ref (vector-ref items 1) "parts") 0) "thoughtSignature") "YWJj")
+             (check-equal "Gemini returns an explicit ID" (json-alist-ref answer "id") "c1")
+             (check-true "the shell does not inherit the Gemini key"
+                         (str-prefix? "key-absent" (json-alist-ref (json-alist-ref answer "response") "output")))))))
+
       ;; 8a. Freehand transcript edit adoption + strictly 1 tool on wire
       (run-with-mock
        18921 "freehand-edit" 4
