@@ -221,7 +221,8 @@
                      tool-blocks http-status stop-reason
                      in-tok cached-tok out-tok
                      on-text on-thinking done?
-                     relay-wfd thinking-blocks claude-state error cost retry-after)
+                     relay-wfd thinking-blocks claude-state error cost retry-after
+                     last-data idle-ms interrupted? request)
   prov-stream?
   (proto           ps-proto)
   (pid             ps-pid)
@@ -256,7 +257,11 @@
   (error           ps-error           ps-error-set!)
   (cost            ps-cost            ps-cost-set!)
   ;; #f or the seconds the provider asks to be left alone
-  (retry-after     ps-retry-after     ps-retry-after-set!))
+  (retry-after     ps-retry-after     ps-retry-after-set!)
+  (last-data       ps-last-data       ps-last-data-set!)
+  (idle-ms         ps-idle-ms         ps-idle-ms-set!)
+  (interrupted?    ps-interrupted?    ps-interrupted?-set!)
+  (request         ps-request         ps-request-set!))
 
 (define (make-prov-stream proto pid fd req-path cfg-path relay-pid extra-files
                           line-buf raw-acc text-acc thinking-acc
@@ -269,7 +274,7 @@
                      tool-blocks http-status stop-reason
                      in-tok cached-tok out-tok
                      on-text on-thinking done?
-                     relay-wfd thinking-blocks claude-state #f #f #f))
+                     relay-wfd thinking-blocks claude-state #f #f #f (now-ms) #f #f #f))
 
 (define *claude-usage-credits-error*
   "Claude Code billing: the plan limit is used up and the request drew from usage credits. Collar aborted it and does not spend usage credits.")
@@ -719,9 +724,12 @@
       (unless (zero? (vector-length items)) (out-add! ",")))
     (write-items-atomic! path (out-take! start) "]}" #o600)))
 
+;; Chat endpoints that explicitly refused stream_options in this process.
+(define *no-stream-options* '())
+
 ;; Spawn non-blocking streaming request (curl SSE or Claude Code CLI).
 (define (prov-start-stream! proto base-url api-key req-obj work-dir
-                            #!key (on-text #f) (on-thinking #f) (extra-headers '()))
+                            #!key (on-text #f) (on-thinking #f) (extra-headers '()) (idle-s 300))
   (prices-refresh!)
   (mkdir-p-mode! work-dir #o700)
   (if (eq? proto 'claude-code)
@@ -732,6 +740,9 @@
              (req-path (make-pathname work-dir (string-append "req-" tag ".json")))
              (cfg-path (make-pathname work-dir (string-append "hdr-" tag ".cfg")))
              (url (prov-endpoint-url proto base-url))
+             (req-obj (if (and (eq? proto 'openai-chat) (member url *no-stream-options*))
+                          (filter (lambda (p) (not (equal? (car p) "stream_options"))) req-obj)
+                          req-obj))
              (auth-hdr
               (case proto
                 ((anthropic)
@@ -769,7 +780,6 @@
         (let ((proc (proc-spawn
                      (list curl-bin "-sS" "-N" "--no-buffer"
                            "--connect-timeout" "30"
-                           "--speed-limit" "1" "--speed-time" "900"
                            "-X" "POST"
                            "-K" cfg-path
                            "--data-binary" (string-append "@" req-path))
@@ -779,11 +789,13 @@
                 (when (file-exists? req-path) (delete-file req-path))
                 (when (file-exists? cfg-path) (delete-file cfg-path))
                 (error "prov-start-stream!: failed to spawn curl"))
-              (make-prov-stream proto (vector-ref proc 0) (vector-ref proc 1)
-                                req-path cfg-path -1 '()
-                                "" '() '() '() '() 0 #f
-                                0 0 0
-                                on-text on-thinking #f))))))
+              (let ((ps (make-prov-stream proto (vector-ref proc 0) (vector-ref proc 1)
+                                          req-path cfg-path -1 '()
+                                          "" '() '() '() '() 0 #f
+                                          0 0 0 on-text on-thinking #f)))
+                (ps-idle-ms-set! ps (* idle-s 1000))
+                (ps-request-set! ps req-obj)
+                ps))))))
 
 ;;; Tool-block helper inside stream state
 (define (ps-ensure-tool-block! ps key id name)
@@ -944,6 +956,8 @@
                                      (and (json-object? m) (json-alist-ref m "usage" #f)))))
     (cond
       ((string=? t "message_start") #f)
+      ((and (not cc?) (string=? t "message_stop") (not (ps-stop-reason ps)))
+       (ps-stop-reason-set! ps "message_stop"))
       ((string=? t "content_block_start")
        (let* ((idx (json-alist-ref obj "index" 0))
               (cb (json-alist-ref obj "content_block" '()))
@@ -1073,6 +1087,7 @@
 (define (ps-finish-responses! ps resp status)
   (let ((u (json-alist-ref resp "usage" #f)))
     (cond
+      ((equal? status "response.completed") (ps-stop-reason-set! ps status))
       ((member status '("response.failed" "failed"))
        (ps-stop-reason-set! ps "response.failed")
        (let ((msg (json-alist-ref (json-alist-ref resp "error" #f) "message" #f)))
@@ -1231,12 +1246,17 @@
                   (after (and (pair? words) (pair? (cdr words)) (string->number (cadr words)))))
              (when code (ps-http-status-set! ps code))
              (when (and (exact-integer? after) (>= after 0)) (ps-retry-after-set! ps after))))
-          ((str-prefix? "event:" line) #f)
+          ((or (str-prefix? "event:" line) (str-prefix? ":" line)) #f)
           ((str-prefix? "data:" line)
            (let ((payload (str-trim (substring line 5))))
+             (when (and (string=? payload "[DONE]") (eq? (ps-proto ps) 'openai-chat)
+                        (not (ps-stop-reason ps)))
+               (ps-stop-reason-set! ps "[DONE]"))
              (unless (or (string=? payload "") (string=? payload "[DONE]"))
                (let ((obj (json-parse-safe payload)))
                  (when (and obj (json-object? obj))
+                   (unless (member (json-alist-ref obj "type" #f) '("ping" "keepalive"))
+                     (ps-last-data-set! ps (now-ms)))
                    (case (ps-proto ps)
                      ((anthropic)              (ps-handle-anthropic-json! ps obj))
                      ((openai-responses codex) (ps-handle-openai-responses-json! ps obj))
@@ -1271,10 +1291,7 @@
                      ((string=? bt "tool_use")
                       (ps-ensure-tool-block! ps i (json-alist-ref b "id" "") (json-alist-ref b "name" ""))
                       (ps-append-tool-args! ps i (json->string (json-alist-ref b "input" '()))))))))
-             (when (json-object? u)
-               (ps-in-tok-set! ps (json-alist-ref u "input_tokens" 0))
-               (ps-cached-tok-set! ps (json-alist-ref u "cache_read_input_tokens" 0))
-               (ps-out-tok-set! ps (json-alist-ref u "output_tokens" 0)))))
+             (ps-apply-anthropic-usage! ps u)))
           ((openai-responses codex)
            (ps-finish-responses! ps obj (json-alist-ref obj "status" #f))
            (let ((output (json-alist-ref obj "output" #())))
@@ -1294,16 +1311,24 @@
                       (ps-append-tool-args! ps i (json-alist-ref it "arguments" "{}")))))))))
           (else
            (ps-handle-openai-chat-json! ps obj)))
+        (unless (ps-stop-reason ps) (ps-stop-reason-set! ps "json"))
         (ps-note-error! ps obj)))))
+
+(define (ps-interrupt! ps message)
+  (ps-interrupted?-set! ps #t)
+  (ps-error-set! ps message))
 
 ;; Drain available bytes from curl/claude pipe. Returns #t when stream finished (EOF).
 (define (prov-pump! ps)
-  (if (ps-done? ps)
-      #t
-      (let loop ()
-        (if (or (ps-done? ps) (sys-term-signal))
-            (ps-done? ps)
-            (let ((chunk (fd-read-nb (ps-fd ps) 16384)))
+  (let loop ()
+    (cond
+      ((or (ps-done? ps) (sys-term-signal)) (ps-done? ps))
+      ((and (ps-idle-ms ps) (>= (- (now-ms) (ps-last-data ps)) (ps-idle-ms ps)))
+       (ps-interrupt! ps "Provider stream timed out waiting for data.")
+       (prov-abort! ps)
+       #t)
+      (else
+       (let ((chunk (fd-read-nb (ps-fd ps) 16384)))
           (cond
             ((not chunk)
              ;; EOF
@@ -1315,6 +1340,11 @@
              (proc-reap! (ps-pid ps))
              (prov-cleanup-files! ps)
              (ps-finalize-non-sse! ps)
+             ;; Never run a command assembled from a truncated response.
+             (when (and (ps-idle-ms ps) (not (ps-stop-reason ps))
+                        (or (<= 200 (ps-http-status ps) 299) (pair? (ps-tool-blocks ps))
+                            (pair? (ps-text-acc ps))))
+               (ps-interrupt! ps "Provider stream ended before the response was complete."))
              (ps-done?-set! ps #t)
              #t)
             ((string=? chunk "")
@@ -1346,6 +1376,7 @@
          (text (string-concat-rev (ps-text-acc ps)))
          (raw (str-join (reverse (ps-raw-acc ps)) "\n"))
          (err (cond
+                ((ps-interrupted? ps) (ps-error ps))
                 ((and cs (cs-error cs))
                  (cs-error cs))
                 ((and (eq? (ps-proto ps) 'claude-code) cs
@@ -1409,37 +1440,57 @@
       (status          . ,status)
       (error           . ,err)
       (retry-after     . ,(ps-retry-after ps))
+      (interrupted?    . ,(ps-interrupted? ps))
+      (request         . ,(ps-request ps))
       (text            . ,text)
       (thinking        . ,(string-concat-rev (ps-thinking-acc ps)))
       (thinking-blocks . ,tblocks)
       (tool-calls      . ,tcs)
       (usage           . ,(vector (ps-in-tok ps) (ps-cached-tok ps) (ps-out-tok ps) (ps-cost ps))))))
 
-;; A request that the provider could not serve just then is sent again, up to this many times.
-(define *retry-limit* 5)
-;; curl: no address, no connection, a timeout, a broken TLS or HTTP/2 connection, an empty reply
-(define *curl-connection-errors*
-  '("curl: (6)" "curl: (7)" "curl: (16)" "curl: (28)" "curl: (35)" "curl: (52)" "curl: (55)" "curl: (56)" "curl: (92)"))
+;; HTTP errors and broken streams have independent counts but share one wait budget.
+(define-record-type retries
+  (make-retries requests streams connections waited)
+  retries?
+  (requests retry-requests retry-requests-set!)
+  (streams retry-streams retry-streams-set!)
+  (connections retry-connections retry-connections-set!)
+  (waited retry-waited retry-waited-set!))
 
-;; -> the milliseconds to wait before the request is sent again, or #f if that would not help.
-;; attempt: how often it was sent again already.
-(define (prov-retry-wait res attempt)
+(define (prov-retry! cfg state res)
   (let* ((status (cdr (assoc 'status res)))
          (err (cdr (assoc 'error res)))
          (text (if (string? err) (string-downcase err) ""))
-         (asked (let ((p (assoc 'retry-after res))) (and p (cdr p))))
-         (says? (lambda (words) (any (lambda (w) (str-contains? text w)) words))))
-    (and err
-         (< attempt *retry-limit*)
-         (or (memv status '(408 429 500 502 503 504 529))
-             (and (= status 0) (says? *curl-connection-errors*))
-             (and (<= 200 status 299) (says? '("overloaded"))))     ; an error inside the stream
-         (not (says? '("quota" "usage limit" "billing" "credit")))  ; a used-up plan stays used up
-         (or (not asked) (<= asked 60))
-         (* 1000 (if asked (max 1 asked) (expt 2 (+ attempt 1)))))))
+         (asked (sexp-ref res 'retry-after))
+         (says? (lambda (words) (any (lambda (w) (str-contains? text w)) words)))
+         (stream? (or (sexp-ref res 'interrupted?)
+                      (and (<= 200 status 299) (says? '("overloaded")))))
+         (connection? (and (= status 0) (not stream?)
+                           (says? '("curl: (6)" "curl: (7)" "curl: (16)" "curl: (28)" "curl: (35)"
+                                    "curl: (52)" "curl: (55)" "curl: (56)" "curl: (92)"))))
+         (unlimited? (and connection? (cfg-unbounded? cfg)))
+         (limit (cond (unlimited? #f) (stream? (cfg-stream-retries cfg)) (else (cfg-request-retries cfg))))
+         (n (cond (unlimited? (retry-connections state)) (stream? (retry-streams state))
+                  (else (retry-requests state))))
+         (seconds (if asked (max 1 asked) (expt 2 (+ 1 (min 4 n)))))
+         (total (+ (retry-waited state) seconds)))
+    (and err (or stream? connection? (memv status '(408 429 500 502 503 504 529)))
+         (not (says? '("quota" "usage limit" "billing" "credit")))
+         (or (not limit) (< n limit)) (<= seconds 60)
+         (or (not (cfg-retry-budget-s cfg)) (<= total (cfg-retry-budget-s cfg)))
+         (begin
+           (retry-waited-set! state total)
+           (cond (unlimited? (retry-connections-set! state (+ n 1)))
+                 (stream? (retry-streams-set! state (+ n 1)))
+                 (else (retry-requests-set! state (+ n 1))))
+           (cons (* 1000 seconds)
+                 (string-append "trying again in " (number->string seconds) " s ("
+                                (if unlimited? "connection " (if stream? "stream " ""))
+                                (number->string (+ n 1))
+                                (if limit (string-append " of " (number->string limit)) "") ")"))))))
 
 ;; Wait for one complete response in headless mode.
-(define (prov-run-sync! proto base-url api-key req-obj work-dir #!key (extra-headers '()))
+(define (prov-run-sync! cfg proto base-url api-key req-obj work-dir #!key (extra-headers '()))
   (handle-exceptions exn
     `((ok?             . #f)
       (status          . 0)
@@ -1449,7 +1500,7 @@
       (thinking-blocks . ())
       (tool-calls      . ())
       (usage           . #(0 0 0 #f)))
-    (let ((ps (prov-start-stream! proto base-url api-key req-obj work-dir extra-headers: extra-headers))
+    (let ((ps (prov-start-stream! proto base-url api-key req-obj work-dir extra-headers: extra-headers idle-s: (cfg-idle-s cfg)))
           (fds (make-s32vector 1 0))
           (evs (make-s32vector 1 POLLIN))
           (revs (make-s32vector 1 0)))

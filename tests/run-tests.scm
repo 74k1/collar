@@ -1128,7 +1128,9 @@
            (check-true "after the time the provider asked for" (str-contains? (cdr res) "trying again in 1 s (1 of 5)"))
            (check-true "and its answer is the answer" (str-contains? (cdr res) "SERVED")))))
       (let ((wait (lambda (status err after attempt)
-                    (prov-retry-wait `((status . ,status) (error . ,err) (retry-after . ,after)) attempt))))
+                    (let ((r (prov-retry! (load-config '()) (make-retries attempt 0 0 0)
+                                          `((status . ,status) (error . ,err) (retry-after . ,after)))))
+                      (and r (car r))))))
         (check-equal "the waits double" (map (lambda (n) (wait 503 "HTTP 503" #f n)) '(0 1 2 3 4 5))
                      '(2000 4000 8000 16000 32000 #f))
         (check-equal "a refused connection and an overload inside the stream are tried again"
@@ -1137,6 +1139,36 @@
                      (list (wait 200 #f #f 0) (wait 400 "HTTP 400" #f 0) (wait 0 "HTTP 0: curl: (60) SSL" #f 0)
                            (wait 429 "You exceeded your current quota" #f 0) (wait 429 "slow down" 3600 0))
                      '(#f #f #f #f #f)))
+
+      (run-with-mock
+       18932 "no-options" 3
+       (lambda (cap)
+         (let ((res (capture-cmd (list collar-bin "-p" "answer" "--provider" "openai"
+                                       "--base-url" "http://127.0.0.1:18932" "--session" (make-pathname tmp "options"))
+                                 '(("OPENAI_API_KEY" . "test-key")))))
+           (check-true "strip stream_options only after refusal and remember it on a stream retry"
+                       (and (zero? (car res)) (str-contains? (cdr res) "SERVED")
+                            (not (str-contains? (cdr res) "TRUNCATED"))
+                            (str-contains? (read-file-string (make-pathname cap "req-1.json")) "stream_options")
+                            (not (str-contains? (read-file-string (make-pathname cap "req-3.json")) "stream_options")))))))
+      (let* ((cfg (load-config '() '(collar-config-v1
+                                    (settings ("requestMaxRetries" . 1) ("streamMaxRetries" . 1)
+                                              ("unboundedConnectionRetries" . #t) ("retryBudgetS" . 6)
+                                              ("streamIdleTimeoutS" . 2)))))
+             (state (make-retries 0 0 0 0))
+             (busy '((status . 503) (error . "busy")))
+             (offline '((status . 0) (error . "curl: (7)")))
+             (ps (make-prov-stream 'openai-chat -1 -1 #f #f -1 '() "" '() '() '() '() 0 #f 0 0 0 #f #f #f)))
+        (ps-idle-ms-set! ps (* 1000 (cfg-idle-s cfg)))
+        (ps-last-data-set! ps (- (now-ms) 2100))
+        (ps-process-sse-line! ps "data: {\"type\":\"ping\"}")
+        (check-true "pings do not prevent a timeout" (and (prov-pump! ps) (ps-interrupted? ps)))
+        (check-true "independent retry counts share one wait budget"
+                    (and (prov-retry! cfg state busy) (not (prov-retry! cfg state busy))
+                         (prov-retry! cfg state (prov-stream-result ps))
+                         (not (prov-retry! cfg state (prov-stream-result ps)))
+                         (prov-retry! cfg state offline) (not (prov-retry! cfg state offline))
+                         (= (retry-waited state) 6))))
 
       (run-with-mock
        18931 "btw" 2

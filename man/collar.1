@@ -1724,14 +1724,44 @@ Nothing is summarised and nothing is cut: what the model takes from the
 record, and when, is for it to decide with its shell.
 The request is then made again.
 .Pp
-If the provider is overloaded or cannot be reached (HTTP 408, 429, 500, 502, 503,
-504 or 529, or a failed connection),
-.Nm
-sends the request again after 2, 4, 8, 16 and 32 seconds, or after the time the
-provider asks for in
+If a Chat Completions endpoint rejects
+.Li stream_options
+with HTTP 400 or 422, the request is sent once without it.
+Further calls to that endpoint omit it until exit.
+The provider may then omit token counts and cost.
+.Pp
+The following keys in
+.Li settings
+control retries for a model call:
+.Bl -tag -width Ds
+.It Li requestMaxRetries
+Number of retries for connection failures and HTTP 408, 429, 500, 502, 503,
+504 or 529 (0 to 100, default 5).
+The waits are 2, 4, 8, 16 and then 32 seconds, unless the provider specifies
 .Li Retry-After .
-If that time is longer than a minute, or a plan or quota is used up, the run ends
-with the error.
+If the delay exceeds a minute or the plan or quota is used up, the run ends.
+.It Li streamMaxRetries
+Separate retry count for interrupted streams and overload errors in a stream
+(0 to 100, default 5).
+Commands from an interrupted response do not run.
+.It Li unboundedConnectionRetries
+If set to
+.Li #t ,
+retry connection failures without a count limit.
+The default is
+.Li #f .
+HTTP errors and interrupted streams still have count limits.
+.It Li retryBudgetS
+Maximum total scheduled wait in seconds for all retries of one call
+(0 to 86400, default
+.Li #f
+for no limit).
+This includes connection retries but not time spent on requests.
+.It Li streamIdleTimeoutS
+Interrupt an HTTP stream after this many seconds without data
+(1 to 86400, default 300).
+Comments and ping events do not reset the timer.
+.El
 .Pp
 In the fullscreen interface, when the model has replied eight times without a word
 to you, or at least once and two minutes have passed, the line after the meter asks

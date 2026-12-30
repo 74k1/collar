@@ -60,6 +60,7 @@
                     spinner spinner-label voice-style recognizer microphone vocabulary
                     voice-phrase voice-auto-send voice-silence nsfw copy-on-select
                     show-hardware-cursor default-timeout-s
+                    request-retries stream-retries retry-budget-s unbounded? idle-s
                     providers secret-env session-dir print-prompt
                     secrets-loaded? json? resume
                     budget ephemeral? no-tools? leash egress-gate
@@ -84,6 +85,11 @@
   (nsfw                 cfg-nsfw                 cfg-nsfw-set!)
   (copy-on-select       cfg-copy-on-select       cfg-copy-on-select-set!)
   (show-hardware-cursor cfg-show-hardware-cursor cfg-show-hardware-cursor-set!)
+  (request-retries      cfg-request-retries      cfg-request-retries-set!)
+  (stream-retries       cfg-stream-retries       cfg-stream-retries-set!)
+  (retry-budget-s       cfg-retry-budget-s       cfg-retry-budget-s-set!)
+  (unbounded?           cfg-unbounded?           cfg-unbounded?-set!)
+  (idle-s               cfg-idle-s               cfg-idle-s-set!)
   (default-timeout-s    cfg-default-timeout-s    cfg-default-timeout-s-set!)
   (providers            cfg-providers            cfg-providers-set!)
   (secret-env           cfg-secret-env           cfg-secret-env-set!)
@@ -148,6 +154,10 @@
       (let ((p (assoc key alist)))
         (if p (cdr p) default))))
 
+(define (retry-count? v) (and (exact-integer? v) (<= 0 v 100)))
+(define (retry-budget? v) (or (not v) (and (exact-integer? v) (<= 0 v 86400))))
+(define (idle-time? v) (and (exact-integer? v) (<= 1 v 86400)))
+
 ;; What a config form holds that collar does not read: a key it does not know, or a
 ;; value the reader refuses and so ignores. One line each, for the operator.
 (define (config-problems form)
@@ -186,6 +196,9 @@
             ("voiceSilenceS" . ,(int-in 1 15))
             ("copyOnSelect" . ,boolean?) ("showHardwareCursor" . ,boolean?)
             ("defaultTimeoutS" . ,(int-in 1 86400))
+            ("requestMaxRetries" . ,retry-count?) ("streamMaxRetries" . ,retry-count?)
+            ("retryBudgetS" . ,retry-budget?) ("unboundedConnectionRetries" . ,boolean?)
+            ("streamIdleTimeoutS" . ,idle-time?)
             ("budget" . ,parse-positive-number)
             ("leash" . ,valid-leash-mode?) ("egressGate" . ,valid-egress-gate-mode?)
             ("bell" . ,valid-notify-mode?) ("notify" . ,valid-notify-mode?)
@@ -325,6 +338,14 @@
           (let ((to (sexp-ref st "defaultTimeoutS" #f)))
             (when (and (integer? to) (>= to 1) (<= to 86400))
               (cfg-default-timeout-s-set! cfg to)))
+          (let ((set (lambda (key valid? put!)
+                       (let ((p (assoc key st)))
+                         (when (and p (valid? (cdr p))) (put! cfg (cdr p)))))))
+            (set "requestMaxRetries" retry-count? cfg-request-retries-set!)
+            (set "streamMaxRetries" retry-count? cfg-stream-retries-set!)
+            (set "retryBudgetS" retry-budget? cfg-retry-budget-s-set!)
+            (set "unboundedConnectionRetries" boolean? cfg-unbounded?-set!)
+            (set "streamIdleTimeoutS" idle-time? cfg-idle-s-set!))
           (let ((bu (assoc "budget" st)))
             (when bu
               (cfg-budget-set! cfg (if (eq? (cdr bu) #f) #f (parse-positive-number (cdr bu))))))
@@ -484,6 +505,7 @@
               "random" "random" "shuffle" "peel" "auto" #t
               "send tweet" #f 2
               #t #t #f 120
+              5 5 #f #f 300
               '() '() #f #f #f #f #f
               #f #f #f "off" "ask"
               "unfocused" "unfocused" #t #t '() #f #f #f #f #f)))

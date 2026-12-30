@@ -1426,7 +1426,7 @@
                                           (ss-shell-name ss) provider: (ss-provider ss) thinking: (ss-thinking ss)
                                           session-id: (session-id ss) no-tools?: #t))
                  (ps (prov-start-stream! proto (ss-base-url ss) (ss-api-key ss) req (ss-dir ss)
-                                         extra-headers: (ss-extra-headers ss)
+                                         extra-headers: (ss-extra-headers ss) idle-s: (cfg-idle-s (ts-cfg ts))
                                          on-text: (lambda (d) (ts-dirty?-set! ts #t)))))
             (ts-btw-panel-set! ts (vector ps (list (ss-provider ss) (ss-model ss) (ss-thinking ss))
                                           (cons exchange earlier) 0 #t))

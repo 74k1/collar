@@ -135,7 +135,7 @@
   (usage-panel        ts-usage-panel        ts-usage-panel-set!)    ;; #f | (#(provider job rows) ...) while /usage is open
   (btw-panel          ts-btw-panel          ts-btw-panel-set!)     ;; #f | #(stream question origin scroll answer)
   (user-job           ts-user-job           ts-user-job-set!)       ;; #f | #(sj tool-item queue): your ! or !! command
-  (retry              ts-retry              ts-retry-set!)          ;; #f | (times sent again . due-ms) of a request the provider could not serve
+  (retry              ts-retry              ts-retry-set!)          ;; #f | (retries . due-ms)
   (outcome            ts-outcome            ts-outcome-set!))       ;; #f | done | stopped | failed: the last run, until a key or focus
 
 (define (tui-state-new cfg cols rows branch)
@@ -1636,12 +1636,16 @@
         (when done?
           (let* ((res (prov-stream-result ps))
                  (ss (ts-session ts))
-                 (attempt (if (ts-retry ts) (car (ts-retry ts)) 0)))
+                 (state (if (ts-retry ts) (car (ts-retry ts)) (make-retries 0 0 0 0))))
             (ts-retry-set! ts #f)
             (ts-stream-set! ts #f)
             (ts-stream-sync-set! ts #f)
             (session-record-usage! ss res)
             (cond
+              ((session-retry! ss (ts-cfg ts) state res)
+               => (lambda (retry)
+                    (tui-append-item! ts (vector 'notice (cdr retry) #f))
+                    (ts-retry-set! ts (cons state (+ now (car retry))))))
               ;; HTTP 400 rollback on edited transcript
               ((and (not (cdr (assoc 'ok? res)))
                     (= (cdr (assoc 'status res)) 400)
@@ -1661,10 +1665,6 @@
                => (lambda (note)
                     (tui-append-item! ts (vector 'notice note #f))
                     (tui-start-llm-turn! ts)))
-              ((prov-retry-wait res attempt)
-               => (lambda (wait)
-                    (tui-append-item! ts (vector 'notice (retry-note res attempt wait) #f))
-                    (ts-retry-set! ts (cons (+ attempt 1) (+ now wait)))))
               ((not (cdr (assoc 'ok? res)))
                (tui-append-item! ts (vector 'notice (cdr (assoc 'error res)) #t))
                (ts-phase-set! ts 'idle)

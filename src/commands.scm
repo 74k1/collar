@@ -452,7 +452,7 @@
                           #f)
                         (prov-start-stream!
                          (ss-proto ss) (ss-base-url ss) (ss-api-key ss) req (ss-dir ss)
-                         extra-headers: (ss-extra-headers ss)
+                         extra-headers: (ss-extra-headers ss) idle-s: (cfg-idle-s (ts-cfg ts))
                          on-text: (lambda (d)
                                     (tui-run-delta! ts d)
                                     (vector-set! sync 1 #t))
