@@ -169,11 +169,21 @@ A model or base URL from the configuration file or the environment is used
 only with the provider it was given for.
 One of
 .Cm anthropic ,
+.Cm gemini ,
 .Cm openrouter ,
 .Cm openai ,
 .Cm codex ,
 .Cm claude-code ,
 or a provider defined in the configuration file.
+The
+.Cm gemini
+provider uses Google's streaming GenerateContent API and
+.Ev GEMINI_API_KEY .
+Use the model name without the
+.Li models/
+prefix. The default is
+.Li gemini-2.5-flash .
+The transcript keeps signed parts in order, including signatures on shell calls.
 The
 .Cm claude-code
 provider uses a Claude subscription through the
@@ -1364,7 +1374,7 @@ what the model said before it ran a command.
 .El
 .Sh ENVIRONMENT
 .Bl -tag -width "COLLAR_TRANSCRIPT"
-.It Ev ANTHROPIC_API_KEY , OPENROUTER_API_KEY , OPENAI_API_KEY
+.It Ev ANTHROPIC_API_KEY , GEMINI_API_KEY , OPENROUTER_API_KEY , OPENAI_API_KEY
 Credentials for the named provider only.
 For another provider, specify its key in the configuration file.
 .It Ev COLLAR_PROVIDER , COLLAR_MODEL , COLLAR_BASE_URL , COLLAR_THINKING , COLLAR_SHELL , COLLAR_BUDGET , COLLAR_LEASH

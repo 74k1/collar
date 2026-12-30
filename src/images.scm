@@ -77,6 +77,9 @@
   (define (data-url im) (string-append "data:" (car im) ";base64," (cdr im)))
   (list->vector
    (case proto
+     ((gemini)
+      (cons `(("text" . ,text))
+            (map (lambda (im) `(("inlineData" . (("mimeType" . ,(car im)) ("data" . ,(cdr im)))))) images)))
      ((anthropic claude-code)
       (append (map (lambda (im)
                      `(("type" . "image")

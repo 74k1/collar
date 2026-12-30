@@ -650,12 +650,50 @@
         (check-equal (format "strictly 1 tool for ~A/~A" proto sh) (vector-length tools) 1)
         (let* ((t0 (vector-ref tools 0))
                (tname (case proto
+                        ((gemini) (json-alist-ref (vector-ref (json-alist-ref t0 "functionDeclarations") 0) "name"))
                         ((openai-chat) (json-alist-ref (json-alist-ref t0 "function" '()) "name" ""))
                         ((codex) (json-alist-ref (vector-ref (json-alist-ref t0 "tools" #()) 0) "name" ""))
                         (else (json-alist-ref t0 "name" "")))))
           (check-equal (format "tool name ~A/~A" proto sh) tname sh))))
     '("bash" "nu")))
- '(anthropic openai-chat openai-responses codex claude-code))
+ '(gemini anthropic openai-chat openai-responses codex claude-code))
+
+(let* ((ps (make-prov-stream 'gemini -1 -1 #f #f -1 '() "" '() '() '() '() 200 #f 0 0 0 #f #f #f))
+       (req (prov-build-request 'gemini "gemini-test" "sys" #() "bash"))
+       (part '(("functionCall" . (("name" . "bash") ("args" . (("command" . "pwd")))))
+               ("thoughtSignature" . "signature")))
+       (parts (vector '(("thought" . #t) ("text" . "plan")) part)))
+  (ps-request-set! ps req)
+  (ps-process-sse-line! ps (string-append "data: " (json->string
+    `(("candidates" . ,(vector `(("content" . (("parts" . ,parts))))))))))
+  (check-true "a Gemini command needs a complete stream" (not (sexp-ref (prov-stream-result ps) 'ok?)))
+  (ps-process-sse-line! ps "data: {\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":22,\"cachedContentTokenCount\":6,\"candidatesTokenCount\":4,\"thoughtsTokenCount\":5}}")
+  (let* ((res (prov-stream-result ps))
+         (msg (car (assistant-items 'gemini "" (sexp-ref res 'thinking-blocks) (sexp-ref res 'tool-calls))))
+         (response (car (tool-result-items 'gemini '(("call_0" . "here")) "" msg)))
+         (items (vector (user-item 'gemini "where" '(("image/png" . "aQ=="))) msg response))
+         (path (make-pathname *test-tmp* "gemini.json")))
+    (check-true "Gemini stream finished" (sexp-ref res 'ok?))
+    (check-equal "Gemini usage includes thought tokens" (sexp-ref res 'usage) #(22 6 9 #f))
+    (check-equal "unsigned IDs stay off the wire" (gemini-functions response "functionResponse")
+                 '((("name" . "bash") ("response" . (("output" . "here"))))))
+    (check-equal "Gemini call matches by position" (transcript-check-tools 'gemini items #f) items)
+    (prov-write-request! path 'gemini (prov-build-request 'gemini "gemini-test" "sys" items "bash" no-tools?: #t))
+    (let ((body (json-parse-safe (read-file-string path))))
+      (check-equal "Gemini replays the signed part in place" (json-alist-ref (vector-ref (json-alist-ref body "contents") 1) "parts") parts)
+      (check-true "no tools or model in the Gemini no-tools body" (not (or (assoc "tools" body) (assoc "model" body)))))))
+
+(let ((ps (make-prov-stream 'gemini -1 -1 #f #f -1 '() "" '() '() '() '() 200 #f 0 0 0 #f #f #f)))
+  (ps-request-set! ps (prov-build-request 'gemini "gemini-test" "sys" #() "bash" no-tools?: #t))
+  (ps-handle-gemini-json! ps
+    '(("candidates" . #((("finishReason" . "STOP")
+                         ("content" . (("parts" . #((("functionCall" . (("name" . "bash") ("args" . (("command" . "pwd")))))))))))))))
+  (check-true "no Gemini call can run without a declaration" (not (sexp-ref (prov-stream-result ps) 'ok?))))
+
+(check-equal "Gemini lists only models for generation"
+             (map me-id (catalog-parse-output "gemini" 'gemini
+               "{\"models\":[{\"name\":\"models/gemini-test\",\"supportedGenerationMethods\":[\"generateContent\"]},{\"name\":\"models/gemini-embed\"}]}"))
+             '("gemini-test"))
 
 ;; A provider can stop after it has already streamed text or the start of a command.
 (for-each
@@ -4707,12 +4745,12 @@
     ;; Another API gets the commands and what they printed, in its own form
     (let* ((call (lambda (id cmd) (let ((a `(("command" . ,cmd)))) (vector id "bash" a (json->string a)))))
            (said (lambda (proto a b)
-                   (list->vector
-                    (append (list (user-item proto "go" '()))
-                            (assistant-items proto "Looking." '() (list (call a "ls") (call b "pwd")))
-                            (tool-result-items proto `((,a . "x\n[exit 0]") (,b . "/tmp\n[exit 0]")) "\n[harness] turn 1")
-                            (assistant-items proto "Done." '() '())))))
-           (protos '(anthropic openai-responses codex openai-chat)))
+                   (let ((msg (assistant-items proto "Looking." '() (list (call a "ls") (call b "pwd")))))
+                     (list->vector
+                      (append (list (user-item proto "go" '())) msg
+                              (tool-result-items proto `((,a . "x\n[exit 0]") (,b . "/tmp\n[exit 0]")) "\n[harness] turn 1" (car msg))
+                              (assistant-items proto "Done." '() '()))))))
+           (protos '(gemini anthropic openai-responses codex openai-chat)))
       (for-each
        (lambda (from)
          (for-each

@@ -413,7 +413,7 @@
 ;;; Settings: Providers tab
 ;;; ---------------------------------------------------------------------------
 
-(define *builtin-providers* '("anthropic" "openai" "openrouter" "codex" "claude-code"))
+(define *builtin-providers* '("anthropic" "gemini" "openai" "openrouter" "codex" "claude-code"))
 (define *provider-apis* '("openai-chat" "openai-responses" "anthropic"))
 
 ;; The add or edit form: #(field name api base-url key editing error), field 0..3,
@@ -449,6 +449,10 @@
               (lambda (cfg) (if (env-key? "ANTHROPIC_API_KEY") "ANTHROPIC_API_KEY" "no key"))
               (lambda (ts dir) #f)
               "Key from ANTHROPIC_API_KEY, in secretEnv or the environment")
+      (vector "gemini"
+              (lambda (cfg) (if (env-key? "GEMINI_API_KEY") "GEMINI_API_KEY" "no key"))
+              (lambda (ts dir) #f)
+              "Key from GEMINI_API_KEY, in secretEnv or the environment")
       (vector "openai"
               (lambda (cfg) (if (env-key? "OPENAI_API_KEY") "OPENAI_API_KEY" "no key"))
               (lambda (ts dir) #f)

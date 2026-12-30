@@ -293,6 +293,7 @@
 
 (define (proto-schema-family proto)
   (case proto
+    ((gemini)                 'gemini)
     ((anthropic claude-code)  'anthropic)
     ((openai-responses codex) 'responses)
     (else                     'chat)))
@@ -304,9 +305,10 @@
   (let ((out '()) (text '()) (calls '()) (results '()) (n 0))
     (define (emit! its) (set! out (append (reverse its) out)))
     (define (flush!)
-      (let ((made (reverse calls)))
-        (when (or (pair? text) (pair? made))
-          (emit! (assistant-items proto (str-join (reverse text) "\n") '() (map cdr made))))
+      (let* ((made (reverse calls))
+             (asst (if (or (pair? text) (pair? made))
+                       (assistant-items proto (str-join (reverse text) "\n") '() (map cdr made)) '())))
+        (emit! asst)
         (when (pair? made)
           (emit! (tool-result-items
                   proto
@@ -314,7 +316,7 @@
                          (let ((r (assoc (car c) results)))
                            (cons (vector-ref (cdr c) 0) (if r (cdr r) interrupted-result))))
                        made)
-                  "")))
+                  "" (and (pair? asst) (car asst)))))
         (set! text '())
         (set! calls '())
         (set! results '())))
@@ -335,8 +337,9 @@
       (when (assoc id calls)
         (set! results (cons (cons id (tree-item-text body)) results))))
     (for-each
-     (lambda (it)
-       (let ((type (json-alist-ref it "type")) (role (json-alist-ref it "role")) (content (json-alist-ref it "content")))
+     (lambda (native)
+       (let* ((it (gemini-view native))
+              (type (json-alist-ref it "type")) (role (json-alist-ref it "role")) (content (json-alist-ref it "content")))
          (cond
            ((equal? type "function_call")
             (call! (json-alist-ref it "call_id") (json-alist-ref it "name") (json-alist-ref it "arguments" "{}")))
@@ -500,6 +503,11 @@
                (let ((it (vector-ref items i)))
                  (and (json-object? it)
                       (case proto
+                        ((gemini)
+                         (let ((parts (json-alist-ref it "parts")))
+                           (and (member (json-alist-ref it "role") '("user" "model"))
+                                (vector? parts) (positive? (vector-length parts))
+                                (not (any (lambda (p) (not (json-object? p))) (vector->list parts))))))
                         ((anthropic claude-code)
                          (let ((role (json-alist-ref it "role" #f)))
                            (and (string? role)
@@ -894,7 +902,7 @@
 (define (tree-synthesize-from-items proto items-vec)
   (let* ((n (vector-length items-vec))
          (now (now-epoch))
-         (fam (proto-schema-family proto)))
+         (fam (if (eq? proto 'gemini) 'anthropic (proto-schema-family proto))))
     ;; What a Responses model thought and said, which comes before its commands
     (define (assistant-output? it)
       (or (equal? (json-alist-ref it "type" #f) "reasoning")
@@ -903,13 +911,14 @@
     (let loop ((i 0) (parent 0) (next-id 1) (acc '()))
       (if (>= i n)
           (values (reverse acc) parent next-id)
-          (let* ((it (vector-ref items-vec i))
+          (let* ((native (vector-ref items-vec i))
+                 (it (gemini-view native))
                  (role (and (json-object? it) (json-alist-ref it "role" #f)))
                  (type (and (json-object? it) (json-alist-ref it "type" #f)))
                  (content (and (json-object? it) (json-alist-ref it "content" #f))))
             (define (emit! kind label text err? step-items next-i)
               (let ((node (make-tree-node next-id parent kind label text err? #f proto now
-                                          (list->vector step-items) #f)))
+                                          (if (eq? proto 'gemini) (subvector items-vec i next-i) (list->vector step-items)) #f)))
                 (loop next-i next-id (+ next-id 1) (cons node acc))))
             (cond
               ;; Anthropic / Claude Code
@@ -917,12 +926,12 @@
                (let* ((uses (blocks-of content "tool_use"))
                       (cmds (map (lambda (b) (tree-args-cmd (json-alist-ref b "input" '()))) uses))
                       (has-res? (and (< (+ i 1) n)
-                                     (let ((nx (vector-ref items-vec (+ i 1))))
+                                     (let ((nx (gemini-view (vector-ref items-vec (+ i 1)))))
                                        (and (json-object? nx)
                                             (equal? (json-alist-ref nx "role" #f) "user")
                                             (pair? (blocks-of (json-alist-ref nx "content" #f) "tool_result")))))))
                  (if has-res?
-                     (let* ((nx (vector-ref items-vec (+ i 1)))
+                     (let* ((nx (gemini-view (vector-ref items-vec (+ i 1))))
                             (rbs (blocks-of (json-alist-ref nx "content" #f) "tool_result"))
                             (err? (and (any (lambda (b)
                                               (let ((c (json-alist-ref b "content" "")))
@@ -1329,6 +1338,7 @@
 ;; The IDs of the calls in an item, or of the results in it.
 (define (item-call-ids proto it result?)
   (case (proto-schema-family proto)
+    ((gemini) (item-call-ids 'anthropic (gemini-view it) result?))
     ((responses)
      (if (equal? (json-alist-ref it "type") (if result? "function_call_output" "function_call"))
          (list (json-alist-ref it "call_id")) '()))
@@ -1361,7 +1371,7 @@
                   (cons it (if (null? open)
                                out
                                (append (tool-result-items
-                                        proto (map (lambda (id) (cons id interrupted-result)) open) "")
+                                        proto (map (lambda (id) (cons id interrupted-result)) open) "" it)
                                        out)))))))))
 
 ;; An edit can remove the very command that made it. Its result is not in the
@@ -1547,10 +1557,10 @@
 ;; images: ((media-type . base64) ...), carried in the provider's own form.
 (define (user-item proto text images)
   (let* ((responses? (memq proto '(openai-responses codex)))
-         (content (cond ((pair? images) (user-content-with-images proto text images))
+         (content (cond ((or (eq? proto 'gemini) (pair? images)) (user-content-with-images proto text images))
                         (responses? (vector `(("type" . "input_text") ("text" . ,text))))
                         (else text)))
-         (item `(("role" . "user") ("content" . ,content))))
+         (item `(("role" . "user") (,(if (eq? proto 'gemini) "parts" "content") . ,content))))
     (if responses? (cons '("type" . "message") item) item)))
 
 ;; Said once, after the prompt that follows a move in /tree.
@@ -1595,6 +1605,13 @@
 ;; came. A model that does not get its reasoning back makes the same plan again after each command.
 (define (assistant-items proto text thinking-blocks tool-calls)
   (case proto
+    ((gemini)
+     (let ((parts (if (pair? thinking-blocks) thinking-blocks
+                      (append (if (string=? text "") '() (list `(("text" . ,text))))
+                              (map (lambda (tc)
+                                     `(("functionCall" . (("id" . ,(vector-ref tc 0)) ("name" . ,(vector-ref tc 1))
+                                                          ("args" . ,(vector-ref tc 2)))))) tool-calls)))))
+       (list `(("role" . "model") ("parts" . ,(list->vector parts))))))
     ((anthropic claude-code)
      (let ((blocks
             (append
@@ -1665,16 +1682,21 @@
           (session-tree-push! ss 'assistant (tree-one-line text 160) #f #f #f (list->vector new-items))))))
 
 ;; Only the last result carries the warning, job reports and meter.
-(define (tool-result-items proto results tail)
-  (let ((family (proto-schema-family proto)))
+(define (tool-result-items proto results tail #!optional assistant)
+  (let ((family (proto-schema-family proto))
+        (calls (let loop ((fs (gemini-functions assistant "functionCall")) (i 0))
+                 (if (null? fs) '()
+                     (cons (cons (gemini-id (car fs) i) (car fs)) (loop (cdr fs) (+ i 1)))))))
     (let loop ((rs results) (acc '()))
       (if (null? rs)
-          (if (eq? family 'anthropic)
-              (list `(("role" . "user") ("content" . ,(list->vector (reverse acc)))))
-              (reverse acc))
+          (case family
+            ((gemini) (list `(("role" . "user") ("parts" . ,(list->vector (reverse acc))))))
+            ((anthropic) (list `(("role" . "user") ("content" . ,(list->vector (reverse acc))))))
+            (else (reverse acc)))
           (let* ((id (caar rs)) (body (cdar rs))
                  (text (if (null? (cdr rs)) (string-append body tail) body))
                  (item (case family
+                         ((gemini) (gemini-result (cdr (assoc id calls)) text))
                          ((anthropic) `(("type" . "tool_result") ("tool_use_id" . ,id) ("content" . ,text)))
                          ((responses) `(("type" . "function_call_output") ("call_id" . ,id) ("output" . ,text)))
                          (else `(("role" . "tool") ("tool_call_id" . ,id) ("content" . ,text))))))
@@ -1687,15 +1709,16 @@
          (note (cond ((string? edit-note) (string-append "\n[harness warning] " edit-note))
                      ((ss-edit-report ss) (string-append "\n" (ss-edit-report ss)))
                      (else "")))
-         (new-items (tool-result-items (ss-proto ss) results (string-append note tail))))
+         (pend (ss-tree-pending ss))
+         (assistant (and pend (pair? (car pend)) (caar pend)))
+         (new-items (tool-result-items (ss-proto ss) results (string-append note tail) assistant)))
     ;; The model sees this copy only if we retry after HTTP 400.
     (when (> (vector-length (ss-prev-items-vec ss)) 0)
       (let ((retry (string-append "\n[harness warning] The provider rejected the transcript.json edit (HTTP 400). The edit was reverted." tail)))
-        (ss-prev-items-vec-set! ss (vec-append-list (ss-prev-items-vec ss) (tool-result-items (ss-proto ss) results retry)))))
+        (ss-prev-items-vec-set! ss (vec-append-list (ss-prev-items-vec ss) (tool-result-items (ss-proto ss) results retry assistant)))))
     (ss-items-vec-set! ss (vec-append-list (ss-items-vec ss) new-items))
     (session-write-transcript! ss)
-    (let* ((pend (ss-tree-pending ss))
-           (asst-items (if pend (car pend) '()))
+    (let* ((asst-items (if pend (car pend) '()))
            (cmds (if pend (cdr pend) '()))
            (edited? (ss-edit-report ss))
            (err? (and (any (lambda (r) (tool-result-error? (cdr r))) results) #t)))
@@ -1840,7 +1863,7 @@
   (let* ((self (self-exe-path))
          (api-vars (if cfg
                        (cfg-api-env-names cfg)
-                       '("ANTHROPIC_API_KEY" "OPENAI_API_KEY" "OPENROUTER_API_KEY" "COLLAR_API_KEY")))
+                       '("ANTHROPIC_API_KEY" "GEMINI_API_KEY" "OPENAI_API_KEY" "OPENROUTER_API_KEY" "COLLAR_API_KEY")))
          (unsets (map (lambda (v) (cons v #f)) api-vars))
          (askpass-env (if (ss-interactive? ss)
                           (let ((ap (ensure-askpass-wrapper! (ss-dir ss))))

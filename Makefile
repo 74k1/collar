@@ -52,6 +52,7 @@ SRCS := \
 	src/spinners.scm \
 	src/render.scm \
 	src/providers.scm \
+	src/gemini.scm \
 	src/jobs.scm \
 	src/usage.scm \
 	src/changes.scm \

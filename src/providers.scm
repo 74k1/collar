@@ -1,6 +1,7 @@
 ;;;; providers.scm — Streaming HTTP/SSE and WebSocket clients, and the Claude Code CLI relay.
 ;;;;
 ;;;; Protocols supported:
+;;;;   - 'gemini           (/v1beta/models/...:streamGenerateContent)
 ;;;;   - 'anthropic        (/v1/messages)
 ;;;;   - 'openai-chat      (/chat/completions — OpenAI, OpenRouter, local vLLM)
 ;;;;   - 'openai-responses (/responses)
@@ -27,11 +28,13 @@
   *prov-req-seq*)
 
 ;;; Endpoint URL construction
-(define (prov-endpoint-url proto base-url)
+(define (prov-endpoint-url proto base-url #!optional model)
   (let ((b (if (str-suffix? "/" base-url)
                (substring base-url 0 (- (string-length base-url) 1))
                base-url)))
     (case proto
+      ((gemini)
+       (string-append b "/models/" (url-encode model) ":streamGenerateContent?alt=sse"))
       ((anthropic)
        (if (str-suffix? "/v1/messages" b) b
            (if (str-suffix? "/v1" b)
@@ -72,6 +75,9 @@
        `(("name" . ,shell-name)
          ("description" . ,desc)
          ("input_schema" . ,schema)))
+      ((gemini)
+       `(("functionDeclarations" . ,(vector `(("name" . ,shell-name) ("description" . ,desc)
+                                             ("parametersJsonSchema" . ,schema))))))
       ((claude-code)
        `(("name" . ,shell-name)
          ("description" . ,desc)
@@ -129,6 +135,11 @@
         ;; Anthropic caches only what it is told to
         (cache-mark '(("cache_control" . (("type" . "ephemeral"))))))
     (case proto
+      ((gemini)
+       `(("model" . ,model)
+         ("systemInstruction" . (("parts" . ,(vector `(("text" . ,system-prompt))))))
+         ("contents" . ,items-vec)
+         ,@(if no-tools? '() `(("tools" . ,tools)))))
       ((claude-code)
        `((model      . ,model)
          (system     . ,system-prompt)
@@ -707,17 +718,16 @@
     (set! *encoded-ends* ends)))
 
 ;; Write the message array last so the file and the request share the encoded items.
-;; Only Anthropic carries the system prompt outside the array.
 (define (prov-write-request! path proto req)
-  (let* ((key (if (memq proto '(codex openai-responses)) "input" "messages"))
+  (let* ((key (case proto ((codex openai-responses) "input") ((gemini) "contents") (else "messages")))
          (field (assoc key req))
          (messages (cdr field))
-         (system? (not (eq? proto 'anthropic)))
+         (system? (not (memq proto '(anthropic gemini))))
          (items (if system? (subvector messages 1 (vector-length messages)) messages))
          (start (out-length)))
     (items-encode! items)
     (out-add! "{")
-    (json-add-fields! (filter (lambda (p) (not (eq? p field))) req) #f 1)
+    (json-add-fields! (filter (lambda (p) (not (or (eq? p field) (and (eq? proto 'gemini) (equal? (car p) "model"))))) req) #f 1)
     (out-add! ",")
     (out-add-json-string! key)
     (out-add! ":[")
@@ -763,7 +773,7 @@
              (tag (string-append (number->string pid) "-" (number->string seq)))
              (req-path (make-pathname work-dir (string-append "req-" tag ".json")))
              (cfg-path (make-pathname work-dir (string-append "hdr-" tag ".cfg")))
-             (url (prov-endpoint-url proto base-url))
+             (url (prov-endpoint-url proto base-url (json-alist-ref req-obj "model")))
              (ws-bin (and on-continue (not *ws-disabled?*) (memq proto '(openai-responses codex))
                           (equal? url "https://api.openai.com/v1/responses")
                           (null? extra-headers) (not (get-environment-variable "COLLAR_CURL"))
@@ -776,7 +786,8 @@
                           req-obj))
              (headers
               (append
-               (cond ((eq? proto 'anthropic)
+               (cond ((eq? proto 'gemini) (list (cons "x-goog-api-key" api-key)))
+                     ((eq? proto 'anthropic)
                       (list (cons "x-api-key" api-key) (cons "anthropic-version" "2023-06-01")))
                      ((positive? (string-length api-key))
                       (list (cons "Authorization" (string-append "Bearer " api-key))))
@@ -862,6 +873,8 @@
     (when (ps-on-thinking ps) ((ps-on-thinking ps) s))))
 
 ;;; Protocol-specific SSE JSON event handlers
+
+(include "gemini.scm")
 
 (define (ps-ensure-thinking-block! ps key #!optional (new (vector 'thinking '() '())))
   (let ((existing (assoc key (ps-thinking-blocks ps))))
@@ -1294,6 +1307,7 @@
                    (unless (member (json-alist-ref obj "type" #f) '("ping" "keepalive"))
                      (ps-last-data-set! ps (now-ms)))
                    (case (ps-proto ps)
+                     ((gemini)                 (ps-handle-gemini-json! ps obj))
                      ((anthropic)              (ps-handle-anthropic-json! ps obj))
                      ((openai-responses codex) (ps-handle-openai-responses-json! ps obj))
                      (else                     (ps-handle-openai-chat-json! ps obj)))
@@ -1313,6 +1327,7 @@
     (let ((obj (json-parse-safe (str-join (reverse (ps-raw-acc ps)) "\n"))))
       (when (and obj (json-object? obj))
         (case (ps-proto ps)
+          ((gemini) (ps-handle-gemini-json! ps obj))
           ((anthropic)
            (ps-stop-reason-set! ps (json-alist-ref obj "stop_reason" #f))
            (let ((content (json-alist-ref obj "content" #()))
@@ -1520,6 +1535,8 @@
                                 ". Try a smaller task or lower the thinking level."))
                 ((member reason '("content_filter" "error" "response.incomplete" "response.failed"))
                  (or (ps-error ps) (string-append "Provider stopped the response: " reason ".")))
+                ((and (eq? (ps-proto ps) 'gemini) (not (equal? reason "STOP")))
+                 "Gemini response ended before the finish reason.")
                 ;; A disconnect between responses leaves the correction in the queue.
                 ((and (ps-ws ps) (equal? reason "steered")) #f)
                 ((and (null? (ps-tool-blocks ps)) (string=? (str-trim text) ""))
@@ -1547,7 +1564,7 @@
                                    ("thinking" . ,txt)
                                    ("signature" . ,sig)))))
                          (else #f))))
-                   (ps-thinking-blocks ps)))
+                   (if (eq? (ps-proto ps) 'gemini) (reverse (ps-thinking-blocks ps)) (ps-thinking-blocks ps))))
          (tcs (map (lambda (entry)
                      (let* ((v (cdr entry))
                             (id (let ((s (vector-ref v 0)))

@@ -630,7 +630,7 @@
 ;; Names of env vars that belong to collar's own API credentials and must be
 ;; stripped from child shell environments.
 (define (cfg-api-env-names cfg)
-  (let ((base '("ANTHROPIC_API_KEY" "OPENAI_API_KEY" "OPENROUTER_API_KEY" "COLLAR_API_KEY")))
+  (let ((base '("ANTHROPIC_API_KEY" "GEMINI_API_KEY" "OPENAI_API_KEY" "OPENROUTER_API_KEY" "COLLAR_API_KEY")))
     (delete-duplicates
      (append
       base
@@ -688,7 +688,7 @@
         "")))
 
 ;; Resolve active (values api-protocol base-url model api-key provider-name extra-headers).
-;; Protocols: 'anthropic | 'openai-chat | 'openai-responses | 'codex | 'claude-code
+;; Protocols: 'gemini | 'anthropic | 'openai-chat | 'openai-responses | 'codex | 'claude-code
 (define (cfg-resolve-endpoint cfg)
   (cfg-ensure-secrets! cfg)
   (let* ((pname (cfg-provider cfg))
@@ -710,6 +710,7 @@
                (key (cfg-resolve-custom-key cfg pname pcfg)))
           (values proto burl mod key pname '()))
         (let* ((ak (cfg-secret-or-env cfg "ANTHROPIC_API_KEY"))
+               (gk (cfg-secret-or-env cfg "GEMINI_API_KEY"))
                (or-auth (auth-get "openrouter"))
                (ork (or (cfg-secret-or-env cfg "OPENROUTER_API_KEY")
                         (and or-auth (sexp-ref or-auth 'key #f))))
@@ -723,6 +724,7 @@
                              (has-codex? "codex")
                              ((and ork (> (string-length ork) 0)) "openrouter")
                              ((and ok (> (string-length ok) 0)) "openai")
+                             ((and gk (> (string-length gk) 0)) "gemini")
                              ((pair? (cfg-providers cfg)) (caar (cfg-providers cfg)))
                              (else "anthropic")))))
           (cond
@@ -740,6 +742,9 @@
                      (or (auth-resolve-codex!) "")
                      "codex"
                      '()))
+            ((string=? chosen "gemini")
+             (values 'gemini (or (cfg-base-url cfg) "https://generativelanguage.googleapis.com/v1beta")
+                     (or (cfg-model cfg) "gemini-2.5-flash") (or gk "") "gemini" '()))
             ((string=? chosen "anthropic")
              (values 'anthropic
                      (or (cfg-base-url cfg) "https://api.anthropic.com")
@@ -781,6 +786,7 @@
                   ((get-environment-variable "ANTHROPIC_API_KEY") "anthropic")
                   ((get-environment-variable "OPENROUTER_API_KEY") "openrouter")
                   ((get-environment-variable "OPENAI_API_KEY") "openai")
+                  ((get-environment-variable "GEMINI_API_KEY") "gemini")
                   ((pair? (cfg-providers cfg)) (caar (cfg-providers cfg)))
                   (else "unconfigured"))))
          (m (or (cfg-model cfg)
@@ -791,6 +797,7 @@
                       (cond
                         ((string=? p "claude-code") "claude-sonnet-4-6")
                         ((string=? p "codex") "gpt-6.3-astra")
+                        ((string=? p "gemini") "gemini-2.5-flash")
                         ((string=? p "anthropic") "claude-sonnet-4-5")
                         ((string=? p "openrouter") "anthropic/claude-sonnet-4.5")
                         ((string=? p "openai") "gpt-5")
@@ -990,6 +997,7 @@
 (define (provider-image-part-name proto)
   (case proto
     ((openai-responses codex) "an input_image part")
+    ((gemini)                 "an inlineData part")
     ((anthropic claude-code)  "an image block")
     (else                     "an image_url part")))
 

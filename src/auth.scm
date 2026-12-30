@@ -747,6 +747,7 @@
 ;; The stops of a model no catalog describes: the values its protocol defines.
 (define (provider-thinking-levels prov)
   (cond
+    ((string=? prov "gemini") '())
     ((or (string=? prov "anthropic") (string=? prov "claude-code"))
      '("low" "medium" "high" "xhigh" "max"))
     (else *thinking-levels*)))
@@ -827,6 +828,8 @@
            (make-model-entry "openrouter" "openai/gpt-5.2"              "GPT-5.2")
            (make-model-entry "openrouter" "google/gemini-2.5-pro"       "Gemini 2.5 Pro")
            (make-model-entry "openrouter" "deepseek/deepseek-r1"        "DeepSeek R1")))
+    ((string=? prov "gemini")
+     (list (make-model-entry "gemini" "gemini-2.5-flash" "Gemini 2.5 Flash")))
     ((string=? prov "anthropic")
      (list (make-model-entry "anthropic" "claude-opus-4-6"   "Claude Opus 4.6")
            (make-model-entry "anthropic" "claude-sonnet-4-6" "Claude Sonnet 4.6")
@@ -990,6 +993,7 @@
          (env-provs (filter identity
                             (list (and (cfg-secret-or-env cfg "ANTHROPIC_API_KEY") "anthropic")
                                   (and (cfg-secret-or-env cfg "OPENROUTER_API_KEY") "openrouter")
+                                  (and (cfg-secret-or-env cfg "GEMINI_API_KEY") "gemini")
                                   (and (cfg-secret-or-env cfg "OPENAI_API_KEY") "openai")
                                   (and (auth-find-bin "claude") "claude-code"))))
          (all-provs (delete-duplicates (append (if cur-prov (list cur-prov) '())
@@ -1184,6 +1188,12 @@
         (when (and ak (> (string-length ak) 0))
           (add-job! "anthropic" (catalog-spawn-curl "anthropic" 'anthropic "https://api.anthropic.com/v1/models"
                                         `(("x-api-key" . ,ak) ("anthropic-version" . "2023-06-01")))))))
+    (unless (or (hash-table-ref/default seen "gemini" #f) (not (wanted? "gemini")))
+      (let ((key (cfg-secret-or-env cfg "GEMINI_API_KEY")))
+        (when (and key (positive? (string-length key)))
+          (add-job! "gemini" (catalog-spawn-curl "gemini" 'gemini
+                                "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000"
+                                `(("x-goog-api-key" . ,key)))))))
     ;; OpenAI env key
     (unless (or (hash-table-ref/default seen "openai" #f) (not (wanted? "openai")))
       (let ((ok (cfg-secret-or-env cfg "OPENAI_API_KEY")))
@@ -1335,12 +1345,20 @@
                  (filter-map
                   (lambda (row)
                     (and (json-object? row)
-                         (let* ((id (or (json-alist-ref row "id" #f)
-                                        (json-alist-ref row "slug" #f)))
-                                (nm (or (json-alist-ref row "name" #f)
+                         (let* ((g? (eq? kind 'gemini))
+                                (name (json-alist-ref row "name"))
+                                (methods (json-alist-ref row "supportedGenerationMethods"))
+                                (id (if g?
+                                        (and (string? name) (str-prefix? "models/gemini-" name)
+                                             (vector? methods) (member "generateContent" (vector->list methods))
+                                             (substring name 7))
+                                        (or (json-alist-ref row "id" #f)
+                                            (json-alist-ref row "slug" #f))))
+                                (nm (or (if g? (json-alist-ref row "displayName") name)
                                         (json-alist-ref row "display_name" #f)
                                         id))
-                                (ctx (or (json-alist-ref row "context_length" #f)
+                                (ctx (or (and g? (json-alist-ref row "inputTokenLimit"))
+                                         (json-alist-ref row "context_length" #f)
                                          (json-alist-ref row "context_window" #f)
                                          (json-alist-ref row "max_input_tokens" #f)     ; Anthropic
                                          (json-alist-ref row "max_model_len" #f))))     ; vLLM

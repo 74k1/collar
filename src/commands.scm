@@ -59,7 +59,7 @@
                        "\n"))
             (else "")))
     (do ((i 0 (+ i 1))) ((= i (vector-length items)))
-      (let ((it (vector-ref items i)))
+      (let ((it (gemini-view (vector-ref items i))))
         (when (pair? it)
           (let ((role (json-alist-ref it "role" #f)) (type (json-alist-ref it "type" #f)) (content (json-alist-ref it "content" #f))
                 (thinking (item-thinking it)))
