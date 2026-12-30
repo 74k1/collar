@@ -27,7 +27,10 @@
                ((string=? shell-name "bash") (sys-default-bash))
                (else shell-name))))
     (if (string=? shell-name "nu")
-        (list exe "--no-config-file" "-c" command)
+        (list exe "--no-config-file" "-c"
+              (string-append "$env.config.table.mode = \"none\"; "
+                             "$env.config.table.index_mode = \"never\";\n"
+                             command))
         (list exe "-c" command))))
 
 (define-record-type shell-job

@@ -2692,6 +2692,9 @@
     (check-equal "the shell collar was started from runs from where it was found, and not as a login shell"
                  (shell-command-argv "zsh" "ls") '("/opt/x/bin/zsh" "-c" "ls"))
     (check-equal "another shell is looked up on PATH" (shell-command-argv "fish" "ls") '("fish" "-c" "ls"))
+    (check-equal "Nushell hides table borders and row numbers before the command"
+                 (shell-command-argv "nu" "ls")
+                 '("nu" "--no-config-file" "-c" "$env.config.table.mode = \"none\"; $env.config.table.index_mode = \"never\";\nls"))
     (set! *shell-path* found))
   (check-true "a snapshot id is hex" (vcs-id? "a0fdca92b653d79dc183763280733af4a181b615"))
   (check-true "nothing else is one" (not (vcs-id? "a0fdca92b653d79dc183763280733af4a181b61; x")))
