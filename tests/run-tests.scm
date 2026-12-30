@@ -1416,6 +1416,7 @@
            (check-true "e2e freehand-edit adopted model edit" (str-contains? (cdr res) "DONE_EDITED"))
            (let* ((req (json-parse (read-file-string (make-pathname cap "req-2.json"))))
                   (messages (json-alist-ref req "messages")))
+             (check-true "the estimate array stays off the wire" (not (str-contains? (json->string req) "\"prefix_tokens\"")))
              (check-equal "the wire has the edit followed by the restored call and its result"
                           (map (lambda (it) (json-alist-ref it "role")) (vector->list messages))
                           '("user" "assistant" "user"))
@@ -1440,6 +1441,8 @@
            (check-equal "e2e rollback-400 exit 0" (car res) 0)
            (check-true "the operator sees the provider error" (str-contains? (cdr res) "rejected invalid edited transcript"))
            (let ((retry (read-file-string (make-pathname cap "req-3.json"))))
+             (check-true "the retry sends neither estimates nor the rejected prefix report"
+                         (not (or (str-contains? retry "\"prefix_tokens\"") (str-contains? retry "Unchanged prefix:"))))
              (check-true "the model learns that its edit did not stick" (str-contains? retry "The edit was reverted"))
              (check-true "the provider error is not a prompt" (not (str-contains? retry "rejected invalid edited transcript"))))
            (check-true "e2e rollback-400 recovered automatically" (str-contains? (cdr res) "RECOVERED_OK")))))
@@ -3690,6 +3693,35 @@
         (check-true "the continue command quotes custom session directories"
                     (str-suffix? (string-append " -c '" custom "'\n") (tui-exit-note ts)))
         (cfg-session-dir-set! cfg #f)))
+    (let ()
+      (define (estimate items)
+        (if (null? items) 0
+            (let ((raw (json->pretty-string `(("items" . ,(list->vector items))))))
+              (quotient (+ 3 (- (string-length raw) (string-length "{\n  \"items\": [\n  ]\n}"))) 4))))
+      (for-each
+       (lambda (edit kept)
+         (let* ((ss (session-create! cfg #f)) (path (ss-transcript-path ss)))
+           (ss-proto-set! ss 'openai-chat)
+           (session-append-user! ss "first\nλ")
+           (session-append-assistant! ss "reply" "" '())
+           (session-append-user! ss "last")
+           (session-append-assistant! ss "" "" (list (vector "a" "sh" '(("command" . "pwd")) "{}")))
+           (let* ((before (vector->list (ss-items-vec ss))) (after (edit before)))
+             (write-file-atomic! path (json->string `(("items" . ,(list->vector after)) ("prefix_tokens" . #(0)))) #o600)
+             (check-equal "replay accepts edited items" (session-check-transcript-edit! ss) 'adopted)
+             (check-equal "edit feedback counts the unchanged run from item zero"
+                          (ss-edit-report ss)
+                          (format "[harness] transcript.json: 4->~A items, ~~~A->~~~A tokens. Unchanged prefix: ~A items (~~~A tokens)."
+                                  (length after) (estimate before) (estimate after) kept (estimate (take before kept))))
+             (check-equal "a rewrite recalculates each cumulative estimate from encoded bytes"
+                          (vector->list (json-alist-ref (json-parse (read-file-string path)) "prefix_tokens"))
+                          (map (lambda (n) (estimate (take after n))) (take '(1 2 3 4) (length after))))
+             (session-append-tool-results! ss '(("a" . "ok")) #f)
+             (check-equal "the running call still has its result"
+                          (transcript-check-tools 'openai-chat (ss-items-vec ss) #f) (ss-items-vec ss)))))
+       (list identity (lambda (items) (list (car items) (last items)))
+             (lambda (items) (cons '(("role" . "user") ("content" . "replacement")) (cdr items))))
+       '(4 1 0)))
     (for-each
      (lambda (proto)
        (let* ((ss (session-create! cfg #f)) (path (ss-transcript-path ss))
