@@ -1005,6 +1005,20 @@
                        (str-contains? pi "return control to the user")))
       (check-true "the runtime does not prescribe a voice or coding style"
                   (not (or (str-contains? p "Voice:") (str-contains? p "Craft:")))))
+    (let ((path (get-environment-variable "PATH"))
+          (bin (make-pathname sub "websearch")))
+      (set-environment-variable! "PATH" (string-append repo ":" sub))
+      (mkdir-p-mode! (make-pathname repo "websearch") #o700)
+      (write-file-atomic! bin "" #o600)
+      (check-true "the prompt ignores a directory and a non-executable websearch"
+                  (not (str-contains? (build-system-prompt "sh" 'anthropic "") "websearch")))
+      (write-file-atomic! bin "#!/bin/sh\nexit 1\n" #o700)
+      (check-true "the prompt describes websearch when it is executable on PATH"
+                  (str-contains? (build-system-prompt "sh" 'anthropic "")
+                                 "Web search: `websearch \"query\"` returns titles, URLs and snippets."))
+      (check-true "--no-tools omits websearch"
+                  (not (str-contains? (build-system-prompt "sh" 'anthropic "" #t) "websearch")))
+      (set-environment-variable! "PATH" path))
     (unset-environment-variable! "COLLAR_NO_AGENTS_MD"))
 
   ;;; 7. The goal wrapper's own parts

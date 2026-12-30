@@ -150,7 +150,7 @@
       (if (null? dirs)
           #f
           (let ((cand (make-pathname (car dirs) bin)))
-            (if (and (file-exists? cand) (file-executable? cand))
+            (if (handle-exceptions _ #f (and (regular-file? cand) (file-executable? cand)))
                 cand
                 (loop (cdr dirs))))))))
 

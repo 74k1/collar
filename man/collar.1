@@ -80,6 +80,11 @@ file the model may edit; and after every turn it reports what the run has cost.
 The same core runtime prompt describes this loop in both interfaces; fullscreen
 sessions append interactive notes (image display, credentials, session naming,
 background jobs).
+If the shell tool is enabled and
+.Cm websearch
+is executable on
+.Ev PATH ,
+the prompt tells the model how to use it.
 It includes persistent cross-session memory from
 .Pa ~/.local/state/collar/memory.md
 (which the model may also edit) unless
