@@ -222,7 +222,7 @@
                      in-tok cached-tok out-tok
                      on-text on-thinking done?
                      relay-wfd thinking-blocks claude-state error cost retry-after
-                     last-data idle-ms interrupted? request)
+                     last-data idle-ms interrupted? written request cache-ms)
   prov-stream?
   (proto           ps-proto)
   (pid             ps-pid)
@@ -261,7 +261,9 @@
   (last-data       ps-last-data       ps-last-data-set!)
   (idle-ms         ps-idle-ms         ps-idle-ms-set!)
   (interrupted?    ps-interrupted?    ps-interrupted?-set!)
-  (request         ps-request         ps-request-set!))
+  (written         ps-written         ps-written-set!)
+  (request         ps-request         ps-request-set!)
+  (cache-ms        ps-cache-ms        ps-cache-ms-set!))
 
 (define (make-prov-stream proto pid fd req-path cfg-path relay-pid extra-files
                           line-buf raw-acc text-acc thinking-acc
@@ -274,7 +276,7 @@
                      tool-blocks http-status stop-reason
                      in-tok cached-tok out-tok
                      on-text on-thinking done?
-                     relay-wfd thinking-blocks claude-state #f #f #f (now-ms) #f #f #f))
+                     relay-wfd thinking-blocks claude-state #f #f #f (now-ms) #f #f 0 #f #f))
 
 (define *claude-usage-credits-error*
   "Claude Code billing: the plan limit is used up and the request drew from usage credits. Collar aborted it and does not spend usage credits.")
@@ -866,6 +868,7 @@
               (w (if (number? cw) cw 0)))
           (when (> (+ i r w) 0)
             (ps-in-tok-set! ps (+ i r w)))))
+      (when (number? cw) (ps-written-set! ps cw))
       (when (number? cr) (ps-cached-tok-set! ps cr))
       (when (number? out-t) (ps-out-tok-set! ps out-t)))))
 
@@ -955,7 +958,7 @@
                                    (let ((m (json-alist-ref obj "message" #f)))
                                      (and (json-object? m) (json-alist-ref m "usage" #f)))))
     (cond
-      ((string=? t "message_start") #f)
+      ((string=? t "message_start") (ps-cache-ms-set! ps (now-ms)))
       ((and (not cc?) (string=? t "message_stop") (not (ps-stop-reason ps)))
        (ps-stop-reason-set! ps "message_stop"))
       ((string=? t "content_block_start")
@@ -1392,6 +1395,8 @@
                  (if (> (string-length raw) 0)
                      (string-append "HTTP " (number->string status) ": " raw)
                      (string-append "HTTP " (number->string status) " (request failed)")))
+                ((and (eq? (ps-proto ps) 'anthropic) (eqv? 0 (json-alist-ref (ps-request ps) "max_tokens"))
+                      (equal? reason "max_tokens") (zero? (ps-out-tok ps)) (null? (ps-tool-blocks ps))) #f)
                 ((member reason '("length" "max_tokens" "max_output_tokens" "model_context_window_exceeded"))
                  (string-append "Model reached its output limit"
                                 (if (> (ps-out-tok ps) 0) (string-append " (" (number->string (ps-out-tok ps)) " tokens)") "")
@@ -1441,6 +1446,8 @@
       (error           . ,err)
       (retry-after     . ,(ps-retry-after ps))
       (interrupted?    . ,(ps-interrupted? ps))
+      (written         . ,(ps-written ps))
+      (cache-ms        . ,(ps-cache-ms ps))
       (request         . ,(ps-request ps))
       (text            . ,text)
       (thinking        . ,(string-concat-rev (ps-thinking-acc ps)))

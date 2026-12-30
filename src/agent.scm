@@ -229,7 +229,7 @@
                       context-tokens total-in total-cached total-out total-cost
                       cmd-seq interactive? name named? created budget
                       forked-from tree-head tree-next-id tree-nodes tree-pending tree-edited? prev-tree-head
-                      model-entry moved? base-url-given window converted? heard)
+                      model-entry moved? base-url-given window converted? heard cache)
   session-state?
   (dir             ss-dir)
   (transcript-path ss-transcript-path)
@@ -271,7 +271,8 @@
   (window          ss-window          ss-window-set!)        ;; the model's known window in tokens, or #f
   (converted?      ss-converted?      ss-converted?-set!)    ;; the conversation is in a new form; the next prompt says so
   ;; (ms of the last word to or from the operator, or reminder; replies without text since; reminders)
-  (heard           ss-heard           ss-heard-set!))
+  (heard           ss-heard           ss-heard-set!)
+  (cache           ss-cache           ss-cache-set!))
 
 (define (session-over-budget? ss)
   (let ((b (ss-budget ss)))
@@ -397,7 +398,7 @@
                           0 0 0 0 0.0
                           0 interactive? "" #f (now-epoch) (cfg-budget cfg)
                           #f 0 1 '() #f #f 0 (model-lookup-entry provider model) #f
-                          (cfg-base-url cfg) #f #f (list (now-ms) 0 0)))))
+                          (cfg-base-url cfg) #f #f (list (now-ms) 0 0) #f))))
 
 ;; Without the thinking: Anthropic blocks, Responses reasoning items and the reasoning
 ;; field of a Chat message.
@@ -675,7 +676,7 @@
                                           0 interactive? (meta-str meta "name") (eq? (json-alist-ref meta "named" #f) #t)
                                           (meta-int meta "created" (now-epoch)) (cfg-budget cfg)
                                           ff 0 1 '() #f #f 0 (model-lookup-entry provider model) #f
-                                          (cfg-base-url cfg) #f #f (list (now-ms) 0 0))))
+                                          (cfg-base-url cfg) #f #f (list (now-ms) 0 0) #f)))
              (ss-context-tokens-set! ss (meta-int meta "context" 0))
              (ss-total-in-set! ss (meta-int meta "in" 0))
              (ss-total-cached-set! ss (meta-int meta "cached" 0))
@@ -1732,6 +1733,73 @@
               (ss-total-cost-set! ss (+ (ss-total-cost ss) extra))
               (session-write-meta! ss))))))))
 
+;; Only the input of the last model call is cached. Do not send the new
+;; assistant item or anything the command has written to the transcript.
+(define-record-type prompt-cache
+  (make-prompt-cache request tokens read-cost remaining since stream)
+  prompt-cache?
+  (request cache-request)
+  (tokens cache-tokens)
+  (read-cost cache-read-cost)
+  (remaining cache-remaining cache-remaining-set!)
+  (since cache-since cache-since-set!)
+  (stream cache-stream cache-stream-set!))
+
+(define (session-cache-arm! ss cfg res)
+  (when (and (positive? (cfg-keepalive-s cfg)) (eq? (ss-proto ss) 'anthropic)
+             (equal? (prov-endpoint-url 'anthropic (ss-base-url ss)) "https://api.anthropic.com/v1/messages")
+             (sexp-ref res 'cache-ms))
+    (let* ((req (sexp-ref res 'request))
+           (usage (sexp-ref res 'usage))
+           (in (vector-ref usage 0))
+           (tokens (+ (vector-ref usage 1) (sexp-ref res 'written)))
+           (rates (model-rates (ss-model ss) in)))
+      (when (and rates (< 0 tokens (+ in 1)) (< 0 (caddr rates) (cadr rates))
+                 (not (equal? (json-alist-ref (json-alist-ref req "thinking") "type") "enabled")))
+        (let ((write (cadr rates)) (read (caddr rates)))
+          (ss-cache-set! ss
+            (make-prompt-cache
+             (cons '("max_tokens" . 0) (filter (lambda (p) (not (member (car p) '("stream" "max_tokens")))) req))
+             tokens (+ (* read tokens) (* write (- in tokens)))
+             (* tokens (- write read)) (sexp-ref res 'cache-ms) #f)))))))
+
+(define (session-cache-stop! ss)
+  (let ((cache (ss-cache ss)))
+    (when cache
+      (prov-abort! (cache-stream cache))
+      (ss-cache-set! ss #f))))
+
+;; Called by both shell wait loops. A failed refresh must not stop a command.
+(define (session-cache-tick! ss cfg now)
+  (let ((cache (ss-cache ss)))
+    (when cache
+      (handle-exceptions _ (session-cache-stop! ss)
+        (let ((ps (cache-stream cache)) (age (- now (cache-since cache))))
+          (cond
+            (ps
+             (when (prov-pump! ps)
+               (let* ((res (prov-stream-result ps)) (usage (sexp-ref res 'usage)))
+                 (session-record-usage! ss res (list (ss-provider ss) (ss-model ss) (ss-thinking ss)))
+                 (if (and (sexp-ref res 'ok?) (>= (ps-cached-tok ps) (cache-tokens cache))
+                          (zero? (ps-written ps)) (zero? (ps-out-tok ps)))
+                     (begin
+                       (cache-remaining-set! cache (- (cache-remaining cache) (usage-cost (ss-model ss) usage)))
+                       (cache-stream-set! cache #f))
+                     (session-cache-stop! ss)))))
+            ((>= age (* 1000 (cfg-keepalive-s cfg)))
+             (session-ingest-child-costs! ss)
+             (let ((cost (cache-read-cost cache)))
+               (if (or (>= age 300000) (zero? (cfg-keepalive-s cfg))
+                       (>= cost (cache-remaining cache))
+                       (and (ss-budget ss) (> (+ (ss-total-cost ss) cost) (ss-budget ss))))
+                   (session-cache-stop! ss)
+                   (begin
+                     (cache-since-set! cache now)
+                     (cache-stream-set! cache
+                       (prov-start-stream! 'anthropic (ss-base-url ss) (ss-api-key ss)
+                                           (cache-request cache) (ss-dir ss)
+                                           extra-headers: (ss-extra-headers ss) idle-s: 30))))))))))))
+
 ;; A name you gave with /name stays, even if a request was already pending.
 (define (session-ingest-name! ss)
   (let ((path (make-pathname (ss-dir ss) "name.req")))
@@ -1923,7 +1991,8 @@
                          (emit-json! `(("type" . "text") ("text" . ,text)))))
                      (if (pair? tcs)
                          ;; Execute each shell tool call sequentially
-                         (let* ((env (session-child-env ss cfg))
+                         (let* ((_ (session-cache-arm! ss cfg res))
+                                (env (session-child-env ss cfg))
                                 (sandbox (session-sandbox-spec cfg ss))
                                 (results
                                  (map (lambda (tc)
@@ -1947,6 +2016,7 @@
                                                                     ("exit" . ,(or (sj-exit-code sj) -1)) ("result" . ,r))))
                                                     (cons cid r))
                                                   (begin
+                                                    (session-cache-tick! ss cfg (now-ms))
                                                     (if (>= (sj-fd sj) 0)
                                                         (begin
                                                           (s32vector-set! fds 0 (sj-fd sj))
@@ -1954,6 +2024,7 @@
                                                         (sys-poll fds evs revs 0 50))
                                                     (wait-loop)))))))
                                       tcs))
+                                (_ (session-cache-stop! ss))
                                 (edit-status (session-check-transcript-edit! ss)))
                            (session-append-tool-results! ss results (and (string? edit-status) edit-status))
                            (turn-loop #f))
@@ -1972,6 +2043,7 @@
       sys-install-term-flag!
       (lambda () (call-with-current-continuation run))
       (lambda ()
+        (session-cache-stop! ss)
         (agent-report-child-cost! (ss-total-cost ss))
         (when (and ephemeral? (directory-exists? (ss-dir ss)))
           (handle-exceptions _ #f (delete-directory (ss-dir ss) #t)))))))

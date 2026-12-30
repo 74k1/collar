@@ -112,13 +112,16 @@
 ;; A model that is not listed counts as 3 and 15 dollars per million, so that a budget still ends.
 (define *price-unlisted* '(0 3e-6 3e-7 15e-6))
 
+(define (model-rates model in)
+  (let ((row (price-find model)))
+    (and row (find (lambda (t) (and (number? (car t)) (>= in (car t)))) (cddr row)))))
+
 ;; What a call cost: what its provider said, else the list price of its tokens.
 (define (usage-cost model usage)
   (or (vector-ref usage 3)
       (let* ((in (vector-ref usage 0))
              (cached (vector-ref usage 1))
-             (row (price-find model))
-             (tier (if row (find (lambda (t) (>= in (car t))) (cddr row)) *price-unlisted*)))
+             (tier (or (model-rates model in) *price-unlisted*)))
         (+ (* (max 0 (- in cached)) (cadr tier))
            (* cached (caddr tier))
            (* (vector-ref usage 2) (cadddr tier))))))

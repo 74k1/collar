@@ -1732,7 +1732,7 @@ The provider may then omit token counts and cost.
 .Pp
 The following keys in
 .Li settings
-control retries for a model call:
+control retries for a model call and cache refreshes during commands:
 .Bl -tag -width Ds
 .It Li requestMaxRetries
 Number of retries for connection failures and HTTP 408, 429, 500, 502, 503,
@@ -1761,6 +1761,16 @@ This includes connection retries but not time spent on requests.
 Interrupt an HTTP stream after this many seconds without data
 (1 to 86400, default 300).
 Comments and ping events do not reset the timer.
+.It Li cacheKeepaliveS
+During a shell command, refresh the direct Anthropic prompt cache after this
+many seconds (1 to 299, default 240; 0 disables refreshes).
+Each refresh resends the previous input with
+.Li max_tokens
+set to zero.
+It costs input tokens but generates no output.
+Refreshes require known prices and a cached prefix.
+They stop on a miss, expiry or error, or if the estimated cost exceeds the
+session budget or cancels the savings from avoiding a cache write.
 .El
 .Pp
 In the fullscreen interface, when the model has replied eight times without a word

@@ -478,6 +478,7 @@
 (define (tui-start-next-tool! ts)
   (let ((tcs (ts-pending-tcs ts))
         (ss (ts-session ts)))
+    (when (or (null? tcs) (pair? (ts-steer-queue ts))) (session-cache-stop! ss))
     (cond
       ;; Steering arrived while running tools: skip remaining unexecuted tool calls cleanly
       ((pair? (ts-steer-queue ts))
@@ -529,6 +530,7 @@
 
 (define (tui-cancel-active! ts #!optional (discard? #f))
   (ts-retry-set! ts #f)
+  (when (ts-session ts) (session-cache-stop! (ts-session ts)))
   (when (ts-stream ts)
     (tui-flush-stream! ts (ts-stream ts) (now-ms) #t)
     (prov-abort! (ts-stream ts))

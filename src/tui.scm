@@ -1680,6 +1680,7 @@
                  (ts-dirty?-set! ts #t)
                  (if (pair? tcs)
                      (begin
+                       (session-cache-arm! ss (ts-cfg ts) res)
                        (ts-pending-tcs-set! ts tcs)
                        (ts-tool-results-set! ts '())
                        (tui-start-next-tool! ts))
@@ -1710,6 +1711,7 @@
              (it (cdr (ts-tool-job ts)))
              (done? (shell-job-pump! sj)))
         (tui-pump-shown-output! ts sj it done? now)
+        (unless done? (session-cache-tick! (ts-session ts) (ts-cfg ts) now))
         (when done?
           (let* ((ss (ts-session ts))
                  (code (or (sj-exit-code sj) 0))

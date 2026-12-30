@@ -565,6 +565,21 @@
   (ps-process-sse-line! ps "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"cost\":0.25}}")
   (check-equal "a reported cost is used as it is"
                (usage-cost "claude-opus-5-6" (cdr (assoc 'usage (prov-stream-result ps)))) 0.25)
+  (let* ((cfg (load-config '("--provider" "anthropic" "--model" "claude-opus-5-6")))
+         (ss (session-create! cfg #f))
+         (req (prov-build-request 'anthropic (ss-model ss) "sys" #() "bash"))
+         (res `((request . ,req) (usage . #(8000 5000 20 #f)) (written . 3000) (cache-ms . 1000))))
+    (session-cache-arm! ss cfg res)
+    (let ((wire (cache-request (ss-cache ss))))
+      (check-true "refresh reuses the cached input without streaming or generating output"
+                  (and (equal? (json-alist-ref wire "messages") #()) (not (assoc "stream" wire))
+                       (equal? (json-alist-ref wire "max_tokens") 0)))
+      (session-cache-tick! ss cfg 301001)
+      (check-equal "never refresh an expired cache" (ss-cache ss) #f)
+      (session-cache-arm! ss cfg res)
+      (ss-budget-set! ss 0.000001)
+      (session-cache-tick! ss cfg 241000)
+      (check-equal "skip refresh above budget" (ss-cache ss) #f)))
   (write-file-atomic! (prices-path) "(collar-prices-v1)" #o600)
   (set! *prices-mtime* #f))
 
