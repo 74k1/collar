@@ -228,7 +228,7 @@
                       shell-name start-ms turn-count items-vec written? prev-items-vec
                       context-tokens total-in total-cached total-out total-cost
                       cmd-seq interactive? name named? created budget
-                      forked-from tree-head tree-next-id tree-nodes tree-pending tree-edited? prev-tree-head
+                      forked-from tree-head tree-next-id tree-nodes tree-pending edit-report prev-tree-head
                       model-entry moved? base-url-given window converted? heard cache)
   session-state?
   (dir             ss-dir)
@@ -262,7 +262,7 @@
   (tree-next-id    ss-tree-next-id    ss-tree-next-id-set!)
   (tree-nodes      ss-tree-nodes      ss-tree-nodes-set!)
   (tree-pending    ss-tree-pending    ss-tree-pending-set!)
-  (tree-edited?    ss-tree-edited?    ss-tree-edited?-set!)
+  (edit-report     ss-edit-report     ss-edit-report-set!)
   (prev-tree-head  ss-prev-tree-head  ss-prev-tree-head-set!)
   (model-entry     ss-model-entry     ss-model-entry-set!)   ;; the catalog's entry for the model: window, images
   (moved?          ss-moved?          ss-moved?-set!)        ;; /tree moved the conversation; the next prompt says so
@@ -512,10 +512,26 @@
                          (string? (json-alist-ref it "role" #f))))
                       (loop (+ i 1)))))))))
 
+;; The encoder already has each item's end offset. Four JSON bytes per token is
+;; a size estimate, not the provider's token count or a cache hit report.
+(define (prefix-tokens ends n)
+  (if (zero? n) 0 (quotient (+ (vector-ref ends (- n 1)) 3) 4)))
+
+(define (edit-report before ends after)
+  (let* ((a (vector-length before)) (b (vector-length after))
+         (kept (let loop ((i 0))
+                 (if (and (< i a) (< i b) (equal? (vector-ref before i) (vector-ref after i)))
+                     (loop (+ i 1)) i))))
+    (format "[harness] transcript.json: ~A->~A items, ~~~A->~~~A tokens. Unchanged prefix: ~A items (~~~A tokens)."
+            a b (prefix-tokens ends a) (prefix-tokens *encoded-ends* b) kept (prefix-tokens ends kept))))
+
 ;; What stands before and after the items in transcript.json.
 (define *transcript-head* "{\n  \"items\": [")
 (define (transcript-foot items)
-  (if (= (vector-length items) 0) "]\n}\n" "\n  ]\n}\n"))
+  (let* ((n (vector-length items)) (sizes (make-vector n)))
+    (do ((i 0 (+ i 1))) ((= i n))
+      (vector-set! sizes i (prefix-tokens *encoded-ends* (+ i 1))))
+    (string-append (if (zero? n) "]" "\n  ]") ",\n  \"prefix_tokens\": " (json->string sizes) "\n}\n")))
 
 (define (session-write-transcript! ss)
   (items-encode! (ss-items-vec ss))
@@ -1141,7 +1157,7 @@
            (ss-items-vec-set! ss adapted)
            (ss-prev-items-vec-set! ss (vector))
            (ss-tree-pending-set! ss #f)
-           (ss-tree-edited?-set! ss #f)
+           (ss-edit-report-set! ss #f)
            (ss-tree-head-set! ss target-id)
            (ss-moved?-set! ss moved?)
            (session-log-event! (ss-dir ss) "move" `(("node" . ,target-id) ("files_restored" . ,(not moved?))))
@@ -1158,7 +1174,7 @@
   (ss-items-vec-set! ss (ss-prev-items-vec ss))
   (ss-prev-items-vec-set! ss (vector))
   (ss-tree-pending-set! ss #f)
-  (ss-tree-edited?-set! ss #f)
+  (ss-edit-report-set! ss #f)
   (session-write-transcript! ss)
   (let ((prev-h (ss-prev-tree-head ss)))
     (if (and (integer? prev-h) (>= prev-h 0)
@@ -1407,7 +1423,7 @@
                               (transcript-check-tools (ss-proto ss) items (ss-tree-pending ss))
                               "malformed JSON or invalid native message schema")))
           (if (vector? candidate)
-              (begin
+              (let ((before (ss-items-vec ss)) (ends *encoded-ends*))
                 (session-ensure-tree! ss)
                 (when (= (vector-length (ss-prev-items-vec ss)) 0)
                   (ss-prev-items-vec-set! ss (ss-items-vec ss))
@@ -1415,7 +1431,7 @@
                 (ss-items-vec-set! ss candidate)
                 (session-write-transcript! ss)     ; in the form the next check compares with
                 (if (ss-tree-pending ss)
-                    (ss-tree-edited?-set! ss #t)
+                    (ss-edit-report-set! ss (edit-report before ends candidate))
                     (session-tree-push! ss 'edit "transcript edited" #f #f #t candidate))
                 'adopted)
               (begin
@@ -1469,7 +1485,7 @@
            (ss-items-vec-set! ss (vector))
            (ss-prev-items-vec-set! ss (vector))
            (ss-tree-pending-set! ss #f)
-           (ss-tree-edited?-set! ss #f)
+           (ss-edit-report-set! ss #f)
            (ss-context-tokens-set! ss 0)
            (session-append-user! ss (start-over-text record (vector-length items)) #f '() #f)
            (session-tree-push! ss 'edit "context full · started over" #f #f #t (ss-items-vec ss))
@@ -1642,10 +1658,10 @@
     (if (pair? tool-calls)
         (let ((cmds (map (lambda (tc) (tree-args-cmd (vector-ref tc 2))) tool-calls)))
           (ss-tree-pending-set! ss (cons new-items cmds))
-          (ss-tree-edited?-set! ss #f))
+          (ss-edit-report-set! ss #f))
         (begin
           (ss-tree-pending-set! ss #f)
-          (ss-tree-edited?-set! ss #f)
+          (ss-edit-report-set! ss #f)
           (session-tree-push! ss 'assistant (tree-one-line text 160) #f #f #f (list->vector new-items))))))
 
 ;; Only the last result carries the warning, job reports and meter.
@@ -1668,7 +1684,9 @@
   (let* ((tail (string-append (if (and (string? wake-note) (> (string-length wake-note) 0))
                                   (string-append "\n\n" wake-note) "")
                               "\n" (session-meter-line ss) (jobs-meter-note (ss-dir ss)) (silence-note ss)))
-         (note (if (string? edit-note) (string-append "\n[harness warning] " edit-note) ""))
+         (note (cond ((string? edit-note) (string-append "\n[harness warning] " edit-note))
+                     ((ss-edit-report ss) (string-append "\n" (ss-edit-report ss)))
+                     (else "")))
          (new-items (tool-result-items (ss-proto ss) results (string-append note tail))))
     ;; The model sees this copy only if we retry after HTTP 400.
     (when (> (vector-length (ss-prev-items-vec ss)) 0)
@@ -1679,10 +1697,10 @@
     (let* ((pend (ss-tree-pending ss))
            (asst-items (if pend (car pend) '()))
            (cmds (if pend (cdr pend) '()))
-           (edited? (ss-tree-edited? ss))
+           (edited? (ss-edit-report ss))
            (err? (and (any (lambda (r) (tool-result-error? (cdr r))) results) #t)))
       (ss-tree-pending-set! ss #f)
-      (ss-tree-edited?-set! ss #f)
+      (ss-edit-report-set! ss #f)
       (if edited?
           (session-tree-push! ss 'tool (tree-format-cmds cmds) #f err? #t (ss-items-vec ss) vcs-tree)
           (session-tree-push! ss 'tool (tree-format-cmds cmds) #f err? #f

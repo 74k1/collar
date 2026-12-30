@@ -3540,6 +3540,11 @@
                           '(("role" . "user") ("content" . "go on")))))
          (session-append-tool-results! ss '(("a" . "first") ("b" . "second")) #f)
          (let ((items (ss-items-vec ss)))
+           (check-true "the result reports the estimated unchanged prefix"
+                       (str-contains? (read-file-string path) "Unchanged prefix: 0 items (~0 tokens)"))
+           (check-equal "one cumulative estimate per item"
+                        (vector-length (json-alist-ref (json-parse-safe (read-file-string path)) "prefix_tokens"))
+                        (vector-length items))
            (check-equal "the edited tree snapshot contains both pairs"
                         (tree-reconstruct-items (ss-tree-nodes ss) (ss-tree-head ss)) items)
            (check-equal "a completed batch can stay in the next edit" (transcript-check-tools proto items #f) items)

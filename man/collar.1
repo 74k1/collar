@@ -1535,6 +1535,12 @@ Fetched when a model is called and the file is a day old.
 .It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /transcript.json
 The conversation.
 The model may edit it, and so may you.
+The array
+.Li prefix_tokens
+estimates the number of tokens through each item at four encoded bytes per token.
+It is recalculated on write and is not sent to the provider.
+After an edit, the tool result reports the change in size and the longest
+unchanged prefix. This is not a cache hit count.
 .It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /prompt.md
 What the instruction files,
 .Pa memory.md
