@@ -140,7 +140,7 @@
   (when *voice*
     (let ((p (vs-proc *voice*)))
       (set! *voice* #f)
-      (proc-kill-group! (vector-ref p 0) SIGKILL)
+      (proc-kill-child! (vector-ref p 0))
       (fd-close! (vector-ref p 1))
       (when (>= (vector-ref p 2) 0) (fd-close! (vector-ref p 2)))
       (proc-reap! (vector-ref p 0) 0))))

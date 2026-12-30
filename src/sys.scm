@@ -1653,10 +1653,15 @@ static const char *COLLAR_VERSION_fn(void) { return COLLAR_VERSION; }
       C_return(fcntl(f, F_SETFL, fl | O_NONBLOCK));")
    fd))
 
+(define proc-signal! (foreign-lambda int "kill" int int))
+
 (define (proc-kill-group! pid sig)
-  ((foreign-lambda* int ((int p) (int s))
-     "C_return(kill(-p, s));")
-   pid sig))
+  (proc-signal! (- pid) sig))
+
+;; Only for an unreaped child. Before setsid there is no group to signal.
+(define (proc-kill-child! pid)
+  (or (zero? (proc-kill-group! pid SIGKILL))
+      (zero? (proc-signal! pid SIGKILL))))
 
 ;; A nested collar needs time to stop its own process group. The shell may
 ;; exit before its children, or still be between fork and setsid.

@@ -1907,7 +1907,7 @@
         (cfg-p (vector-ref st 7))
         (req-p (vector-ref st 8)))
     (when (> cpid 0)
-      (when kill-curl? (proc-kill-group! cpid SIGKILL))
+      (when kill-curl? (proc-kill-child! cpid))
       (let wait ((i 0))
         (unless (or (proc-wait-nb cpid) (>= i 5))
           (sleep-ms 5)

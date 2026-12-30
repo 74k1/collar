@@ -3267,6 +3267,12 @@
                (json-alist-ref (vector-ref (user-content-with-images 'codex "see" '(("image/png" . "QUJD"))) 1) "type" #f)
                "input_image")
 
+  (let ((pid (process-fork (lambda () (sleep-ms 2000)))))
+    (proc-kill-child! pid)
+    (receive (child exited? status) (process-wait pid)
+      (check-equal "cancel a child before it has a process group"
+                   (list child exited? status) (list pid #f SIGKILL))))
+
   ;;; Tab in shell mode is bash's own
   (check-equal "what bash printed is the line and its matches"
                (parse-bash-completion "rc noise\n\x02git che\ncheckout  cherry  \r\n\r\ngit che\r\x01git che\x01 -v\x01exit\n")

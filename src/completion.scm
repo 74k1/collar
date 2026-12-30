@@ -67,7 +67,7 @@ END
   (when *bash-completion*
     (let ((pid (vector-ref *bash-completion* 2)))
       (fd-close! (vector-ref *bash-completion* 3))
-      (when kill? (proc-kill-group! pid SIGKILL))
+      (when kill? (proc-kill-child! pid))
       (proc-reap! pid)
       (set! *bash-completion* #f))))
 
