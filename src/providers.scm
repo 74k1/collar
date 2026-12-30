@@ -261,7 +261,6 @@
   ;;   Responses  index to #(item output-item)
   ;;   Chat       field name to #(field text-chunks) or #(details alist), see detail-merge
   (thinking-blocks ps-thinking-blocks ps-thinking-blocks-set!)
-  ;; #f or (vector expected-tool overage-path completed? rejected-limit claude-error)
   (claude-state    ps-claude-state    ps-claude-state-set!)
   ;; #f or the message of an error the provider sent inside the stream
   (error           ps-error           ps-error-set!)

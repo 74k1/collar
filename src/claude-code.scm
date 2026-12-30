@@ -3,17 +3,18 @@
 (define *claude-usage-credits-error*
   "Claude Code billing: the plan limit is used up and the request drew from usage credits. Collar aborted it and does not spend usage credits.")
 
+(define-record-type claude-state
+  (%make-claude-state expected-tool overage-path completed? rejected-limit error)
+  claude-state?
+  (expected-tool  cs-expected-tool)
+  (overage-path   cs-overage-path)
+  (completed?     cs-completed?     cs-completed?-set!)
+  (rejected-limit cs-rejected-limit cs-rejected-limit-set!)
+  (error          cs-error          cs-error-set!))
+
 (define (make-claude-state tools overage-path)
   (let ((name (and (> (vector-length tools) 0) (json-alist-ref (vector-ref tools 0) "name" #f))))
-    (vector (and name (string-append *claude-tool-prefix* name)) overage-path #f #f #f)))
-(define (cs-expected-tool cs)    (vector-ref cs 0))
-(define (cs-overage-path cs)     (vector-ref cs 1))
-(define (cs-completed? cs)       (vector-ref cs 2))
-(define (cs-completed?-set! cs v) (vector-set! cs 2 v))
-(define (cs-rejected-limit cs)   (vector-ref cs 3))
-(define (cs-rejected-limit-set! cs v) (vector-set! cs 3 v))
-(define (cs-error cs)            (vector-ref cs 4))
-(define (cs-error-set! cs v)     (vector-set! cs 4 v))
+    (%make-claude-state (and name (string-append *claude-tool-prefix* name)) overage-path #f #f #f)))
 
 (define (ps-check-claude-overage! ps)
   (let ((cs (ps-claude-state ps)))
