@@ -7,7 +7,10 @@
 ;; keys below on stdin. The line is never typed, so nothing in it can run. bash prints
 ;; \x02, the matches when Tab adds nothing and there are several, then
 ;; \x01 line-to-cursor \x01 rest-of-line \x01.
+;; FreeBSD pipes answer TIOCGPGRP. Start bash with stderr on /dev/null so it
+;; does not stop itself with SIGTTIN. Send readline output to the pipe here.
 (define *bash-setup* #<<END
+exec 2>&1
 unset HISTFILE PROMPT_COMMAND COLLAR_SETUP
 PS1=
 set -o emacs
@@ -84,7 +87,7 @@ END
                                      ("COLLAR_HEAD" . ,(substring text (editor-line-start ed) cur))
                                      ("COLLAR_TAIL" . ,(substring text cur (editor-line-end ed)))
                                      ("COLUMNS" . ,(number->string (max 20 (- (ts-cols ts) (gutter-width)))))))
-                           #t #t (session-sandbox-spec cfg (ts-session ts)))))
+                           #f #t (session-sandbox-spec cfg (ts-session ts)))))
     (if (not proc)
         (tui-complete-path! ts 1)
         (let ((sent (fd-write-nb (vector-ref proc 2) *bash-keys* 0)))
