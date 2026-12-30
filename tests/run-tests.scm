@@ -3485,6 +3485,10 @@
       (check-equal "send can set a variable" (send "a=42\n") 0)
       (check-equal "a second send reaches the same shell" (send "echo $a; exit\n") 0)
       (check-equal "the shell exits on command" (wait-main (list "-t" "3" n)) 0)
+      (check-equal "wait prints the first matching job"
+                   (with-output-to-string (lambda () (wait-main (list "-m" "42" n))))
+                   (string-append n "\n"))
+      (check-equal "wait reports no match after exit" (wait-main (list "-m" "lost" n)) 1)
       (check-equal "the variable was preserved" (file-tail (job-path id "log") 16) "42\n")
       (check-equal "the supervisor removes the pipe" (file-exists? (job-input id (jobs-session))) #f)
       (check-equal "a finished job refuses input" (send "echo 1\n") 2)

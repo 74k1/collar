@@ -61,7 +61,7 @@ static void __attribute__((constructor)) collar_heap_reserve(void) {
     "       collar bg [-i] [-a] [-m note] cmd start a job (-i: accept input, -a: wake after the run)\n"
     "       collar send <n>                   send standard input to a job started with -i\n"
     "       collar jobs [-a] [--json]         number, state, time, command\n"
-    "       collar wait [-t seconds] [n...]   return when they have ended, with their status\n"
+    "       collar wait [-t sec] [-m text] [n...]  wait for all exits or the first log with text\n"
     "       collar kill [-s signal] <n...>    signal a job and everything it started\n"
     "       collar name <words>               name this session after its task\n"
     "       collar ask question [option...]   ask for a choice or a written answer\n"

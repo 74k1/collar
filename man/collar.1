@@ -46,6 +46,7 @@
 .Nm
 .Cm wait
 .Op Fl t Ar seconds
+.Op Fl m Ar text
 .Op Ar n ...
 .Nm
 .Cm kill
@@ -420,8 +421,13 @@ if the job ended without a record.
 Inside a session the list is that session's jobs;
 .Fl a ,
 or running outside a session, lists all.
-.It Cm wait Oo Fl t Ar seconds Oc Op Ar n ...
+.It Cm wait Oo Fl t Ar seconds Oc Oo Fl m Ar text Oc Op Ar n ...
 Return when the jobs named have ended; with none named, the session's jobs.
+With
+.Fl m ,
+print the number of the first job whose log contains the literal text and return.
+This checks the last 256 KiB of each log, including earlier output.
+Use a distinct marker for each request.
 A message sent to the model while it waits reaches it when the wait ends.
 Where nothing wakes the model, as with
 .Fl p ,
@@ -1668,6 +1674,9 @@ exit 1 when there is nothing to list.
 .Cm wait
 exits 0 if every job ended with 0, else with the status of the first that did
 not, and 124 when the time ran out first.
+With
+.Fl m ,
+it exits 0 on a match, 1 if all jobs ended without a match, or 124 on timeout.
 .Cm kill
 exits 1 if a job was not running.
 .Cm goal

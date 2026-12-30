@@ -288,32 +288,45 @@
      js)
     (if (null? js) 1 0)))
 
-;; collar wait [-t seconds] [n...]: return when the jobs named have ended; with none
+;; collar wait [-t seconds] [-m text] [n...]: return when the jobs named have ended; with none
 ;; named, the session's jobs. Exit status: 0 if all ended with 0, else that of the first
 ;; that did not; 124 when the time ran out first.
 (define (wait-main args)
-  (let parse ((xs args) (limit #f) (ids '()))
+  (let parse ((xs args) (limit #f) (ids '()) (match #f))
     (cond
       ((and (pair? xs) (string=? (car xs) "-t"))
        (let ((s (and (pair? (cdr xs)) (string->number (cadr xs)))))
-         (if (and s (>= s 0))
-             (parse (cddr xs) s ids)
+         (if (and (real? s) (finite? s) (>= s 0))
+             (parse (cddr xs) s ids match)
              (jobs-fail "wait: -t takes a number of seconds"))))
+      ((and (pair? xs) (string=? (car xs) "-m"))
+       (if (and (pair? (cdr xs)) (positive? (string-length (cadr xs))))
+           (parse (cddr xs) limit ids (cadr xs))
+           (jobs-fail "wait: -m takes nonempty text")))
       ((pair? xs)
        (let ((n (job-number (car xs))))
-         (if n (parse (cdr xs) limit (cons n ids)) (jobs-fail (string-append "wait: not a job number: " (car xs))))))
+         (if n (parse (cdr xs) limit (cons n ids) match) (jobs-fail (string-append "wait: not a job number: " (car xs))))))
       (else
        (let* ((ids (if (null? ids) (map job-id (jobs-list (jobs-session))) (reverse ids)))
+              (logs (and match (map (lambda (id) (cons id -1)) ids)))
               (missing (filter (lambda (id) (not (file-exists? (job-path id "cmd")))) ids))
               (deadline (and limit (+ (now-ms) (inexact->exact (round (* limit 1000)))))))
+         ;; Logs are append-only. Do not reread an idle job on every poll.
+         (define (matched? entry)
+           (let* ((path (job-path (car entry) "log"))
+                  (size (handle-exceptions _ #f (file-size path))))
+             (and size (> size (cdr entry))
+                  (begin (set-cdr! entry size)
+                         (str-contains? (or (file-tail path (min size 262144)) "") match)))))
          (if (pair? missing)
              (jobs-fail (string-append "wait: no job " (number->string (car missing))))
              (let poll ()
                (let ((js (map job-read ids)))
                  (cond
+                   ((and match (find matched? logs)) => (lambda (entry) (print (car entry)) 0))
                    ((not (any (lambda (j) (eq? (job-state j) 'running)) js))
                     (let ((bad (find (lambda (j) (not (eqv? (job-rc j) 0))) js)))
-                      (if bad (or (job-rc bad) 255) 0)))
+                      (cond (match 1) (bad (or (job-rc bad) 255)) (else 0))))
                    ((and deadline (>= (now-ms) deadline)) 124)
                    (else (sleep-ms 100) (poll)))))))))))
 
