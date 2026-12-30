@@ -501,7 +501,8 @@ static void collar_closefrom(int low) {
 #if defined(__FreeBSD__) || (defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34)))
     closefrom(low);
 #elif defined(__NetBSD__) || defined(__OpenBSD__)
-    if (closefrom(low) < 0) _exit(126);
+    /* OpenBSD reports EBADF if there is nothing to close. */
+    if (closefrom(low) < 0 && errno != EBADF) _exit(126);
 #else
 #if defined(__linux__) && defined(SYS_close_range)
     if (syscall(SYS_close_range, (unsigned)low, ~0U, 0) == 0) return;
