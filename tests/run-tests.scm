@@ -697,6 +697,19 @@
       (check-equal "Gemini replays the signed part in place" (json-alist-ref (vector-ref (json-alist-ref body "contents") 1) "parts") parts)
       (check-true "no tools or model in the Gemini no-tools body" (not (or (assoc "tools" body) (assoc "model" body)))))))
 
+(let ((stop "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}")
+      (call "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"bash\",\"args\":{\"command\":\"pwd\"}}}]}}]}"))
+  (for-each
+   (lambda (events)
+     (let ((ps (make-prov-stream 'gemini -1 -1 #f #f -1 '() "" '() '() '() '() 200 #f 0 0 0 #f #f #f)))
+       (ps-request-set! ps (prov-build-request 'gemini "gemini-test" "sys" #() "bash"))
+       (for-each (lambda (event) (ps-process-sse-line! ps event)) events)
+       (check-true "an invalid Gemini stream cannot run a command" (not (sexp-ref (prov-stream-result ps) 'ok?)))))
+   (list (list call stop "data: {\"candidates\":[{\"finishReason\":\"SAFETY\"}]}")
+         (list call "data: {\"candidates\":[{\"finishReason\":\"STOP\"}],\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}")
+         (list stop call)
+         (list call "data: {" stop))))
+
 (let ((ps (make-prov-stream 'gemini -1 -1 #f #f -1 '() "" '() '() '() '() 200 #f 0 0 0 #f #f #f)))
   (ps-request-set! ps (prov-build-request 'gemini "gemini-test" "sys" #() "bash" no-tools?: #t))
   (ps-handle-gemini-json! ps

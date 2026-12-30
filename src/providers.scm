@@ -1303,6 +1303,8 @@
                (ps-stop-reason-set! ps "[DONE]"))
              (unless (or (string=? payload "") (string=? payload "[DONE]"))
                (let ((obj (json-parse-safe payload)))
+                 (when (and (eq? (ps-proto ps) 'gemini) (not (json-object? obj)))
+                   (ps-note-error! ps '(("error" . "Invalid Gemini stream event."))))
                  (when (and obj (json-object? obj))
                    (unless (member (json-alist-ref obj "type" #f) '("ping" "keepalive"))
                      (ps-last-data-set! ps (now-ms)))
