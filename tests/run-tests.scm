@@ -1150,6 +1150,32 @@
       (check-true "--no-tools omits websearch"
                   (not (str-contains? (build-system-prompt "sh" 'anthropic "" #t) "websearch")))
       (set-environment-variable! "PATH" path))
+    (let ((inner (project-index-path sub)) (here (current-directory))
+          (moved (make-pathname repo "moved")) (cfg (load-config '())))
+      (mkdir-p-mode! (make-pathname sub ".git") #o700)
+      (mkdir-p-mode! (pathname-directory inner) #o700)
+      (write-file-atomic! (project-index-path repo) "OUTER_NOTES" #o600)
+      (create-symbolic-link (project-index-path repo) inner)
+      (change-directory sub)
+      (check-true "neither a symlink nor a parent supplies a nested repository's index"
+                  (not (str-contains? (load-prompt-files #f #f) "OUTER_NOTES")))
+      (delete-file inner)
+      (write-file-atomic! inner "INNER_NOTES" #o600)
+      (let* ((ss (session-create! cfg #f)) (text (session-prompt-files! ss cfg)))
+        (check-true "only the nearest repository supplies the index"
+                    (and (str-contains? text "INNER_NOTES") (not (str-contains? text "OUTER_NOTES"))))
+        (session-write-transcript! ss)
+        (write-file-atomic! inner "NEW_NOTES" #o600)
+        (check-equal "resume keeps the original project notes"
+                     (session-prompt-files! (session-load! cfg (ss-dir ss) #f) cfg) text)
+        (check-true "a new session reads the revised index"
+                    (str-contains? (session-prompt-files! (session-create! cfg #f) cfg) "NEW_NOTES")))
+      (change-directory here)
+      (rename-file sub moved)
+      (change-directory moved)
+      (check-true "a moved repository does not inherit the old index"
+                  (not (str-contains? (load-prompt-files #f #f) "NEW_NOTES")))
+      (change-directory here))
     (unset-environment-variable! "COLLAR_NO_AGENTS_MD"))
 
   ;;; 7. The goal wrapper's own parts
