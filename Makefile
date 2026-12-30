@@ -35,6 +35,8 @@ STATIC_PIE := -static-pie -Wl,-z,pack-relative-relocs
 LINK := $(CSC) $(if $(CHICKEN_A),-static)
 ifneq ($(CHICKEN_A),)
 ifeq ($(shell echo 'int main(void) { return 0; }' | $(CC) $(STATIC_PIE) -x c - -o /dev/null 2>/dev/null && echo yes),yes)
+# No C++ exceptions or asynchronous stack unwinding in the generated C.
+CSC_FLAGS += -C -fno-asynchronous-unwind-tables -C -fno-unwind-tables
 LINK := $(CC) $(STATIC_PIE)
 LDLIBS := $(CHICKEN_A) -lm
 endif
