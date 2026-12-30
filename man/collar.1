@@ -1131,6 +1131,17 @@ If a provider refuses it with HTTP 400 or 422,
 .Nm
 removes it from the transcript and sends the request again.
 .Pp
+When the model or provider changes,
+.Nm
+keeps the most recent 32 KiB of successful shell output in whole results.
+For earlier results of 1 KiB or more, it saves the text in the session directory
+with mode 0600 and gives the new model a command to read it.
+Errors, commands that timed out, direct
+.Cm collar ask
+answers and user messages stay in the conversation.
+This does not change the earlier branch in
+.Pa tree.jsonl .
+.Pp
 If the new model has a different API, messages, commands and command output are
 converted to its form.
 Thinking and images are not, and

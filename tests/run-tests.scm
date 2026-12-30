@@ -695,6 +695,28 @@
                "{\"models\":[{\"name\":\"models/gemini-test\",\"supportedGenerationMethods\":[\"generateContent\"]},{\"name\":\"models/gemini-embed\"}]}"))
              '("gemini-test"))
 
+(let* ((body (make-string 2400 #\a))
+       (path (make-pathname *test-tmp* (string-append "output-" (sha256-hex body))))
+       (result (lambda (s) `(("role" . "tool") ("content" . ,s))))
+       (items (vector (result (string-append body "\n[exit 0]\n[harness] turn 1"))
+                      (result (string-append body "\n[exit 2]"))
+                      (result (string-append body "\n[exit 0]\n[timed out after 2s; exit 1]"))
+                      (result (string-append (make-string 33000 #\b) "\n[exit 0]"))))
+       (sent (handoff-items *test-tmp* items)))
+  (check-equal "old successful output is recoverable" (read-file-string path) body)
+  (check-true "handoff gives a retrieval command and keeps the meter"
+              (and (str-contains? (json->string sent) (string-append "cat " (shell-word path)))
+                   (str-suffix? "[exit 0]\n[harness] turn 1" (json-alist-ref (vector-ref sent 0) "content"))))
+  (check-equal "errors, timeouts and recent output stay" (subvector sent 1 4) (subvector items 1 4))
+  (check-true "second handoff leaves references alone" (eq? (handoff-items *test-tmp* sent) sent)))
+
+(let* ((call (vector "q" "bash" '(("command" . "collar ask Where?")) "{}"))
+       (ask (assistant-items 'anthropic "" '() (list call)))
+       (answer (tool-result-items 'anthropic `(("q" . ,(string-append (make-string 2048 #\x) "\n[exit 0]"))) ""))
+       (recent (tool-result-items 'anthropic `(("r" . ,(string-append (make-string 32769 #\y) "\n[exit 0]"))) ""))
+       (items (list->vector (append ask answer recent))))
+  (check-equal "handoff keeps an answer from the operator" (handoff-items *test-tmp* items) items))
+
 ;; A provider can stop after it has already streamed text or the start of a command.
 (for-each
  (lambda (proto event expected)
