@@ -71,6 +71,21 @@
         ((< n 1048576) (string-append (number->string (quotient (+ n 512) 1024)) " KB"))
         (else (string-append (number->string (/ (round (* 10 (/ n 1048576.0))) 10)) " MB"))))
 
+;; Recover inline images when changing APIs. Never fetch a remote URL.
+(define (item-images item)
+  (define (image part)
+    (let* ((source (or (json-alist-ref part "inlineData") (json-alist-ref part "source")))
+           (mime (or (json-alist-ref source "mimeType") (json-alist-ref source "media_type")))
+           (data (json-alist-ref source "data"))
+           (link (json-alist-ref part "image_url"))
+           (url (if (string? link) link (json-alist-ref link "url")))
+           (cut (and (string? url) (str-prefix? "data:image/" url) (str-index-of url ";base64,"))))
+      (cond (cut (cons (substring url 5 cut) (substring url (+ cut 8))))
+            ((and (string? mime) (str-prefix? "image/" mime) (string? data)) (cons mime data))
+            (else #f))))
+  (let ((parts (or (json-alist-ref item "parts") (json-alist-ref item "content"))))
+    (if (vector? parts) (filter-map image (vector->list parts)) '())))
+
 ;; The content of a user message that carries images, in the provider's own form.
 ;; images: ((media-type . base64) ...)
 (define (user-content-with-images proto text images)

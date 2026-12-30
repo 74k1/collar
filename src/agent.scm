@@ -299,7 +299,7 @@
     (else                     'chat)))
 
 ;; The transcript in the form of another API: what was said, the commands and what they
-;; printed. Thinking and images stay behind. A call gets a new ID, because an API can
+;; printed. Thinking stays behind. A call gets a new ID, because an API can
 ;; refuse the form of another's, or an ID that occurs again.
 (define (transcript-convert proto items)
   (let ((out '()) (text '()) (calls '()) (results '()) (n 0))
@@ -348,10 +348,10 @@
            ((equal? role "user")
             (for-each (lambda (b) (result! (json-alist-ref b "tool_use_id") (json-alist-ref b "content")))
                       (blocks-of content "tool_result"))
-            (let ((t (tree-item-text content)))
-              (unless (blank? t)
+            (let ((t (tree-item-text content)) (images (item-images native)))
+              (when (or (pair? images) (not (blank? t)))
                 (flush!)
-                (emit! (list (user-item proto t '()))))))
+                (emit! (list (user-item proto t images))))))
            ((equal? role "assistant")
             (say! (tree-item-text content))
             (for-each (lambda (b) (call! (json-alist-ref b "id") (json-alist-ref b "name") (json-alist-ref b "input" '())))
@@ -1643,7 +1643,7 @@
 
 ;; Said once after the conversation went from one API's form to another's.
 (define converted-text
-  "[harness] The conversation was converted from the form of another model's API. Messages, commands and output are all there. Reasoning and images are not: open an image file again if you need it.")
+  "[harness] The conversation was converted from the form of another model's API. Messages, inline images, commands and output were converted. Reasoning was not.")
 
 ;; The text of a user message without what the harness said in it.
 (define (without-harness-notes text)

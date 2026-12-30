@@ -4777,6 +4777,10 @@
        (lambda (from)
          (for-each
           (lambda (to)
+            (let ((images '(("image/png" . "aQ=="))))
+              (check-equal (format "~A to ~A keeps images without text" from to)
+                           (transcript-convert to (vector (user-item from "" images)))
+                           (vector (user-item to "" images))))
             (check-equal (format "~A to ~A keeps commands and output" from to)
                          (transcript-convert to (said from "functions.bash:0" "functions.bash:1"))
                          (said to "call_1" "call_2")))
