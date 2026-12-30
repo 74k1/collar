@@ -476,7 +476,7 @@
 ;; Preserves active SGR codes across wrapped rows.
 (define (wrap-text-with-ansi text width)
   (let ((w (max 1 width)))
-    (append-map (lambda (line) (wrap-single-line-ansi line w))
+    (append-map (lambda (line) (wrap-single-line-ansi line w #f))
                 (str-split-lines text))))
 
 (define (osc8-open-link? seq)
@@ -511,10 +511,15 @@
 
 ;; Word-wrap a single ANSI line in O(N) time using byte-range slices (zero per-char
 ;; string copies), keeping ANSI SGR and OSC-8 hyperlink state across wrapped rows.
-(define (wrap-single-line-ansi line width)
+(define (wrap-single-line-ansi line width mark)
   (if (<= (visible-width line) width)
       (list line)
       (let ((len (string-length line)))
+        (define (add-row rows start row)
+          (cons (if (and mark (pair? rows))
+                    (mark (car rows) (char=? (string-ref line (- start 1)) #\space) row)
+                    row)
+                rows))
         (define (emit-row pfx start end act lnk)
           (string-append pfx
                          (if (< start end) (substring line start end) "")
@@ -525,7 +530,7 @@
                    (rows '()))
           (if (>= i len)
               (let ((tail (if (< seg-start len) (substring line seg-start len) "")))
-                (reverse (cons (if (string=? prefix "") tail (string-append prefix tail)) rows)))
+                (reverse (add-row rows seg-start (if (string=? prefix "") tail (string-append prefix tail)))))
               (let ((b (char->integer (string-ref line i))))
                 (cond
                   ;; Escape sequence: update active SGR / OSC-8 state in-place without copying
@@ -549,7 +554,7 @@
                        ;; Space at exact end of line: drop trailing space and break
                        (let ((closed (emit-row prefix seg-start i active link)))
                          (loop (+ i 1) (+ i 1) (string-append link active) 0 active link
-                               #f 0 "" "" (cons closed rows)))))
+                               #f 0 "" "" (add-row rows seg-start closed)))))
                   ;; Printable ASCII fast path (cw = 1, next = i + 1)
                   ((and (> b 32) (< b 127))
                    (cond
@@ -559,11 +564,11 @@
                      (sp-end
                       (let ((closed (emit-row prefix seg-start sp-end sp-active sp-link)))
                         (loop sp-next sp-next (string-append sp-link sp-active) 0 sp-active sp-link
-                              #f 0 "" "" (cons closed rows))))
+                              #f 0 "" "" (add-row rows seg-start closed))))
                      ((> row-w 0)
                       (let ((closed (emit-row prefix seg-start i active link)))
                         (loop i i (string-append link active) 0 active link
-                              #f 0 "" "" (cons closed rows))))
+                              #f 0 "" "" (add-row rows seg-start closed))))
                      (else
                       (loop (+ i 1) seg-start prefix 1 active link #f 0 "" "" rows))))
                   ;; Non-ASCII / control character
@@ -577,11 +582,11 @@
                          (sp-end
                           (let ((closed (emit-row prefix seg-start sp-end sp-active sp-link)))
                             (loop sp-next sp-next (string-append sp-link sp-active) 0 sp-active sp-link
-                                  #f 0 "" "" (cons closed rows))))
+                                  #f 0 "" "" (add-row rows seg-start closed))))
                          ((> row-w 0)
                           (let ((closed (emit-row prefix seg-start i active link)))
                             (loop i i (string-append link active) 0 active link
-                                  #f 0 "" "" (cons closed rows))))
+                                  #f 0 "" "" (add-row rows seg-start closed))))
                          (else
                           (loop next seg-start prefix cw active link #f 0 "" "" rows)))))))))))))
 

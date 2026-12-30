@@ -583,9 +583,6 @@
 (define CC-JOIN "\x1b]8;id=pcj;\x07")
 (define CC-WRAP "\x1b]8;id=pcw;\x07")
 (define CC-WORD "\x1b]8;id=pcb;\x07")
-;; Private intra-wrap markers; never leave cc-wrap-prose.
-(define CC-SPACE "\x1b]7377;pcs\x07")
-(define CC-LINE  "\x1b]7377;pcl\x07")
 
 (define (cc-table-mark id line-idx)
   (string-append "\x1b]8;id=pct" id "." (number->string line-idx) ";\x07"))
@@ -613,57 +610,14 @@
 (define (cc-has-table-mark? line)
   (str-contains? line "\x1b]8;id=pct"))
 
-;; Mark runs of spaces between visible text and line starts for cc-wrap-prose.
-(define (cc-mark-spaces line)
-  (let ((len (string-length line)))
-    (let loop ((i 0) (start 0) (seen-vis? #f) (acc (list CC-LINE)))
-      (define (flush end a)
-        (if (< start end) (cons (substring line start end) a) a))
-      (if (>= i len)
-          (string-concat-rev (flush len acc))
-          (let ((b (char->integer (string-ref line i))))
-            (cond
-              ((= b 27)
-               (let ((esc-end (ansi-seq-end line i)))
-                 (if esc-end
-                     (loop esc-end start seen-vis? acc)
-                     (loop (+ i 1) start #t acc))))
-              ((= b 32)
-               (let scan ((j (+ i 1)))
-                 (if (and (< j len) (= (char->integer (string-ref line j)) 32))
-                     (scan (+ j 1))
-                     (let ((has-next? (and (< j len)
-                                           (not (char=? (string-ref line j) #\newline))
-                                           (not (char=? (string-ref line j) #\return)))))
-                       (if (and seen-vis? has-next?)
-                           (loop j i seen-vis? (cons CC-SPACE (flush i acc)))
-                           (loop j start seen-vis? acc))))))
-              ((= b 10)
-               (loop (+ i 1) (+ i 1) #f (cons CC-LINE (cons "\n" (flush i acc)))))
-              (else
-               (loop (+ i 1) start #t acc))))))))
-
-;; Does row end with CC-SPACE followed only by ANSI sequences / spaces?
-(define (cc-wrapped-end? row)
-  (let ((pos (str-last-index-of row CC-SPACE)))
-    (if (not pos)
-        #f
-        (let ((tail (substring row (+ pos (string-length CC-SPACE)))))
-          (string=? (str-trim (strip-terminal-sequences tail)) "")))))
-
 (define (cc-wrap-prose line width)
-  (let ((wrapped (wrap-text-with-ansi (cc-mark-spaces line) (max 1 width))))
-    (let loop ((rows wrapped) (prev "") (acc '()))
-      (if (null? rows)
-          (reverse acc)
-          (let* ((row (car rows))
-                 (clean (str-replace-all (str-replace-all row CC-SPACE "") CC-LINE ""))
-                 (has-line? (str-contains? row CC-LINE))
-                 (blank? (string=? (str-trim (strip-terminal-sequences clean)) ""))
-                 (marked (if (or has-line? blank?)
-                             clean
-                             (string-append (if (cc-wrapped-end? prev) CC-WRAP CC-WORD) clean))))
-            (loop (cdr rows) row (cons marked acc)))))))
+  (define (blank? row)
+    (string=? (str-trim (strip-terminal-sequences row)) ""))
+  (define (mark prev space? row)
+    (cond ((blank? row) row)
+          ((and space? (not (blank? prev))) (string-append CC-WRAP row))
+          (else (string-append CC-WORD row))))
+  (wrap-single-line-ansi line (max 1 width) mark))
 
 ;; Hard-wrap code line in O(N) using byte-range slices, keeping every character
 ;; and carrying active SGR across wrapped rows.

@@ -268,9 +268,12 @@
 
 (let ((res (copy-all *para* 40)))
   (check-true "prose wrapped into >= 3 rows" (>= (length (car res)) 3))
-  (check-equal "wrapped paragraph copies as one line" (cdr res) *para*)
-  (check-true "no private space marks leak"
-              (not (any (lambda (l) (str-contains? l "\x1b]7377;")) (car res)))))
+  (check-equal "wrapped paragraph copies as one line" (cdr res) *para*))
+
+(check-equal "only a break between words restores a space"
+             (cc-wrap-prose " abcd ef" 3)
+             (list "" (string-append CC-WORD "abc") (string-append CC-WORD "d")
+                   (string-append CC-WRAP "ef")))
 
 (let ((src (string-append *para* "\n\nSecond paragraph that is long enough to wrap at forty columns too.\nA soft break.")))
   (check-equal "paragraphs and line breaks stay separate" (cdr (copy-all src 40)) src))
