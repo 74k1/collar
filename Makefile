@@ -78,7 +78,11 @@ PREFIX ?= /usr/local
 all: build
 
 # Everything that is built goes to $(BUILD_DIR); nothing is written beside the sources.
-build: $(BUILD_DIR)/collar
+build: $(BUILD_DIR)/collar $(BUILD_DIR)/collar-ws
+
+$(BUILD_DIR)/collar-ws: src/ws.c
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LDFLAGS) -lcurl -o $@
 
 $(BUILD_DIR)/collar: $(SRCS) Makefile VERSION src/bytes.h src/spinners_data.h src/syntax.h src/voice.h
 	@mkdir -p $(BUILD_DIR)
@@ -86,7 +90,7 @@ $(BUILD_DIR)/collar: $(SRCS) Makefile VERSION src/bytes.h src/spinners_data.h sr
 	$(LINK) $@.o $(LDLIBS) -o $@
 
 # Only the main executable needs the static libc from the Nix shell.
-test smoke bench: private export NIX_LDFLAGS := $(filter-out %-static/lib,$(NIX_LDFLAGS))
+test smoke bench $(BUILD_DIR)/collar-ws: private export NIX_LDFLAGS := $(filter-out %-static/lib,$(NIX_LDFLAGS))
 test: $(BUILD_DIR)/collar
 	$(CSC) -O2 -I src -C -Isrc tests/mock-server.scm -o $(BUILD_DIR)/mock-server
 	$(CSC) -block -d0 -I src -C -Isrc -C -DCOLLAR_VERSION=\"$(COLLAR_VERSION)\" tests/run-tests.scm -o $(BUILD_DIR)/run-tests
@@ -98,9 +102,10 @@ smoke: $(BUILD_DIR)/collar
 bench: $(BUILD_DIR)/collar
 	bash tests/startup-bench.sh $(BUILD_DIR)/collar
 
-install: $(BUILD_DIR)/collar
+install: build
 	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/man/man1
 	install -m 0755 $(BUILD_DIR)/collar $(DESTDIR)$(PREFIX)/bin/collar
+	install -m 0755 $(BUILD_DIR)/collar-ws $(DESTDIR)$(PREFIX)/bin/collar-ws
 	install -m 0644 man/collar.1 $(DESTDIR)$(PREFIX)/share/man/man1/collar.1
 
 clean:

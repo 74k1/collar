@@ -1,5 +1,4 @@
-;;;; providers.scm — Streaming HTTP/SSE client over lazy non-blocking curl,
-;;;; plus Claude Code CLI relay transport.
+;;;; providers.scm — Streaming HTTP/SSE and WebSocket clients, and the Claude Code CLI relay.
 ;;;;
 ;;;; Protocols supported:
 ;;;;   - 'anthropic        (/v1/messages)
@@ -222,7 +221,7 @@
                      in-tok cached-tok out-tok
                      on-text on-thinking done?
                      relay-wfd thinking-blocks claude-state error cost retry-after
-                     last-data idle-ms interrupted? written request cache-ms)
+                     last-data idle-ms interrupted? written request cache-ms ws)
   prov-stream?
   (proto           ps-proto)
   (pid             ps-pid)
@@ -263,7 +262,8 @@
   (interrupted?    ps-interrupted?    ps-interrupted?-set!)
   (written         ps-written         ps-written-set!)
   (request         ps-request         ps-request-set!)
-  (cache-ms        ps-cache-ms        ps-cache-ms-set!))
+  (cache-ms        ps-cache-ms        ps-cache-ms-set!)
+  (ws              ps-ws              ps-ws-set!))
 
 (define (make-prov-stream proto pid fd req-path cfg-path relay-pid extra-files
                           line-buf raw-acc text-acc thinking-acc
@@ -276,7 +276,7 @@
                      tool-blocks http-status stop-reason
                      in-tok cached-tok out-tok
                      on-text on-thinking done?
-                     relay-wfd thinking-blocks claude-state #f #f #f (now-ms) #f #f 0 #f #f))
+                     relay-wfd thinking-blocks claude-state #f #f #f (now-ms) #f #f 0 #f #f #f))
 
 (define *claude-usage-credits-error*
   "Claude Code billing: the plan limit is used up and the request drew from usage credits. Collar aborted it and does not spend usage credits.")
@@ -729,9 +729,31 @@
 ;; Chat endpoints that explicitly refused stream_options in this process.
 (define *no-stream-options* '())
 
-;; Spawn non-blocking streaming request (curl SSE or Claude Code CLI).
+;; One correction at a time. The queue head belongs to the caller until the
+;; next response.created confirms that the server continued the response.
+;; State: ready, pending, the accepted steer ID, or refused.
+(define-record-type ws-call
+  (make-ws-call id state continue)
+  ws-call?
+  (id ws-id ws-id-set!)
+  (state ws-state ws-state-set!)
+  (continue ws-continue))
+
+(define *ws-disabled?* #f)
+
+(define (ws-model? model)
+  (and (str-prefix? "gpt-" model)
+       (let loop ((i 4))
+         (cond ((and (< i (string-length model)) (char-numeric? (string-ref model i)))
+                (loop (+ i 1)))
+               (else (and (> i 4) (or (= i (string-length model))
+                                      (memv (string-ref model i) '(#\. #\-)))
+                          (>= (string->number (substring model 4 i)) 6)))))))
+
+;; Only the interactive Responses client supplies a continuation.
 (define (prov-start-stream! proto base-url api-key req-obj work-dir
-                            #!key (on-text #f) (on-thinking #f) (extra-headers '()) (idle-s 300))
+                            #!key (on-text #f) (on-thinking #f) (extra-headers '()) (idle-s 300)
+                                  (on-continue #f))
   (prices-refresh!)
   (mkdir-p-mode! work-dir #o700)
   (if (eq? proto 'claude-code)
@@ -742,60 +764,71 @@
              (req-path (make-pathname work-dir (string-append "req-" tag ".json")))
              (cfg-path (make-pathname work-dir (string-append "hdr-" tag ".cfg")))
              (url (prov-endpoint-url proto base-url))
+             (ws-bin (and on-continue (not *ws-disabled?*) (memq proto '(openai-responses codex))
+                          (equal? url "https://api.openai.com/v1/responses")
+                          (null? extra-headers) (not (get-environment-variable "COLLAR_CURL"))
+                          (ws-model? (json-alist-ref req-obj "model" ""))
+                          (let* ((exe (installed-exe-path))
+                                 (bin (and exe (make-pathname (pathname-directory exe) "collar-ws"))))
+                            (and bin (file-exists? bin) (file-executable? bin) bin))))
              (req-obj (if (and (eq? proto 'openai-chat) (member url *no-stream-options*))
                           (filter (lambda (p) (not (equal? (car p) "stream_options"))) req-obj)
                           req-obj))
-             (auth-hdr
-              (case proto
-                ((anthropic)
-                 (string-append
-                  "header = \"x-api-key: " (curl-escape-cfg-val api-key) "\"\n"
-                  "header = \"anthropic-version: 2023-06-01\"\n"))
-                (else
-                 (string-append
-                  (if (> (string-length api-key) 0)
-                      (string-append "header = \"Authorization: Bearer " (curl-escape-cfg-val api-key) "\"\n")
-                      "")
-                  ;; With a ChatGPT sign-in this header picks the cache, not the key in the body
-                  (if (eq? proto 'codex)
-                      (string-append "header = \"session-id: "
-                                     (json-alist-ref req-obj "prompt_cache_key" "") "\"\n")
-                      "")))))
-             (extra-hdr-str
-              (string-concat
-               (map (lambda (kv)
-                      (string-append "header = \""
-                                     (curl-escape-cfg-val (car kv)) ": "
-                                     (curl-escape-cfg-val (cdr kv)) "\"\n"))
-                    extra-headers)))
+             (headers
+              (append
+               (cond ((eq? proto 'anthropic)
+                      (list (cons "x-api-key" api-key) (cons "anthropic-version" "2023-06-01")))
+                     ((positive? (string-length api-key))
+                      (list (cons "Authorization" (string-append "Bearer " api-key))))
+                     (else '()))
+               (if (eq? proto 'codex)
+                   (list (cons "session-id" (json-alist-ref req-obj "prompt_cache_key" ""))) '())
+               extra-headers))
+             (lines (map (lambda (kv)
+                           (let ((line (string-append (car kv) ": " (cdr kv))))
+                             (when (or (str-contains? line "\r") (str-contains? line "\n")
+                                       (str-contains? line "\x00"))
+                               (error "Invalid provider header"))
+                             line)) headers))
              (cfg-text
-              (string-append
-               "url = \"" (curl-escape-cfg-val url) "\"\n"
-               "header = \"Content-Type: application/json\"\n"
-               "header = \"Accept: text/event-stream, application/json\"\n"
-               auth-hdr
-               extra-hdr-str
-               "write-out = \"\\n__COLLAR_HTTP_STATUS__:%{http_code} %header{retry-after}\\n\"\n"))
+              (if ws-bin
+                  (if (null? lines) "" (string-append (str-join lines "\n") "\n"))
+                  (string-append
+                   "url = \"" (curl-escape-cfg-val url) "\"\n"
+                   "header = \"Content-Type: application/json\"\n"
+                   "header = \"Accept: text/event-stream, application/json\"\n"
+                   (string-concat (map (lambda (line)
+                                         (string-append "header = \"" (curl-escape-cfg-val line) "\"\n")) lines))
+                   "write-out = \"\\n__COLLAR_HTTP_STATUS__:%{http_code} %header{retry-after}\\n\"\n")))
              (curl-bin (or (get-environment-variable "COLLAR_CURL") (sys-default-curl))))
-        (prov-write-request! req-path proto req-obj)
+        (prov-write-request! req-path proto
+          (if ws-bin
+              (cons '("type" . "response.create")
+                    (filter (lambda (p) (not (equal? (car p) "stream"))) req-obj))
+              req-obj))
         (write-file-atomic! cfg-path cfg-text #o600)
-        (let ((proc (proc-spawn
-                     (list curl-bin "-sS" "-N" "--no-buffer"
-                           "--connect-timeout" "30"
-                           "-X" "POST"
-                           "-K" cfg-path
-                           "--data-binary" (string-append "@" req-path))
-                     '() #t #f)))
+        (let ((proc (if ws-bin
+                        (proc-spawn (list ws-bin cfg-path req-path) '() #f #t)
+                        (proc-spawn
+                         (list curl-bin "-sS" "-N" "--no-buffer"
+                               "--connect-timeout" "30"
+                               "-X" "POST"
+                               "-K" cfg-path
+                               "--data-binary" (string-append "@" req-path))
+                         '() #t #f))))
           (if (not proc)
               (begin
                 (when (file-exists? req-path) (delete-file req-path))
                 (when (file-exists? cfg-path) (delete-file cfg-path))
-                (error "prov-start-stream!: failed to spawn curl"))
+                (error "Could not start provider transport."))
               (let ((ps (make-prov-stream proto (vector-ref proc 0) (vector-ref proc 1)
                                           req-path cfg-path -1 '()
                                           "" '() '() '() '() 0 #f
                                           0 0 0 on-text on-thinking #f)))
                 (ps-idle-ms-set! ps (* idle-s 1000))
+                (when ws-bin
+                  (ps-ws-set! ps (make-ws-call #f 'ready on-continue))
+                  (ps-relay-wfd-set! ps (vector-ref proc 2)))
                 (ps-request-set! ps req-obj)
                 ps))))))
 
@@ -1321,13 +1354,97 @@
   (ps-interrupted?-set! ps #t)
   (ps-error-set! ps message))
 
-;; Drain available bytes from curl/claude pipe. Returns #t when stream finished (EOF).
+(define (ws-in-flight? ps)
+  (and ps (ps-ws ps)
+       (let ((state (ws-state (ps-ws ps))))
+         (or (eq? state 'pending) (string? state)))))
+
+;; One nonblocking, atomic pipe write. Longer pastes stay in the ordinary queue.
+(define (ws-steer! ps text)
+  (let* ((ws (ps-ws ps))
+         (line (string-append
+                (json->string `(("type" . "response.steer") ("previous_response_id" . ,(ws-id ws))
+                                ("input" . ,text))) "\n")))
+    (ws-state-set! ws
+      (if (and (<= (string-length line) (foreign-value "PIPE_BUF" int))
+               (= (fd-write-nb (ps-relay-wfd ps) line 0) (string-length line)))
+          'pending 'refused))))
+
+;; The first record is the upgrade status. Only an upgrade failure is safe to
+;; replay over HTTP without going through the interrupted-stream retry budget.
+(define (ps-ws-message! ps payload)
+  (let ((ws (ps-ws ps)))
+    (define (invalid)
+      (ps-interrupt! ps "Invalid Responses WebSocket event.")
+      (prov-abort! ps))
+    (if (zero? (ps-http-status ps))
+        (let ((code (string->number payload)))
+          (cond ((eqv? code 101) (ps-http-status-set! ps 200))
+                ((and (exact-integer? code) (<= 400 code 599))
+                 (ps-http-status-set! ps code)
+                 (prov-abort! ps))
+                (else (invalid))))
+        (let* ((obj (json-parse-safe payload))
+               (kind (json-alist-ref obj "type" #f))
+               (resp (json-alist-ref obj "response" #f))
+               (id (json-alist-ref resp "id" #f))
+               (ignore? (member kind '("ping" "keepalive" "codex.response.metadata"))))
+          (unless ignore? (ps-last-data-set! ps (now-ms)))
+          (cond
+            ((not (string? kind)) (invalid))
+            (ignore? #f)
+            ((equal? kind "response.created")
+             (cond
+               ((or (not (string? id)) (equal? id "") (equal? id (ws-id ws))) (invalid))
+               ((not (ws-id ws)) (ws-id-set! ws id))
+               ((and (string? (ws-state ws)) (ps-stop-reason ps))
+                ((ws-continue ws) ps)
+                (ps-text-acc-set! ps '())
+                (ps-thinking-acc-set! ps '())
+                (ps-thinking-blocks-set! ps '())
+                (ps-stop-reason-set! ps #f)
+                (ps-in-tok-set! ps 0)
+                (ps-cached-tok-set! ps 0)
+                (ps-out-tok-set! ps 0)
+                (ws-state-set! ws 'ready)
+                (ws-id-set! ws id))
+               (else (invalid))))
+            ((member kind '("response.steer.accepted" "response.steer.failed"))
+             (let* ((steer (json-alist-ref obj "steer"))
+                    (sid (json-alist-ref steer "id"))
+                    (accepted? (equal? kind "response.steer.accepted")))
+               (if (and (ws-id ws) (equal? (json-alist-ref steer "previous_response_id") (ws-id ws))
+                        (string? sid) (not (equal? sid ""))
+                        (or (eq? (ws-state ws) 'pending)
+                            (and (not accepted?) (equal? (ws-state ws) sid))))
+                   (ws-state-set! ws (if accepted? sid 'refused))
+                   (invalid))))
+            ((equal? kind "error") (ps-note-error! ps obj))
+            ((or (ps-stop-reason ps) (and id (not (equal? id (ws-id ws))))
+                 (and (member kind '("response.completed" "response.incomplete")) (not id))
+                 (and (not (ws-id ws)) (not (equal? kind "response.failed")))) (invalid))
+            (else
+             (ps-handle-openai-responses-json! ps obj)
+             (when (and (equal? kind "response.incomplete") (ws-in-flight? ps)
+                        (null? (ps-tool-blocks ps))
+                        (equal? (json-alist-ref (json-alist-ref resp "incomplete_details") "reason") "steered"))
+               (ps-stop-reason-set! ps "steered"))
+             (ps-note-error! ps obj)))
+          ;; A tool call ends the chain. Leave the correction in the queue so
+          ;; the normal steering path skips any unexecuted commands.
+          (when (and (ps-stop-reason ps)
+                     (or (not (ws-in-flight? ps)) (pair? (ps-tool-blocks ps))
+                         (not (member (ps-stop-reason ps) '("response.completed" "steered")))))
+            (prov-abort! ps))))))
+
+;; Drain complete SSE lines or NUL-delimited WebSocket messages.
 (define (prov-pump! ps)
   (let loop ()
     (cond
       ((or (ps-done? ps) (sys-term-signal)) (ps-done? ps))
       ((and (ps-idle-ms ps) (>= (- (now-ms) (ps-last-data ps)) (ps-idle-ms ps)))
-       (ps-interrupt! ps "Provider stream timed out waiting for data.")
+       (unless (and (ps-ws ps) (ps-stop-reason ps))
+         (ps-interrupt! ps "Provider stream timed out waiting for data."))
        (prov-abort! ps)
        #t)
       (else
@@ -1335,7 +1452,7 @@
           (cond
             ((not chunk)
              ;; EOF
-             (when (> (string-length (ps-line-buf ps)) 0)
+             (when (and (not (ps-ws ps)) (> (string-length (ps-line-buf ps)) 0))
                (ps-process-sse-line! ps (ps-line-buf ps))
                (ps-line-buf-set! ps ""))
              (fd-close! (ps-fd ps))
@@ -1356,10 +1473,10 @@
              (let* ((before (ps-line-buf ps))
                     (combined (string-append before chunk)))
                (let next ((start 0) (from (string-length before)))
-                 (let ((nl (and (not (ps-done? ps)) (str-index-of combined "\n" from))))
+                 (let ((nl (and (not (ps-done? ps)) (str-index-of combined (if (ps-ws ps) "\x00" "\n") from))))
                    (cond
                      (nl
-                      (ps-process-sse-line! ps (substring combined start nl))
+                      ((if (ps-ws ps) ps-ws-message! ps-process-sse-line!) ps (substring combined start nl))
                       (next (+ nl 1) (+ nl 1)))
                      (else
                       (ps-line-buf-set! ps (if (ps-done? ps) "" (substring combined start))))))))
@@ -1403,6 +1520,8 @@
                                 ". Try a smaller task or lower the thinking level."))
                 ((member reason '("content_filter" "error" "response.incomplete" "response.failed"))
                  (or (ps-error ps) (string-append "Provider stopped the response: " reason ".")))
+                ;; A disconnect between responses leaves the correction in the queue.
+                ((and (ps-ws ps) (equal? reason "steered")) #f)
                 ((and (null? (ps-tool-blocks ps)) (string=? (str-trim text) ""))
                  "Model returned no answer or command.")
                 (else #f)))

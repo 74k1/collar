@@ -453,6 +453,8 @@
                         (prov-start-stream!
                          (ss-proto ss) (ss-base-url ss) (ss-api-key ss) req (ss-dir ss)
                          extra-headers: (ss-extra-headers ss) idle-s: (cfg-idle-s (ts-cfg ts))
+                         ;; An automatic continuation cannot pause for a budget check.
+                         on-continue: (and (not (ss-budget ss)) (lambda (ps) (tui-continue-response! ts ps sync)))
                          on-text: (lambda (d)
                                     (tui-run-delta! ts d)
                                     (vector-set! sync 1 #t))
@@ -910,7 +912,7 @@
         ts
         (vector 'notice
                 (string-append
-                 "`enter` send. while it works: steer, lands after the running command\n"
+                 "`enter` send. while it works: steer live if available, else with the next request\n"
                  "`alt+enter` queue for when it is done · `up` take queued messages back\n"
                  "`esc` cancel · `esc` twice on empty prompt: session tree (`/tree`)\n"
                  "`ctrl+c` clear prompt (twice to leave) · `ctrl+d` leave\n"

@@ -63,7 +63,6 @@
               chicken
               gcc
               gnumake
-              curl
               bash
               nushell
               jq

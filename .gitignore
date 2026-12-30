@@ -9,5 +9,6 @@
 *.link
 *.c
 !nix/*.c
+!src/ws.c
 !tests/*.c
 .collar/

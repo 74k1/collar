@@ -1079,7 +1079,7 @@
 ;; Pull queued messages back into the editor for editing (Up in empty editor / Alt+Up / Esc).
 ;; The output of your ! commands stays queued.
 (define (tui-dequeue-to-editor! ts)
-  (when (tui-has-queued? ts)
+  (when (and (tui-has-queued? ts) (not (ws-in-flight? (ts-stream ts))))
     (let* ((ed (ts-editor ts))
            (all (filter string? (append (ts-steer-queue ts) (ts-followup-queue ts))))
            (joined (str-join all "\n"))

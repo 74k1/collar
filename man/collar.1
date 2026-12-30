@@ -610,11 +610,18 @@ It does not print the conversation.
 .It Enter
 Send.
 While the model works: steer.
-The message is delivered after the command that is running.
+For GPT-6 or later on the direct OpenAI Responses API, including
+.Cm codex ,
+.Nm
+tries to send a short text update over the active WebSocket.
+The update stays queued until the server starts the continuation.
+If there is no WebSocket, the server refuses the update, or a tool result is required,
+the update goes with the next request.
+A running command finishes first. Commands that have not started are skipped.
 .It Alt+Enter
 Queue the message for when the run is over.
 .It Up
-In an empty prompt: take queued messages back.
+In an empty prompt: take queued messages back, except while a live update is pending.
 With none queued: the messages of this session, along the current branch of its tree.
 In shell mode: your commands, from this run and earlier ones
 .Pq Pa ~/.local/state/collar/history.jsonl ,
@@ -1730,6 +1737,14 @@ with HTTP 400 or 422, the request is sent once without it.
 Further calls to that endpoint omit it until exit.
 The provider may then omit token counts and cost.
 .Pp
+For live steering, the interactive client starts
+.Pa collar-ws
+beside the main executable, once per request.
+The helper uses libcurl with WebSocket support.
+If the helper is absent or an upgrade is unsupported, the client uses HTTPS.
+A cost budget also selects HTTPS so that each request has a budget check.
+Images and updates too large for one atomic pipe write wait for the next request.
+.Pp
 The following keys in
 .Li settings
 control retries for a model call and cache refreshes during commands:
@@ -1758,7 +1773,7 @@ Maximum total scheduled wait in seconds for all retries of one call
 for no limit).
 This includes connection retries but not time spent on requests.
 .It Li streamIdleTimeoutS
-Interrupt an HTTP stream after this many seconds without data
+Interrupt a provider stream after this many seconds without data
 (1 to 86400, default 300).
 Comments and ping events do not reset the timer.
 .It Li cacheKeepaliveS

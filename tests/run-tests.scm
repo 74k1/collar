@@ -715,6 +715,49 @@
     (check-equal "Responses replays plaintext reasoning but not a summary alone"
                  (cdr (assoc 'thinking-blocks res)) (list plan answer))))
 
+(check-equal "only GPT-6 and later select live steering"
+             (map ws-model? '("gpt-5.6" "gpt-6-astra" "gpt-10" "gpt-6x" "other"))
+             '(#f #t #t #f #f))
+
+;; A receipt is not delivery. Only the next response consumes the queued message.
+(for-each
+ (lambda (outcome)
+   (let* ((ps (make-prov-stream 'openai-responses -1 -1 #f #f -1 '() "" '() '() '() '() 0 #f 0 0 0 #f #f #f))
+          (prior #f)
+          (ws (make-ws-call #f 'ready (lambda (p) (set! prior (prov-stream-result p))))))
+     (ps-ws-set! ps ws)
+     (ps-ws-message! ps "101")
+     (ps-last-data-set! ps 0)
+     (ps-ws-message! ps "{\"type\":\"codex.response.metadata\",\"headers\":{}}")
+     (check-true "Codex headers before response.created do not start or interrupt the response"
+                 (and (not (ps-done? ps)) (not (ws-id ws)) (zero? (ps-last-data ps))))
+     (ps-ws-message! ps "{\"type\":\"response.created\",\"response\":{\"id\":\"a\"}}")
+     (ps-ws-message! ps "{\"type\":\"response.output_text.delta\",\"delta\":\"first\"}")
+     (ws-state-set! ws 'pending)
+     (ps-ws-message! ps "{\"type\":\"response.steer.accepted\",\"steer\":{\"id\":\"s\",\"previous_response_id\":\"a\"}}")
+     (check-true "accepted steering stays queued" (and (ws-in-flight? ps) (not prior)))
+     (if (eq? outcome 'refused)
+         (begin
+           (ps-ws-message! ps "{\"type\":\"response.steer.failed\",\"steer\":{\"id\":\"s\",\"previous_response_id\":\"a\"}}")
+           (ps-ws-message! ps "{\"type\":\"response.completed\",\"response\":{\"id\":\"a\"}}")
+           (check-true "late refusal keeps the original answer and does not consume steering"
+                       (and (ps-done? ps) (not prior) (sexp-ref (prov-stream-result ps) 'ok?))))
+         (begin
+           (ps-ws-message! ps (json->string
+                                '(("type" . "response.incomplete")
+                                  ("response" . (("id" . "a") ("usage" . (("input_tokens" . 17)))
+                                                 ("incomplete_details" . (("reason" . "steered"))))))))
+           (check-true "a disconnect before the continuation leaves steering queued"
+                       (and (not prior) (not (ps-done? ps)) (sexp-ref (prov-stream-result ps) 'ok?)))
+           (ps-ws-message! ps "{\"type\":\"response.created\",\"response\":{\"id\":\"b\"}}")
+           (check-equal "a continuation records the first response and starts fresh"
+                        (list (sexp-ref prior 'text) (vector-ref (sexp-ref prior 'usage) 0)
+                              (ps-text-acc ps) (ps-in-tok ps) (ws-id ws) (ws-state ws))
+                        '("first" 17 () 0 "b" ready))
+           (ps-ws-message! ps "{\"type\":\"response.completed\",\"response\":{\"id\":\"a\"}}")
+           (check-true "a stale response cannot finish the continuation" (ps-interrupted? ps))))))
+ '(refused continued))
+
 ;; Reasoning parameters per protocol
 (let ((ar (prov-build-request 'anthropic "claude-sonnet-4-6" "sys" #() "bash" thinking: "high"))
       (cr (prov-build-request 'codex "gpt-5.3-codex" "sys" #() "bash" thinking: "xhigh"))
