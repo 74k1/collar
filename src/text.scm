@@ -235,7 +235,7 @@
              (let ((c (string-ref str (- i 1))))
                (or (char=? c #\space) (char=? c #\tab) (char=? c #\return))))
         (loop (- i 1))
-        (substring str 0 i))))
+        (if (= i (string-length str)) str (substring str 0 i)))))
 
 (define (str-trim-left str)
   (let ((len (string-length str)))
@@ -244,7 +244,7 @@
                (let ((c (string-ref str i)))
                  (or (char=? c #\space) (char=? c #\tab) (char=? c #\return))))
           (loop (+ i 1))
-          (substring str i len)))))
+          (if (zero? i) str (substring str i len))))))
 
 (define (str-trim str)
   (let ((len (string-length str)))
@@ -254,7 +254,7 @@
           (let loop-r ((r len))
             (if (and (> r l) (char-whitespace? (string-ref str (- r 1))))
                 (loop-r (- r 1))
-                (substring str l r)))))))
+                (if (and (zero? l) (= r len)) str (substring str l r))))))))
 
 (define (str-split-lines str)
   (let loop ((start 0) (acc '()))
