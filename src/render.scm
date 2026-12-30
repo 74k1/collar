@@ -655,24 +655,6 @@
                              (loop next i active w active (cons closed rows)))
                            (loop next seg-start prefix (+ cells w) active rows))))))))))))
 
-;; Insert CC-MARK after leading `col` margin spaces (or at start when col=0).
-(define (cc-mark-margin line col)
-  (if (<= col 0)
-      (string-append CC-MARK line)
-      (let ((len (string-length line)))
-        (let loop ((i 0) (cells 0))
-          (cond
-            ((>= cells col)
-             (string-append (substring line 0 i) CC-MARK (substring line i)))
-            ((>= i len) line)
-            (else
-             (let ((esc-end (ansi-seq-end line i)))
-               (if esc-end
-                   (loop esc-end cells)
-                   (if (char=? (string-ref line i) #\space)
-                       (loop (+ i 1) (+ cells 1))
-                       line)))))))))
-
 ;;; ---------------------------------------------------------------------------
 ;;; Box-drawn Markdown table registry & cell-aware selection (table-selection.ts)
 ;;; ---------------------------------------------------------------------------
@@ -1252,8 +1234,8 @@
 
 (define (md-scan-bare-url text start)
   (let ((len (string-length text)))
-    (if (not (or (and (<= (+ start 8) len) (string=? (substring text start (+ start 8)) "https://"))
-                 (and (<= (+ start 7) len) (string=? (substring text start (+ start 7)) "http://"))))
+    (if (not (or (and (<= (+ start 8) len) (substring=? "https://" text 0 start 8))
+                 (and (<= (+ start 7) len) (substring=? "http://" text 0 start 7))))
         #f
         (let loop ((j start))
           (if (or (>= j len)
@@ -1713,32 +1695,19 @@
               #f)))))
 
 (define (md-list-prefix line)
-  ;; Returns (cons bullet-str rest-str) or #f
   (let* ((len (string-length line))
-         (indent (let loop ((i 0))
-                   (if (and (< i len) (char=? (string-ref line i) #\space))
-                       (loop (+ i 1)) i)))
-         (rem (substring line indent)))
-    (cond
-      ((and (>= (string-length rem) 2)
-            (or (char=? (string-ref rem 0) #\-)
-                (char=? (string-ref rem 0) #\*)
-                (char=? (string-ref rem 0) #\+))
-            (char=? (string-ref rem 1) #\space))
-       (cons (string-append (make-string indent #\space) (string (string-ref rem 0)) " ")
-             (substring rem 2)))
-      (else
-       ;; Ordered list "1. "
-       (let loop ((i 0))
-         (cond
-           ((and (< i (string-length rem)) (char-numeric? (string-ref rem i)))
-            (loop (+ i 1)))
-           ((and (> i 0) (< (+ i 1) (string-length rem))
-                 (char=? (string-ref rem i) #\.)
-                 (char=? (string-ref rem (+ i 1)) #\space))
-            (cons (string-append (make-string indent #\space) (substring rem 0 (+ i 2)))
-                  (substring rem (+ i 2))))
-           (else #f)))))))
+         (start (let loop ((i 0))
+                  (if (and (< i len) (char=? (string-ref line i) #\space))
+                      (loop (+ i 1)) i)))
+         (marker (let loop ((i start))
+                   (if (and (< i len) (char-numeric? (string-ref line i)))
+                       (loop (+ i 1)) i))))
+    (and (< (+ marker 1) len)
+         (if (= marker start)
+             (memv (string-ref line marker) '(#\- #\* #\+))
+             (char=? (string-ref line marker) #\.))
+         (char=? (string-ref line (+ marker 1)) #\space)
+         (cons (substring line 0 (+ marker 2)) (substring line (+ marker 2))))))
 
 ;; `> text`, `>>` and a bare `>` are a block quote; `>text` is greentext.
 (define (md-quote-line? line)
@@ -1763,15 +1732,12 @@
          (from (if mark (vector-ref mark 0) 0))
          (lines (list->vector (str-split-lines (substring text from))))
          (n (vector-length lines))
-         (finish-line
-          (lambda (l)
-            (cond
-              ((or (str-contains? l CC-MARK) (str-contains? l CC-SKIP) (cc-has-table-mark? l))
-               (string-append pad l))
-              ((= padding-x 0)
-               (cc-mark-margin l 0))
-              (else
-               (cc-mark-margin (string-append pad l) padding-x))))))
+         (marked-pad (string-append pad CC-MARK)))
+    (define (finish-line line)
+      (string-append (if (or (str-contains? line CC-MARK) (str-contains? line CC-SKIP)
+                             (cc-has-table-mark? line))
+                         pad marked-pad)
+                     line))
     (define (blank-line? i) (string=? (str-trim (vector-ref lines i)) ""))
     (define (line-offset i)
       (let next ((at from) (i i))

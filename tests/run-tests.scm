@@ -283,6 +283,10 @@
                (cdr res)
                "- first item that is long enough to wrap around the edge of a narrow terminal\n- second"))
 
+(let ((item "  12. See http://example.com/page for details."))
+  (check-equal "a numbered item keeps its indentation but not the display margin"
+               (cdr (copy-all item 24 3)) item))
+
 (let ((res (copy-all "> a quoted line that is long enough to wrap in a narrow terminal" 30)))
   (check-equal "wrapped quote copies without ┃ rail"
                (cdr res)
