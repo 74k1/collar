@@ -1169,6 +1169,8 @@ keeps the most recent 32 KiB of successful shell output in whole results.
 For earlier results from 1 to 64 KiB, it saves the text in the session
 directory with mode 0600 and gives the new model a command to read it.
 The command uses
+.Xr sh 1
+to expand
 .Ev COLLAR_SESSION
 so it also works after a move.
 A fork copies the saved output its history refers to.

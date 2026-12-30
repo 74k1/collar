@@ -481,7 +481,7 @@
                    (write-file-atomic! path body #o600)
                    (set! changed? #t)
                    (replace obj key (string-append "[earlier output, " (number->string i)
-                                                   " bytes; read with: cat \"$COLLAR_SESSION/" name "\"]"
+                                                   " bytes; read with: sh -c 'cat \"$COLLAR_SESSION/" name "\"']"
                                                    (substring s i))))))))))
     ;; Visit batches last to first. Scheme does not specify the order of map.
     (define (blocks it key)
