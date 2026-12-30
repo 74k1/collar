@@ -2435,19 +2435,25 @@
     (check-equal "and gives the rows back with the first thing said" (vector-length (tui-build-transcript-lines ts 80)) 2)
     (check-true "the answer starts where commands do"
                 (str-prefix? "   answer" (strip-terminal-sequences (car (render-markdown "answer" 60 (gutter-width))))))
-    (check-equal "a thought in full stands under the ~ mark"
-                 (map strip-terminal-sequences (thought-rows "a thought\nand more" #t 60))
-                 '(" ~ a thought" "   and more"))
-    (check-equal "manually folding a visible thought leaves no line count"
-                 (map strip-terminal-sequences (thought-rows "a thought\nand more" #f 60))
-                 '(" + thought"))
+    (receive (rows mark) (thought-rows "a thought\nand more" #t 60)
+      (check-equal "a thought in full stands under the ~ mark"
+                   (map strip-terminal-sequences rows) '(" ~ a thought" "   and more"))
+      (check-equal "rendering resumes at the start of the last line" mark '#(10 1 #f)))
+    (receive (rows mark) (thought-rows "a thought\nand more" #f 60)
+      (check-equal "manually folding a visible thought leaves no line count"
+                   (map strip-terminal-sequences rows) '(" + thought"))
+      (check-equal "a folded thought has no resume mark" mark #f))
     (check-equal "a folded thought has the label that stood beside the spinner, or its own title"
-                 (map (lambda (it) (strip-terminal-sequences (car (thought-rows (vector-ref it 2) #f 60 #f (thought-label it)))))
+                 (map (lambda (it)
+                        (receive (rows _) (thought-rows (vector-ref it 2) #f 60 #f (thought-label it))
+                          (strip-terminal-sequences (car rows))))
                       (list (vector 'assistant "" "hm" "Touching grass...")
                             (vector 'assistant "" "**Reading the goal loop**\n\nThe check runs first." "Touching grass...")
                             (vector 'assistant "" "**Note** that it runs first." "Rubber ducking...")))
                  '(" + Touched grass" " + Read the goal loop" " + Rubber ducked"))
-    (check-equal "nothing thought is no row" (thought-rows "  \n" #t 60) '())
+    (receive (rows mark) (thought-rows "  \n" #t 60)
+      (check-equal "a blank thought has no rows" rows '())
+      (check-equal "a blank thought has no resume mark" mark #f))
     (receive (dock cur-r _c) (tui-render-dock ts 80 24 0)
       (check-equal "the commands are listed above the prompt" (length dock) 5)
       (check-true "each with what it does" (str-contains? (strip-terminal-sequences (list-ref dock 1)) "sign in"))
