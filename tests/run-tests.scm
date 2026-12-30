@@ -1264,6 +1264,11 @@
                                    (sys-poll fds evs revs 0 20))
                                (loop next still)))))))))))
 
+      (define (relay-config url)
+        (let ((path (make-pathname tmp "relay.cfg")))
+          (write-file-atomic! path (string-append "url = \"" url "\"\n") #o600)
+          path))
+
       (let* ((fd ((foreign-lambda* int ()
                     "int fd = fcntl(STDOUT_FILENO, F_DUPFD, 1024);
                      C_return(fd < 0 ? fcntl(STDOUT_FILENO, F_DUPFD, 16) : fd);")))
@@ -2075,39 +2080,39 @@
             (unset-environment-variable! "CLAUDE_CONFIG_DIR"))
         (set! *claude-auth-cache* '()))
 
+      (let ((token (make-string 32 #\a)))
+        (check-equal "relay accepts the largest port" (relay-parse-url (string-append "65535/" token))
+                     (string-append "http://127.0.0.1:65535/" token))
+        (for-each (lambda (prefix)
+                    (check-true "relay rejects an invalid port" (not (relay-parse-url (string-append prefix token)))))
+                  '("/" "0/" "01/" "-1/" "1e2/" "65536/"))
+        (check-true "relay rejects a short token" (not (relay-parse-url "443/ab")))
+        (check-true "relay rejects a non-hex token" (not (relay-parse-url (string-append "443/" (make-string 32 #\g))))))
+
       ;; 7) Live _claude-relay tests against mock-server (chunked SSE, cache breakpoints, 404/409, overage)
       (run-with-mock
        18927 "claude-relay" 6
        (lambda (cap)
          (let* ((hpath (make-pathname tmp "relay-hist.json"))
                 (ovpath (make-pathname tmp "relay-ov.flag"))
-                (tok "11111111-2222-4333-8444-555555555555")
                 (hist (vector `(("role" . "user") ("content" . ,(vector `(("type" . "text") ("text" . "first")))))
                               `(("role" . "assistant") ("content" . ,(vector `(("type" . "text") ("text" . "answer")))))
                               `(("role" . "user") ("content" . ,(vector `(("type" . "text") ("text" . "from Collar")))))))
                 (_ (write-file-atomic! hpath (json->string hist) #o600))
-                (rproc (proc-spawn (list collar-bin "_claude-relay" tok hpath ovpath "http://127.0.0.1:18927")
+                (rproc (proc-spawn (list collar-bin "_claude-relay" hpath ovpath "http://127.0.0.1:18927")
                                    '() #f #t)))
            (check-true "_claude-relay spawned" (and rproc #t))
            (when rproc
              (let* ((rpid (vector-ref rproc 0))
                     (rfd (vector-ref rproc 1))
                     (rwfd (vector-ref rproc 2))
-                    (pstr (let ((fds (make-s32vector 1 rfd)) (evs (make-s32vector 1 POLLIN)) (revs (make-s32vector 1 0)))
-                            (let rl ((acc "") (n 0))
-                              (cond ((str-index-of acc "\n") (str-trim (substring acc 0 (str-index-of acc "\n"))))
-                                    ((>= n 80) "")
-                                    (else (let ((c (fd-read-nb rfd 128)))
-                                            (if (and (string? c) (> (string-length c) 0))
-                                                (rl (string-append acc c) n)
-                                                (begin (sys-poll fds evs revs 1 25) (rl acc (+ n 1))))))))))
-                    (rurl (string-append "http://127.0.0.1:" pstr "/" tok))
+                    (rurl (relay-read-url rfd))
                     (curl (or (get-environment-variable "COLLAR_CURL") (sys-default-curl))))
                (fd-close! rfd)
-               (check-true "_claude-relay printed bound port" (and (string->number pstr) (> (string->number pstr) 0)))
+               (check-true "_claude-relay returned its private URL" (string? rurl))
                ;; Wrong path -> 404
                (let ((bad (capture-cmd (list curl "-sS" "-o" "/dev/null" "-w" "%{http_code}"
-                                             "-X" "POST" (string-append "http://127.0.0.1:" pstr "/v1/messages")) '())))
+                                             "-X" "POST" (string-append (substring rurl 0 (str-last-index-of rurl "/")) "/v1/messages")) '())))
                  (check-equal "_claude-relay rejects wrong token path with 404" (str-trim (cdr bad)) "404"))
                ;; First generation POST /v1/messages?beta=true -> chunked SSE forwarded cleanly + history rewritten
                (let* ((native-body (json->string
@@ -2121,7 +2126,7 @@
                                               "-H" "anthropic-beta: oauth"
                                               "-H" "Content-Type: application/json"
                                               "--data" native-body
-                                              (string-append rurl "/v1/messages?beta=true")) '())))
+                                              "-K" (relay-config (string-append rurl "/v1/messages?beta=true"))) '())))
                  (check-equal "_claude-relay chunked SSE curl exit 0" (car res) 0)
                  (check-true "_claude-relay forwards headers and decoded chunked SSE body"
                              (and (str-contains? (cdr res) "request-id: req_relay_1")
@@ -2142,17 +2147,17 @@
                ;; Second generation -> 409 Conflict
                (let ((dup (capture-cmd (list curl "-sS" "-o" "/dev/null" "-w" "%{http_code}"
                                              "-X" "POST" "--data" "{\"messages\":[]}"
-                                             (string-append rurl "/v1/messages")) '())))
+                                             "-K" (relay-config (string-append rurl "/v1/messages"))) '())))
                  (check-equal "_claude-relay refuses second generation with 409" (str-trim (cdr dup)) "409"))
                ;; Non-generation passthrough
                (let ((ct (capture-cmd (list curl "-sS" "-o" "/dev/null" "-w" "%{http_code}"
                                             "-X" "POST" "--data" "{\"messages\":[]}"
-                                            (string-append rurl "/v1/messages/count_tokens")) '())))
+                                            "-K" (relay-config (string-append rurl "/v1/messages/count_tokens"))) '())))
                  (check-equal "_claude-relay passes count_tokens through" (str-trim (cdr ct)) "200")
                  (check-equal "_claude-relay leaves count_tokens body untouched"
                               (read-file-string (make-pathname cap "req-2.json")) "{\"messages\":[]}"))
                (let ((miss (capture-cmd (list curl "-sS" "-o" "/dev/null" "-w" "%{http_code}"
-                                              (string-append rurl "/missing")) '())))
+                                              "-K" (relay-config (string-append rurl "/missing"))) '())))
                  (check-equal "_claude-relay passes upstream 404 through" (str-trim (cdr miss)) "404"))
                (check-true "_claude-relay did not create overage flag on normal response" (not (file-exists? ovpath)))
                ;; Closing relay stdin cleanly terminates relay
@@ -2169,28 +2174,20 @@
        (lambda (cap)
          (let* ((hpath (make-pathname tmp "relay-ov-hist.json"))
                 (ovpath (make-pathname tmp "relay-ov-triggered.flag"))
-                (tok "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
                 (_ (write-file-atomic! hpath (json->string (vector `(("role" . "user") ("content" . ,(vector `(("type" . "text") ("text" . "hi"))))))) #o600))
                 (_ (when (file-exists? ovpath) (delete-file ovpath)))
-                (rproc (proc-spawn (list collar-bin "_claude-relay" tok hpath ovpath "http://127.0.0.1:18928")
+                (rproc (proc-spawn (list collar-bin "_claude-relay" hpath ovpath "http://127.0.0.1:18928")
                                    '() #f #t)))
            (when rproc
              (let* ((rpid (vector-ref rproc 0))
                     (rfd (vector-ref rproc 1))
                     (rwfd (vector-ref rproc 2))
-                    (pstr (let ((fds (make-s32vector 1 rfd)) (evs (make-s32vector 1 POLLIN)) (revs (make-s32vector 1 0)))
-                            (let rl ((acc "") (n 0))
-                              (cond ((str-index-of acc "\n") (str-trim (substring acc 0 (str-index-of acc "\n"))))
-                                    ((>= n 80) "")
-                                    (else (let ((c (fd-read-nb rfd 128)))
-                                            (if (and (string? c) (> (string-length c) 0))
-                                                (rl (string-append acc c) n)
-                                                (begin (sys-poll fds evs revs 1 25) (rl acc (+ n 1))))))))))
+                    (rurl (relay-read-url rfd))
                     (curl (or (get-environment-variable "COLLAR_CURL") (sys-default-curl)))
                     (res (capture-cmd (list curl "-sS" "-X" "POST"
                                             "-H" "Content-Type: application/json"
                                             "--data" "{\"model\":\"m\",\"messages\":[]}"
-                                            (string-append "http://127.0.0.1:" pstr "/" tok "/v1/messages")) '())))
+                                            "-K" (relay-config (string-append rurl "/v1/messages"))) '())))
                (fd-close! rfd)
                (check-true "_claude-relay aborts connection on overage response" (not (= (car res) 0)))
                (check-true "_claude-relay writes overage flag file" (file-exists? ovpath))
@@ -2243,9 +2240,9 @@
              "read -r _stdin_line\n"
              ;; Hit the real loopback relay (verifies relay + chunked SSE / overage)
              "if [ \"${CC_TEST_MODE:-ok}\" = \"overage\" ]; then\n"
-             "  '" curl "' -sS -X POST -H 'Content-Type: application/json' --data '{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}]}' \"$ANTHROPIC_BASE_URL/v1/messages\" >/dev/null || exit 1\n"
+             "  printf 'url = \"%s\"\\n' \"$ANTHROPIC_BASE_URL/v1/messages\" | '" curl "' -K - -sS -X POST -H 'Content-Type: application/json' --data '{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}]}' >/dev/null || exit 1\n"
              "fi\n"
-             "'" curl "' -sS -X POST -H 'Content-Type: application/json' --data '{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-reminder>cli</system-reminder>\"},{\"type\":\"text\",\"text\":\"run it\"}]}]}' \"$ANTHROPIC_BASE_URL/v1/messages\" >/dev/null\n"
+             "printf 'url = \"%s\"\\n' \"$ANTHROPIC_BASE_URL/v1/messages\" | '" curl "' -K - -sS -X POST -H 'Content-Type: application/json' --data '{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-reminder>cli</system-reminder>\"},{\"type\":\"text\",\"text\":\"run it\"}]}]}' >/dev/null\n"
              "printf '{\"type\":\"system\",\"subtype\":\"init\",\"tools\":[\"mcp__collar__bash\"]}\\n'\n"
              "printf '{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\",\"message\":{\"id\":\"msg_e2e\",\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":20,\"cache_creation_input_tokens\":5}}}}\\n'\n"
              "if [ ! -f '" turns-log "' ]; then\n"

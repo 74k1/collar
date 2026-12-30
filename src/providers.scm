@@ -361,16 +361,6 @@
                    vhex (substring hex 17 20) "-"
                    (substring hex 20 32))))
 
-(define (claude-random-uuid)
-  (let* ((hex (bytes->hex (sys-random-bytes 16)))
-         (v (modulo (or (string->number (substring hex 16 17) 16) 0) 4))
-         (vhex (number->string (+ 8 v) 16)))
-    (string-append (substring hex 0 8) "-"
-                   (substring hex 8 12) "-4"
-                   (substring hex 13 16) "-"
-                   vhex (substring hex 17 20) "-"
-                   (substring hex 20 32))))
-
 ;; Sessions can contain tool call IDs from other providers with characters
 ;; Anthropic rejects. Valid IDs match ^[\w-]{1,64}$; others are SHA-256 hashed.
 (define (claude-tool-id id)
@@ -553,6 +543,34 @@
             (and use-effort? (if off? "low" th))
             (cond (off? "0") (budget? th) (else #f)))))
 
+;; The relay sends port/token on its private pipe. Keep the token out of argv.
+(define (relay-parse-url line)
+  (let ((i (str-index-of line "/")))
+    (and i (<= 1 i 5) (= (string-length line) (+ i 1 32))
+         (let ((port (substring line 0 i)) (token (substring line (+ i 1))))
+           (and (not (char=? (string-ref port 0) #\0))
+                (not (any (lambda (c) (not (char-numeric? c))) (string->list port)))
+                (<= 1 (string->number port) 65535)
+                (not (any (lambda (c) (not (hex-digit-val c))) (string->list token)))
+                (string-append "http://127.0.0.1:" line))))))
+
+(define (relay-read-url fd)
+  (let ((fds (make-s32vector 1 fd))
+        (evs (make-s32vector 1 POLLIN))
+        (revs (make-s32vector 1 0))
+        (deadline (+ (now-ms) 3000))
+        (limit (+ 5 1 32 1)))
+    (let loop ((s ""))
+      (let ((n (string-length s)))
+        (cond
+          ((str-suffix? "\n" s) (relay-parse-url (substring s 0 (- n 1))))
+          ((or (>= n limit) (>= (now-ms) deadline)) #f)
+          (else
+           (let ((c (fd-read-nb fd (- limit n))))
+             (cond ((not c) #f)
+                   ((string=? c "") (and (>= (sys-poll fds evs revs 1 25) 0) (loop s)))
+                   (else (loop (string-append s c)))))))))))
+
 ;; Spawn Claude Code CLI stream with loopback history relay + inert tool server.
 (define (prov-start-claude-code! req-obj work-dir on-text on-thinking #!optional (base-url #f))
   (let ((cbin (auth-find-bin "claude")))
@@ -577,7 +595,6 @@
            (cc-sid (and (string? sid-raw) (> (string-length sid-raw) 0)
                         (session-uuid sid-raw)))
            (hist-vec (claude-prepare-history items-vec))
-           (token (claude-random-uuid))
            (self-bin (self-exe-path))
            (origin (cond
                      ((and (string? base-url)
@@ -590,9 +607,8 @@
       (write-file-atomic! tools-path (json->string tools-vec) #o600)
       (write-file-atomic! hist-path (json->string hist-vec) #o600)
       (when (file-exists? overage-path) (handle-exceptions _ #f (delete-file overage-path)))
-      ;; Start loopback relay (`collar _claude-relay <token> <hist-path> <overage-path> [origin]`)
-      ;; Keep want-stdin?=#t so closing relay-wfd (or parent crash) terminates the relay & its curl.
-      (let ((rproc (proc-spawn (append (list self-bin "_claude-relay" token hist-path overage-path)
+      ;; Closing stdin also stops the relay if the parent dies.
+      (let ((rproc (proc-spawn (append (list self-bin "_claude-relay" hist-path overage-path)
                                        (if origin (list origin) '()))
                                '() #f #t)))
         (unless rproc
@@ -600,32 +616,15 @@
         (let* ((rpid (vector-ref rproc 0))
                (rfd (vector-ref rproc 1))
                (rwfd (vector-ref rproc 2))
-               (port-str
-                (let ((fds (make-s32vector 1 rfd))
-                      (evs (make-s32vector 1 POLLIN))
-                      (revs (make-s32vector 1 0))
-                      (deadline (+ (now-ms) 3000)))
-                  (let rloop ((acc ""))
-                    (cond
-                      ((str-index-of acc "\n")
-                       (str-trim (substring acc 0 (str-index-of acc "\n"))))
-                      ((>= (now-ms) deadline) "")
-                      (else
-                       (let ((c (fd-read-nb rfd 256)))
-                         (cond
-                           ((not c) (str-trim acc))
-                           ((string=? c "") (sys-poll fds evs revs 1 25) (rloop acc))
-                           (else (rloop (string-append acc c))))))))))
-               (rport (string->number port-str)))
+               (relay-url (relay-read-url rfd)))
           (fd-close! rfd)
-          (unless (and rport (> rport 0))
+          (unless relay-url
             (when (>= rwfd 0) (fd-close! rwfd))
             (proc-kill-group! rpid SIGKILL)
             (proc-reap! rpid)
             (error "claude-code: relay failed to bind loopback port"))
           (receive (use-effort? eff max-th-tok) (claude-resolve-thinking-params model thinking)
-            (let* ((relay-url (string-append "http://127.0.0.1:" (number->string rport) "/" token))
-                   (mcp-cfg (json->string
+            (let* ((mcp-cfg (json->string
                              `(("mcpServers" . (("collar" . (("command" . ,self-bin)
                                                             ("args" . ,(vector "_inert-tool" tools-path)))))))))
                    (env (append
@@ -1662,7 +1661,7 @@
 ;;; ---------------------------------------------------------------------------
 ;;; Hidden internal helpers for `claude-code` subscription transport:
 ;;;   `collar _inert-tool <tools.json>` — advertises strictly 1 tool, denies calls
-;;;   `collar _claude-relay <token> <history.json> [overage-flag] [origin]`
+;;;   `collar _claude-relay <history.json> <overage-flag> [origin]`
 ;;;     — loopback Anthropic history + prompt-cache relay with overage abort
 ;;; ---------------------------------------------------------------------------
 
@@ -1999,18 +1998,16 @@
 (define *relay-idle-ms* 900000)          ; how long no byte may move, like curl's --speed-time
 
 (define (claude-relay-main args)
-  (if (< (length args) 2)
+  (if (not (<= 2 (length args) 3))
       2
       (begin
         (sys-ignore-sigpipe!)
         (sys-install-term-flag!)
-        (let* ((token (car args))
-               (hist-path (cadr args))
-               (overage-path (and (>= (length args) 3)
-                                  (> (string-length (caddr args)) 0)
-                                  (caddr args)))
-               (raw-origin (if (and (>= (length args) 4) (> (string-length (list-ref args 3)) 0))
-                               (list-ref args 3)
+        (let* ((token (bytes->hex (sys-random-bytes 16)))
+               (hist-path (car args))
+               (overage-path (cadr args))
+               (raw-origin (if (and (pair? (cddr args)) (> (string-length (caddr args)) 0))
+                               (caddr args)
                                "https://api.anthropic.com"))
                (origin (if (str-suffix? "/" raw-origin)
                            (substring raw-origin 0 (- (string-length raw-origin) 1))
@@ -2018,8 +2015,8 @@
                (prefix (string-append "/" token "/"))
                (hist-vec (or (json-parse-safe (or (read-file-string hist-path) "[]")) #()))
                (watch-stdin? (stdin-is-fifo?))
-               (bound (tcp-listen-loopback 0)))
-          (when watch-stdin? (fd-set-nonblock! 0))
+               (bound (and (or (not watch-stdin?) (zero? (fd-set-nonblock! 0)))
+                           (tcp-listen-loopback 0))))
           (if (not bound)
               1
               (let ((lfd (car bound))
@@ -2030,7 +2027,6 @@
                     (streams '())
                     (seq 0)
                     (deadline (+ (now-ms) *relay-idle-ms*)))
-                (display port) (newline) (flush-output)
                 (define (accept-one!)
                   (let ((cfd (tcp-accept-nb lfd)))
                     (when (and cfd (not (eq? cfd 'error)))
@@ -2103,36 +2099,37 @@
                                                             (cons (vector cfd (vector-ref cp 0) (vector-ref cp 1)
                                                                           #f "" is-gen? (string=? method "HEAD") cfg-p req-p)
                                                                   streams))))))))))))))))
-                (let loop ()
-                  (when (and (< (now-ms) deadline) (not (sys-term-signal)))
-                    (let* ((n-fixed (if watch-stdin? 2 1))
-                           (n-st (length streams))
-                           (nfds (+ n-fixed n-st))
-                           (fds (make-s32vector nfds 0))
-                           (evs (make-s32vector nfds POLLIN))
-                           (revs (make-s32vector nfds 0)))
-                      (s32vector-set! fds 0 lfd)
-                      (when watch-stdin? (s32vector-set! fds 1 0))
-                      (let fill ((xs streams) (i n-fixed))
-                        (when (pair? xs)
-                          (s32vector-set! fds i (vector-ref (car xs) 2))
-                          (fill (cdr xs) (+ i 1))))
-                      (let ((r (sys-poll fds evs revs nfds 100)))
-                        (when (> r 0) (set! deadline (+ (now-ms) *relay-idle-ms*)))
-                        (when (and (not (sys-term-signal)) (>= r 0))
-                          (let ((parent-gone?
-                                 (and watch-stdin?
-                                      (let ((rv (s32vector-ref revs 1)))
-                                        (or (not (= 0 (bitwise-and rv (bitwise-ior POLLHUP POLLERR))))
-                                            (and (not (= 0 (bitwise-and rv POLLIN)))
-                                                 (not (fd-read-nb 0 64))))))))
-                            (unless parent-gone?
-                              (when (not (= 0 (bitwise-and (s32vector-ref revs 0) POLLIN)))
-                                (accept-one!))
-                              (set! streams
-                                    (filter (lambda (st) (relay-pump-stream! st overage-path))
-                                            streams))
-                              (loop))))))))
+                (when (fd-write-all! 1 (string-append (number->string port) "/" token "\n"))
+                  (let loop ()
+                    (when (and (< (now-ms) deadline) (not (sys-term-signal)))
+                      (let* ((n-fixed (if watch-stdin? 2 1))
+                             (n-st (length streams))
+                             (nfds (+ n-fixed n-st))
+                             (fds (make-s32vector nfds 0))
+                             (evs (make-s32vector nfds POLLIN))
+                             (revs (make-s32vector nfds 0)))
+                        (s32vector-set! fds 0 lfd)
+                        (when watch-stdin? (s32vector-set! fds 1 0))
+                        (let fill ((xs streams) (i n-fixed))
+                          (when (pair? xs)
+                            (s32vector-set! fds i (vector-ref (car xs) 2))
+                            (fill (cdr xs) (+ i 1))))
+                        (let ((r (sys-poll fds evs revs nfds 100)))
+                          (when (> r 0) (set! deadline (+ (now-ms) *relay-idle-ms*)))
+                          (when (and (not (sys-term-signal)) (>= r 0))
+                            (let ((parent-gone?
+                                   (and watch-stdin?
+                                        (let ((rv (s32vector-ref revs 1)))
+                                          (or (not (= 0 (bitwise-and rv (bitwise-ior POLLHUP POLLERR))))
+                                              (and (not (= 0 (bitwise-and rv POLLIN)))
+                                                   (not (fd-read-nb 0 64))))))))
+                              (unless parent-gone?
+                                (when (not (= 0 (bitwise-and (s32vector-ref revs 0) POLLIN)))
+                                  (accept-one!))
+                                (set! streams
+                                      (filter (lambda (st) (relay-pump-stream! st overage-path))
+                                              streams))
+                                (loop)))))))))
                 (for-each (lambda (st) (relay-close-stream! st #t)) streams)
                 (fd-close! lfd)
                 0))))))
