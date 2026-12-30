@@ -678,7 +678,7 @@
   (ps-process-sse-line! ps (string-append "data: " (json->string
     `(("candidates" . ,(vector `(("content" . (("parts" . ,parts))))))))))
   (check-true "a Gemini command needs a complete stream" (not (sexp-ref (prov-stream-result ps) 'ok?)))
-  (ps-process-sse-line! ps "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}")
+  (ps-process-sse-line! ps "data: {\"candidates\":[{\"index\":0,\"finishReason\":\"STOP\"}]}")
   (ps-process-sse-line! ps "data: {\"usageMetadata\":{\"promptTokenCount\":22,\"toolUsePromptTokenCount\":3,\"cachedContentTokenCount\":6,\"candidatesTokenCount\":4,\"thoughtsTokenCount\":5}}")
   (let* ((res (prov-stream-result ps))
          (msg (car (assistant-items 'gemini "" (sexp-ref res 'thinking-blocks) (sexp-ref res 'tool-calls))))
@@ -709,6 +709,14 @@
    (list (list call stop "data: {\"candidates\":[{\"finishReason\":\"SAFETY\"}]}")
          (list call "data: {\"candidates\":[{\"finishReason\":\"STOP\"}],\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}")
          (list stop call)
+         (list (str-replace-all call "\"content\"" "\"index\":1,\"content\"") stop)
+         (list call "data: {\"candidates\":[{\"index\":1,\"finishReason\":\"STOP\"}]}")
+         (list call "data: {\"candidates\":[{\"index\":\"0\",\"finishReason\":\"STOP\"}]}")
+         (list (str-replace-all call "\"parts\"" "\"role\":\"user\",\"parts\"") stop)
+         (list call "data: {\"candidates\":[false]}" stop)
+         (list call "data: {\"candidates\":[{\"content\":false}]}" stop)
+         (list call "data: {\"candidates\":[{\"content\":{\"parts\":false}}]}" stop)
+         (list call "data: {\"candidates\":[{\"content\":{\"parts\":[null]}}]}" stop)
          (list call "data: {" stop))))
 
 (let ((ps (make-prov-stream 'gemini -1 -1 #f #f -1 '() "" '() '() '() '() 200 #f 0 0 0 #f #f #f)))
