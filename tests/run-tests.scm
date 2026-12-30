@@ -680,6 +680,9 @@
     (check-equal "Gemini call matches by position" (transcript-check-tools 'gemini items #f) items)
     (prov-write-request! path 'gemini (prov-build-request 'gemini "gemini-test" "sys" items "bash" no-tools?: #t))
     (let ((body (json-parse-safe (read-file-string path))))
+      (check-equal "Gemini sends the inline image after the prompt"
+                   (json-alist-ref (vector-ref (json-alist-ref body "contents") 0) "parts")
+                   '#((("text" . "where")) (("inlineData" . (("mimeType" . "image/png") ("data" . "aQ=="))))))
       (check-equal "Gemini replays the signed part in place" (json-alist-ref (vector-ref (json-alist-ref body "contents") 1) "parts") parts)
       (check-true "no tools or model in the Gemini no-tools body" (not (or (assoc "tools" body) (assoc "model" body)))))))
 
@@ -690,10 +693,21 @@
                          ("content" . (("parts" . #((("functionCall" . (("name" . "bash") ("args" . (("command" . "pwd")))))))))))))))
   (check-true "no Gemini call can run without a declaration" (not (sexp-ref (prov-stream-result ps) 'ok?))))
 
-(check-equal "Gemini lists only models for generation"
-             (map me-id (catalog-parse-output "gemini" 'gemini
-               "{\"models\":[{\"name\":\"models/gemini-test\",\"supportedGenerationMethods\":[\"generateContent\"]},{\"name\":\"models/gemini-embed\"}]}"))
-             '("gemini-test"))
+(for-each
+ (lambda (reply)
+   (let ((ps (make-prov-stream 'gemini -1 -1 #f #f -1 '() "" '() '() '() '() 200 #f 0 0 0 #f #f #f)))
+     (ps-handle-gemini-json! ps reply)
+     (check-equal "Gemini reports a safety block, not a dropped stream"
+                  (sexp-ref (prov-stream-result ps) 'error) "Gemini stopped the response: SAFETY.")))
+ '((("promptFeedback" . (("blockReason" . "SAFETY"))))
+   (("candidates" . #((("finishReason" . "SAFETY")))))))
+
+(let ((models (catalog-parse-output "gemini" 'gemini
+                "{\"models\":[{\"name\":\"models/gemini-test\",\"displayName\":\"Test\",\"inputTokenLimit\":1048576,
+                 \"supportedGenerationMethods\":[\"generateContent\"]},{\"name\":\"models/gemini-embed\",\"supportedGenerationMethods\":[\"embedContent\"]}]}")))
+  (check-equal "Gemini lists only models for generation" (map me-id models) '("gemini-test"))
+  (check-equal "Gemini uses the catalog name" (me-name (car models)) "Test")
+  (check-equal "Gemini uses the catalog input limit" (me-known-ctx (car models)) 1048576))
 
 (let* ((body (make-string 2400 #\a))
        (path (make-pathname *test-tmp* (string-append "output-" (sha256-hex body))))
@@ -1392,14 +1406,17 @@
            (let* ((meta (json-parse (read-file-string (make-pathname cap "meta-2.json"))))
                   (req (json-parse (read-file-string (make-pathname cap "req-2.json"))))
                   (items (json-alist-ref req "contents"))
-                  (answer (car (gemini-functions (vector-ref items 2) "functionResponse"))))
+                  (answers (gemini-functions (vector-ref items 2) "functionResponse")))
              (check-equal "Gemini endpoint" (json-alist-ref meta "path") "/models/gemini-test:streamGenerateContent?alt=sse")
              (check-equal "Gemini authenticates by header" (json-alist-ref (json-alist-ref meta "headers") "x-goog-api-key") "test-key")
              (check-equal "Gemini sends the signature back with the call"
                           (json-alist-ref (vector-ref (json-alist-ref (vector-ref items 1) "parts") 0) "thoughtSignature") "YWJj")
-             (check-equal "Gemini returns an explicit ID" (json-alist-ref answer "id") "c1")
+             (check-equal "Gemini matches parallel calls in order without inventing an ID"
+                          (map (lambda (a) (json-alist-ref a "id")) answers) '("c1" #f))
              (check-true "the shell does not inherit the Gemini key"
-                         (str-prefix? "key-absent" (json-alist-ref (json-alist-ref answer "response") "output")))))))
+                         (str-prefix? "key-absent" (json-alist-ref (json-alist-ref (car answers) "response") "output")))
+             (check-true "Gemini sends the second shell result with the first"
+                         (str-prefix? "second" (json-alist-ref (json-alist-ref (cadr answers) "response") "output")))))))
 
       ;; 8a. Freehand transcript edit adoption + strictly 1 tool on wire
       (run-with-mock
