@@ -3528,6 +3528,39 @@
       (check-equal "the supervisor removes the pipe" (file-exists? (job-input id (jobs-session))) #f)
       (check-equal "a finished job refuses input" (send "echo 1\n") 2)
       (kill-main (list n))))
+  (let ((jobs '()))
+    (define (start)
+      (let ((n (str-trim (with-output-to-string (lambda () (bg-main '("-i" "sh" "-s")))))))
+        (and (job-number n) (begin (set! jobs (cons n jobs)) n))))
+    (define (send n line)
+      (check-equal "send a request to a persistent shell"
+                   (with-input-from-string line (lambda () (send-main (list n)))) 0))
+    (dynamic-wind
+      void
+      (lambda ()
+        (let* ((a (start)) (b (start)))
+          (check-true "two persistent shells start" (and a b (not (equal? a b))))
+          (when (and a b)
+            (send a "x=first; echo ready-a\n")
+            (send b "x=second; echo ready-b\n")
+            (for-each
+             (lambda (mark expected)
+               (check-equal "wait finds the shell that printed this marker"
+                            (with-output-to-string
+                              (lambda () (check-equal "marker arrived" (wait-main (list "-t" "3" "-m" mark a b)) 0)))
+                            (string-append expected "\n")))
+             '("ready-b" "ready-a") (list b a))
+            (check-equal "old output cannot satisfy a new wait" (wait-main (list "-t" "0" "-m" "done" a b)) 124)
+            (send b "echo done-$x; exit\n")
+            (send a "echo done-$x; exit\n")
+            (check-equal "both shells exit" (wait-main (list "-t" "3" a b)) 0)
+            (check-equal "the two shells kept separate state"
+                         (map (lambda (n) (file-tail (job-path (job-number n) "log") 64)) (list a b))
+                         '("ready-a\ndone-first\n" "ready-b\ndone-second\n")))))
+      (lambda ()
+        (unless (null? jobs)
+          (kill-main (append '("-s" "KILL") jobs))
+          (wait-main (append '("-t" "3") jobs))))))
   (let* ((out (with-output-to-string (lambda () (bg-main (list "sh" "-c" "echo \"$0|$1\"" "a b" "c")))))
          (id (string->number (str-trim out))))
     (check-true "bg with several words starts a job" (and id #t))

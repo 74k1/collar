@@ -386,6 +386,12 @@ It reads from
 unless you use
 .Fl i
 for a private input pipe that stays open between commands.
+The pipe is not a pseudo-terminal.
+Use a batch mode such as
+.Li sh -s .
+Full-screen programs such as
+.Xr vi 1
+need a terminal.
 By default it outlives the command that started it, the session and
 .Nm
 itself.
