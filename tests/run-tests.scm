@@ -4259,8 +4259,9 @@
         (ts-jobs-set! ts (cons (now-ms) 1)) ; no foreground command
         (for-each
          (lambda (key expected)
-           (let ((sj (shell-job-start! "q" "sh" "build/collar ask 'Where?' 'Here: Local' 'There: Remote'"
+           (let ((sj (shell-job-start! "q" "sh" "f=build/collar; \"$f\" ask 'Where?' 'Here: Local' 'There: Remote'"
                                        5 (session-child-env ss cfg))))
+             (when (equal? key "2") (ts-tool-job-set! ts (cons sj #f)))
              (let wait ()
                (unless (shell-job-pump! sj)
                  (tui-asks-tick! ts (now-ms))
@@ -4273,6 +4274,12 @@
                  (sleep-ms 10) (wait)))
              (check-equal "ask returns a label, written answer or cancellation"
                           (list (sj-exit-code sj) (shell-job-output-string sj)) expected)
+             (when (equal? key "2")
+               (let* ((text (string-append (make-string 2048 #\x) (shell-job-format-result sj (ss-dir ss) 1)))
+                      (recent (string-append (make-string 33000 #\y) "\n[exit 0]"))
+                      (items (list->vector (tool-result-items 'openai-chat `(("q" . ,text) ("r" . ,recent)) ""))))
+                 (check-equal "handoff keeps the answer from a wrapper" (handoff-items (ss-dir ss) items) items))
+               (ts-tool-job-set! ts #f))
              (check-equal "ordinary answers are not passwords" (ts-ephemeral-secrets ts) '())
              (check-equal "ask removes the request and FIFO" (directory (asks-dir (ss-dir ss))) '())))
          '("2" paste esc) '((0 "There\n") (0 "Somewhere else\n") (1 "collar: ask: cancelled\n")))))
@@ -4822,7 +4829,8 @@
                    (let ((msg (assistant-items proto "Looking." '() (list (call a "ls") (call b "pwd")))))
                      (list->vector
                       (append (list (user-item proto "go" '())) msg
-                              (tool-result-items proto `((,a . "x\n[exit 0]") (,b . "/tmp\n[exit 0]")) "\n[harness] turn 1" (car msg))
+                              (tool-result-items proto `((,a . "x\n[exit 1]") (,b . "/tmp\n[timed out after 2s; exit 1]"))
+                                                 "\n[harness] turn 1" (car msg))
                               (assistant-items proto "Done." '() '()))))))
            (protos '(gemini anthropic openai-responses codex openai-chat)))
       (for-each
@@ -5414,7 +5422,7 @@
                    "\x1b[48;2;1;2;3ma\x1b[0m\x1b[48;2;1;2;3mb")
       ;; tui-pump-shown-output! preserves string identity when no new bytes arrived
       (let* ((ts (tui-state-new (load-config '()) 80 24 #f))
-             (sj (make-shell-job "c1" "echo hi" 10 -1 -1 0 10000 '("hi\n") 3 #f #f #f -1 0))
+             (sj (make-shell-job "c1" "echo hi" 10 -1 -1 0 10000 '("hi\n") 3 #f #f #f -1 0 #f))
              (it (make-tool-item "c1" "bash" "echo hi" 10 'pending "" #f 0)))
         (tui-pump-shown-output! ts sj it #f 100)
         (let ((s1 (vector-ref it 6)))

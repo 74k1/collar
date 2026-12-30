@@ -722,8 +722,10 @@
                   (handle-exceptions _ #f (delete-file path)))))))))))
 
 (define (tui-answer-question! ts answer)
-  (unless (or (tui-fifo-answer! (ts-question ts) answer) (not answer))
-    (tui-flash! ts "Question expired" 2000 #t))
+  (let ((sent? (tui-fifo-answer! (ts-question ts) answer)))
+    (when answer
+      (cond ((not sent?) (tui-flash! ts "Question expired" 2000 #t))
+            ((ts-tool-job ts) (sj-answered?-set! (car (ts-tool-job ts)) #t)))))
   (ts-question-set! ts #f)
   (tui-emit-progress! ts (if (tui-working? ts) 'indeterminate 'clear))
   (ts-dirty?-set! ts #t))

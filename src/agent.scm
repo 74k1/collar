@@ -37,7 +37,7 @@
 (define-record-type shell-job
   (make-shell-job call-id command timeout-s pid fd start-ms deadline-ms
                   chunks total-bytes exit-code timed-out? done?
-                  shown-bytes shown-ms)
+                  shown-bytes shown-ms answered?)
   shell-job?
   (call-id        sj-call-id)
   (command        sj-command)
@@ -52,7 +52,8 @@
   (timed-out?     sj-timed-out?     sj-timed-out?-set!)
   (done?          sj-done?          sj-done?-set!)
   (shown-bytes    sj-shown-bytes    sj-shown-bytes-set!)
-  (shown-ms       sj-shown-ms       sj-shown-ms-set!))
+  (shown-ms       sj-shown-ms       sj-shown-ms-set!)
+  (answered?      sj-answered?      sj-answered?-set!))
 
 (define (shell-job-start! call-id shell-name command timeout-s env-alist #!optional (sandbox-spec #f))
   (let* ((clamped-s (max 1 (min 86400 (if (and (integer? timeout-s) (> timeout-s 0)) timeout-s 120))))
@@ -62,11 +63,11 @@
     (if (not proc)
         (make-shell-job call-id command clamped-s -1 -1 now now
                         (list (string-append "collar: failed to exec " shell-name))
-                        0 127 #f #t -1 0)
+                        0 127 #f #t -1 0 #f)
         (make-shell-job call-id command clamped-s
                         (vector-ref proc 0) (vector-ref proc 1)
                         now (+ now (* clamped-s 1000))
-                        '() 0 #f #f #f -1 0))))
+                        '() 0 #f #f #f -1 0 #f))))
 
 ;; What a call asks the shell to run. A model can send anything: what is not a string
 ;; runs nothing.
@@ -194,7 +195,7 @@
                           ("timed_out" . ,(if (sj-timed-out? sj) #t #f))
                           ("ms" . ,(- (now-ms) (sj-start-ms sj)))
                           ("bytes" . ,(sj-total-bytes sj))))
-    (string-append body status-line)))
+    (string-append body status-line (if (sj-answered? sj) "\n[question answered]" ""))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Mutable native transcript.json + resource meter (Freehand Appendix B)
@@ -468,6 +469,7 @@
         (cond
           ((or (not i) (not (equal? (str-index-of s "\n[exit 0]" i) i))
                (str-contains? s "\n[timed out")
+               (str-contains? s "\n[question answered]")
                (str-contains? s "\n[job #")
                (str-prefix? "[earlier output, " s)
                (eq? (json-alist-ref obj "is_error") #t)) obj)
