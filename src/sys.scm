@@ -499,6 +499,31 @@ static int collar_landlock_supported(void) {
 
 static int collar_write_all(int fd, const char *p, size_t n);
 
+/* In a child, before confinement or exec. A limit can be lowered after open. */
+static void collar_closefrom(int low) {
+#if defined(__FreeBSD__) || (defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34)))
+    closefrom(low);
+#elif defined(__NetBSD__) || defined(__OpenBSD__)
+    if (closefrom(low) < 0) _exit(126);
+#else
+#if defined(__linux__) && defined(SYS_close_range)
+    if (syscall(SYS_close_range, (unsigned)low, ~0U, 0) == 0) return;
+#endif
+    DIR *dir = opendir(\"/dev/fd\");
+    if (!dir) _exit(126);
+    int keep = dirfd(dir);
+    if (keep < 0) _exit(126);
+    struct dirent *entry;
+    while ((errno = 0, entry = readdir(dir)) != NULL) {
+        char *end;
+        long fd = strtol(entry->d_name, &end, 10);
+        if (*end || fd < low || fd == keep) continue;
+        if (errno || fd > INT_MAX || close((int)fd) < 0) _exit(126);
+    }
+    if (errno || closedir(dir) < 0) _exit(126);
+#endif
+}
+
 /* Spawn child in its own process group.
  * argv_blob: NUL-separated strings, argc entries.
  * env_blob:  NUL-separated KEY=VAL strings, envc entries.
@@ -587,10 +612,7 @@ static int collar_proc_spawn_ex(const char *argv_blob, int argv_len, int argc,
                 unsetenv(envk[i]);
             }
         }
-        /* Close stray descriptors above stderr */
-        int maxfd = (int)sysconf(_SC_OPEN_MAX);
-        if (maxfd < 0 || maxfd > 1024) maxfd = 1024;
-        for (int fd = 3; fd < maxfd; fd++) close(fd);
+        collar_closefrom(3);
         /* A leash that cannot hold the command does not run it. */
         if (sandbox_mode > 0 &&
             collar_apply_landlock(sandbox_mode, sb_cwd, sb_session, sb_jobs) != 0) {
@@ -963,6 +985,7 @@ static int collar_proc_run_fg(const char *argv_blob, int argv_len, int argc,
                 unsetenv(envk[i]);
             }
         }
+        collar_closefrom(3);
         execvp(argv[0], argv);
         _exit(127);
     }
@@ -1012,6 +1035,8 @@ static int collar_bg_spawn(const char *argv_blob, int argv_len, int argc,
         pid_t pid = -1;
         ssize_t w;
         close(pfd[0]);
+        if (dup2(pfd[1], 3) < 0) goto fail;
+        pfd[1] = 3;
         if (setsid() < 0) goto fail;
         signal(SIGHUP, SIG_IGN);
         signal(SIGINT, SIG_IGN);
@@ -1029,17 +1054,13 @@ static int collar_bg_spawn(const char *argv_blob, int argv_len, int argc,
         if (dn < 0 || lg < 0) goto fail;
         if (flock(lg, LOCK_EX | LOCK_NB) < 0) goto fail;
         if (dup2(dn, STDIN_FILENO) < 0 || dup2(lg, STDOUT_FILENO) < 0 || dup2(lg, STDERR_FILENO) < 0) goto fail;
-        {
-            int maxfd = (int)sysconf(_SC_OPEN_MAX);
-            if (maxfd < 0 || maxfd > 1024) maxfd = 1024;
-            for (int fd = 3; fd < maxfd; fd++) if (fd != pfd[1]) close(fd);
-        }
+        collar_closefrom(4);
         int writer = input ? open(input, O_WRONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC) : -1;
         if (input && writer < 0) goto fail;
         pid = fork();
         if (pid < 0) goto fail;
         if (pid == 0) {
-            close(pfd[1]);
+            if (close(pfd[1]) < 0) _exit(126);
             if (setpgid(0, 0) < 0) _exit(126);
             signal(SIGHUP, SIG_DFL);
             signal(SIGINT, SIG_DFL);
@@ -1134,6 +1155,7 @@ static int collar_proc_spawn_fg(const char *argv_blob, int argv_len, int argc) {
         signal(SIGTERM, SIG_DFL);
         signal(SIGHUP, SIG_DFL);
         signal(SIGWINCH, SIG_DFL);
+        collar_closefrom(3);
         execvp(argv[0], argv);
         _exit(127);
     }

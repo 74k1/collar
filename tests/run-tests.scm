@@ -1258,6 +1258,16 @@
                                    (sys-poll fds evs revs 0 20))
                                (loop next still)))))))))))
 
+      (let* ((fd ((foreign-lambda* int ()
+                    "int fd = fcntl(STDOUT_FILENO, F_DUPFD, 1024);
+                     C_return(fd < 0 ? fcntl(STDOUT_FILENO, F_DUPFD, 16) : fd);")))
+             (probe (list (sys-default-bash) "-c" "if ( : <&\"$1\" ) 2>/dev/null; then exit 1; fi"
+                          "bash" (number->string fd))))
+        (check-true "open an inheritable descriptor" (>= fd 16))
+        (check-equal "foreground command closes parent descriptors" (proc-run-fg probe '()) 0)
+        (check-equal "piped command closes parent descriptors" (car (capture-cmd probe '())) 0)
+        (check-equal "parent retains its descriptor" (fd-close! fd) 0))
+
       (check-equal "unknown commands stop before starting a session"
                    (car (capture-cmd (list collar-bin "unknown-command") '())) 2)
 
