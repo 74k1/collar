@@ -14,7 +14,10 @@ The program and tests share the include order in [src/collar.scm](src/collar.scm
 - `src/prices.scm` — What a call costs: the cost the provider reports, else OpenRouter's public price list, fetched once a day by a child process.
 - `src/spinners_data.h` / `src/spinners.scm` — Read-only C static tables for all 109 spinners and the thinking labels (0ms boot cost).
 - `src/render.scm` — Explicit Base16 16-slot palettes (with Stylix `base16` support), clean ANSI-16 `terminal` mode, btop-style transparent vs. theme background toggle, thinking slider, Markdown renderer (`lines` fenced code blocks, aligned box tables, OSC-8 clickable links), clean-copy markers & cell-aware table selection.
-- `src/providers.scm` — Lazy non-blocking `curl -sS -N` SSE client (`0600` `-K` headers, zero keys in `argv`) for Anthropic Messages, OpenAI Chat/OpenRouter, OpenAI Responses, Codex Responses, and Claude Code CLI relay; strictly 1 tool schema (or 0 with `--no-tools`).
+- `src/providers.scm` — Request formats, stream state, SSE and WebSocket clients, retry policy.
+- `src/gemini.scm` — Gemini GenerateContent parts, signatures and streamed calls.
+- `src/claude-code.scm` — Claude Code CLI process, transcript conversion, event handling and tool inventory.
+- `src/claude-relay.scm` — Loopback HTTP relay, history substitution and usage credit checks.
 - `src/goal.scm` — `collar goal`: runs collar until a check command passes, as a loop around the harness and not a mode inside it.
 - `src/jobs.scm` — `collar bg` / `jobs` / `wait` / `kill`: detached commands as directories under `~/.local/state/collar/jobs/`, no daemon.
 - `src/usage.scm` — `/usage`: what each provider reports about plan and credit use (the `claude` CLI's own `/usage`, the `codex` CLI's app server, OpenRouter `GET /key`).
