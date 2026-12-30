@@ -314,8 +314,7 @@ static int run_smoke(char **argv) {
         fprintf(stderr, "smoke FAIL: /models should use idiomatic tabs without 'sort' label\n");
         goto fail;
     }
-    write_all(master, "\x1b");
-    usleep(80000);
+    write_all(master, "\x1b[27u");
 
     /* Open /thinking panel, verify Faster/Smarter slider, close with Esc */
     len = 0; buf[0] = '\0';
@@ -324,8 +323,7 @@ static int run_smoke(char **argv) {
         fprintf(stderr, "smoke FAIL: /thinking panel did not open\n");
         goto fail;
     }
-    write_all(master, "\x1b");
-    usleep(80000);
+    write_all(master, "\x1b[27u");
 
     /* "/lo" lists the commands it could become, with what each does */
     len = 0; buf[0] = '\0';
@@ -344,8 +342,7 @@ static int run_smoke(char **argv) {
         fprintf(stderr, "smoke FAIL: /mod + Enter did not open the model picker\n");
         goto fail;
     }
-    write_all(master, "\x1b");
-    usleep(80000);
+    write_all(master, "\x1b[27u");
 
     /* A name that is the start of no command is refused */
     len = 0; buf[0] = '\0';
@@ -392,7 +389,6 @@ static int run_smoke(char **argv) {
         goto fail;
     }
     write_all(master, "\x1b[27u");
-    usleep(80000);
 
     /* /resume opens Here/All tabs and Ctrl+N toggles named filter */
     len = 0; buf[0] = '\0';
@@ -409,7 +405,6 @@ static int run_smoke(char **argv) {
         goto fail;
     }
     write_all(master, "\x1b[27u");
-    usleep(80000);
 
     /* Clean exit via /quit */
     len = 0; buf[0] = '\0';
