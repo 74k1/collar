@@ -778,7 +778,9 @@
                           (equal? url "https://api.openai.com/v1/responses")
                           (null? extra-headers) (not (get-environment-variable "COLLAR_CURL"))
                           (ws-model? (json-alist-ref req-obj "model" ""))
-                          (let* ((exe (installed-exe-path))
+                          ;; collar-ws receives the key. Never locate it via argv or PATH.
+                          (cond-expand ((or linux macosx) #t) (else #f))
+                          (let* ((exe (executable-pathname))
                                  (bin (and exe (make-pathname (pathname-directory exe) "collar-ws"))))
                             (and bin (file-exists? bin) (file-executable? bin) bin))))
              (req-obj (if (and (eq? proto 'openai-chat) (member url *no-stream-options*))

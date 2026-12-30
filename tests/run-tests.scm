@@ -1573,11 +1573,13 @@
          (let ((flag (make-pathname (current-directory) "goal-passed.flag")))
            (when (file-exists? flag) (delete-file flag))
            (let ((res (capture-cmd
-                       (list collar-bin "goal" "-n" "4" "test -f goal-passed.flag"
+                       (list "collar" "goal" "-n" "4" "test -f goal-passed.flag"
                              "-p" "finish the goal"
                              "--provider" "anthropic"
                              "--base-url" "http://127.0.0.1:18924")
-                       '(("ANTHROPIC_API_KEY" . "test-key")))))
+                       `(("PATH" . ,(string-append (or (pathname-directory collar-bin) ".") ":"
+                                                  (or (get-environment-variable "PATH") "")))
+                         ("ANTHROPIC_API_KEY" . "test-key")))))
              (check-equal "e2e goal exit 0" (car res) 0)
              (check-true "e2e goal ran collar until the check passed" (str-contains? (cdr res) "GOAL_DONE"))
              (check-true "e2e goal says which attempt it is on" (str-contains? (cdr res) "attempt 2 of 4"))

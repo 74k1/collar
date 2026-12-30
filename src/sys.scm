@@ -46,9 +46,6 @@
 #include <time.h>
 #include <unistd.h>
 #include <wchar.h>
-#ifdef __APPLE__
-#include <mach-o/dyld.h>
-#endif
 #include \"bytes.h\"
 #ifdef __linux__
 #include <sys/prctl.h>
@@ -899,21 +896,6 @@ static int collar_localtime_hms(char *out, int outlen, int with_ms) {
     }
     return snprintf(out, (size_t)outlen, \"%02d:%02d:%02d\",
                     tm.tm_hour, tm.tm_min, tm.tm_sec);
-}
-
-static int collar_self_exe(char *buf, int len) {
-#ifdef __linux__
-    ssize_t n = readlink(\"/proc/self/exe\", buf, (size_t)(len - 1));
-    if (n > 0 && n < len - 1) { buf[n] = '\\0'; return (int)n; }
-#elif defined(__APPLE__)
-    char path[PATH_MAX], resolved[PATH_MAX];
-    uint32_t size = sizeof(path);
-    if (!_NSGetExecutablePath(path, &size) && realpath(path, resolved) && strlen(resolved) < (size_t)len) {
-        memcpy(buf, resolved, strlen(resolved) + 1);
-        return (int)strlen(resolved);
-    }
-#endif
-    return 0;
 }
 
 /* The last len bytes of a file, or all of it if it is shorter. Returns the count, or -1. */
@@ -1968,15 +1950,10 @@ static const char *COLLAR_VERSION_fn(void) { return COLLAR_VERSION; }
          (n ((foreign-lambda int "collar_parent_exe" scheme-pointer int) buf 1024)))
     (and (> n 0) (substring buf 0 n))))
 
-(define (installed-exe-path)
-  (let* ((buf (make-string 4096))
-         (n ((foreign-lambda int "collar_self_exe" scheme-pointer int) buf 4096)))
-    (and (> n 0) (substring buf 0 n))))
-
 (define (self-exe-path)
-  (or (installed-exe-path)
-      (let ((a0 (car (argv))))
-        (if (absolute-pathname? a0) a0 (make-pathname (current-directory) a0)))))
+  (or (executable-pathname)
+      (and (absolute-pathname? (program-name)) (program-name))
+      (error "cannot locate the running executable")))
 
 ;; FNV-1a 32-bit string hash (used for transcript change detection and table IDs)
 (define (fnv1a-hash str)
