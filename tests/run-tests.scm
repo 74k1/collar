@@ -1732,7 +1732,7 @@
     (string-append
      "#!/bin/sh\n"
      "read -r a; echo '{\"id\":1,\"result\":{}}'\n"
-     "read -r b; read -r c; early=$(timeout 0.2 head -c 1)\n"
+     "read -r b; read -r c; early=$(timeout 0.2 dd bs=1 count=1 2>/dev/null)\n"
      "echo '{\"method\":\"note\"}'; echo '{\"id\":2,\"result\":{}}'\n"
      "read -r d; [ -z \"$early\" ] && case $d in *account/rateLimits/read*)\n"
      "echo '{\"id\":3,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":42,\"windowDurationMins\":300,\"resetsAt\":11220},"
@@ -4208,7 +4208,7 @@
         (check-equal "and exit status" (json-alist-ref ev "exit" #f) 3)
         (check-equal "the logged command loses a secret's value"
                      (json-alist-ref ev "command" #f) "echo [secret TOKEN]; exit 3")))
-    (let ((sj (shell-job-start! "t" "sh" "echo FIRST; yes | head -c 5000000; echo LAST" 10 '())))
+    (let ((sj (shell-job-start! "t" "sh" "echo FIRST; yes | head -n 2500000; echo LAST" 60 '())))
       (let wait () (unless (shell-job-pump! sj) (sleep-ms 5) (wait)))
       (let* ((text (shell-job-format-result sj session 3))
              (log (read-file-string (make-pathname session "logs/cmd-3.log")))
@@ -4619,7 +4619,7 @@
                        (when (and (drawings-pending?) (> left 0)) (sleep-ms 10) (loop (- left 1)))))))
       ;; It draws what it reads between bars, and fails on "bad".
       (call-with-output-file program
-        (lambda (p) (display "#!/bin/sh\nread -r l\ncase $l in *bad*) exit 1;; esac\necho \"|$l|\"\n" p)))
+        (lambda (p) (display "#!/bin/sh\nread -r l\ncase $l in *bad*) exit 1;; esac\nprintf '|%s|\\n' \"$l\"\n" p)))
       (set-file-permissions! program #o755)
       (set-environment-variable! "PATH" (string-append dir ":" path))
       (set! *drawing-pipelines-found* #f)
