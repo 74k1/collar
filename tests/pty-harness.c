@@ -387,7 +387,7 @@ static int run_smoke(char **argv) {
     /* Esc Esc on empty idle prompt opens /tree with All/Prompts/Branches tabs */
     len = 0; buf[0] = '\0';
     write_all(master, "\x1b[27u\x1b[27u");
-    if (!read_until(master, buf, 262144, &len, "Branches", 2000) || !strstr(buf, "ctrl+f fork")) {
+    if (!read_until(master, buf, 262144, &len, "ctrl+f fork", 2000) || !strstr(buf, "Branches")) {
         fprintf(stderr, "smoke FAIL: Esc Esc did not open /tree panel\n");
         goto fail;
     }
