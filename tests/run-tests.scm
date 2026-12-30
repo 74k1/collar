@@ -1096,6 +1096,19 @@
                 (str-contains? (load-environment-section sub)
                                (string-append "cwd: " sub "\nrepository: " repo " (git)\nos: ")))
     (mkdir-p-mode! (make-pathname repo ".jj") #o700)
+    (let ((index (project-index-path repo)) (here (current-directory)))
+      (mkdir-p-mode! (pathname-directory index) #o700)
+      (write-file-atomic! index "PROJECT_NOTES" #o600)
+      (change-directory sub)
+      (check-true "a subdirectory loads the repository index"
+                  (str-contains? (load-prompt-files #f #f) "PROJECT_NOTES"))
+      (change-directory here)
+      (check-equal "a different work tree gets no index" (load-project-index sub) "")
+      (set-environment-variable! "COLLAR_NO_MEMORY" "1")
+      (check-equal "memory opt-out includes project indexes" (load-project-index repo) "")
+      (unset-environment-variable! "COLLAR_NO_MEMORY")
+      (write-file-atomic! index (make-string 8193 #\x) #o600)
+      (check-equal "an oversized index is not included" (load-project-index repo) ""))
     (check-true "a repository with .jj is a jj repository"
                 (str-contains? (load-environment-section sub) (string-append "repository: " repo " (jj)\n")))
     (check-true "no repository is no line"

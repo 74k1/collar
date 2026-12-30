@@ -1427,7 +1427,7 @@ When set to 1 or true, skip loading
 .Pa AGENTS.md
 or
 .Pa memory.md
-respectively.
+and the project index, respectively.
 .It Ev SHELL
 The one tool, when
 .Nm
@@ -1565,6 +1565,20 @@ and
 .Li <!-- endif -->
 blocks against
 .Pa /etc/NIXOS .
+.It Pa ~/.local/state/collar/projects/ Ns Ar hash Ns Pa /index.md
+An optional index of notes for one Git or jj working tree.
+.Ar hash
+is the lowercase hexadecimal SHA-256 of the absolute path of the root,
+without a trailing newline.
+For example, at the root on Linux, use
+.Li printf %s "$(pwd -P)" | sha256sum .
+Create the directories with mode 0700 and the file with mode 0600.
+New sessions anywhere in that tree read the index after global memory,
+not the notes it names.
+Other working trees do not load it.
+If the index exceeds 8 KiB, is a symbolic link, or
+.Ev COLLAR_NO_MEMORY
+is 1 or true, the session skips it.
 .It Pa ~/.local/state/collar/auth.sexp
 Credentials, mode 0600.
 For

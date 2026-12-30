@@ -968,27 +968,38 @@
                             (str-trim-right raw))))
               (string-append "\n\n# Persistent memory (" p ")\n" body))))))
 
+(define (project-index-path root)
+  (make-pathname (list (collar-state-dir) "projects" (sha256-hex root)) "index.md"))
+
+(define (load-project-index root)
+  (let* ((path (and root (not (memory-disabled?)) (project-index-path root)))
+         (index (and path (read-request-file path 8192))))
+    (if (and index (positive? (string-length (str-trim index))))
+        (string-append "\n\n# Project memory index (" path ")\n" (str-trim-right index))
+        "")))
+
 ;; Where and when the session started.
-(define (load-environment-section #!optional (cwd (current-directory)))
-  (let ((root (vcs-root (vcs-detect cwd))))
-    (string-append
-     "\n\n# Environment at session start\n"
-     "cwd: " cwd "\n"
-     (if root
-         (string-append "repository: " root
-                        (if (directory-exists? (make-pathname root ".jj")) " (jj)\n" " (git)\n"))
-         "")
-     "os: " (symbol->string (software-version)) " " (symbol->string (machine-type)) "\n"
-     "date: " (time->string (seconds->local-time) "%Y-%m-%d"))))
+(define (load-environment-section cwd #!optional (root (vcs-root (vcs-detect cwd))))
+  (string-append
+   "\n\n# Environment at session start\n"
+   "cwd: " cwd "\n"
+   (if root
+       (string-append "repository: " root
+                      (if (directory-exists? (make-pathname root ".jj")) " (jj)\n" " (git)\n"))
+       "")
+   "os: " (symbol->string (software-version)) " " (symbol->string (machine-type)) "\n"
+   "date: " (time->string (seconds->local-time) "%Y-%m-%d")))
 
 ;; What your files and the environment add to the prompt. The environment changes most often,
 ;; so it is last: a provider can reuse only what comes before a change.
 (define (load-prompt-files seed-path sys-path)
   (when seed-path (seed-memory-if-missing! seed-path))
-  (string-append (load-system-prompt-section sys-path)
-                 (load-memory-md-section)
-                 (load-agents-md-section)
-                 (load-environment-section)))
+  (let* ((cwd (current-directory)) (root (vcs-root (vcs-detect cwd))))
+    (string-append (load-system-prompt-section sys-path)
+                   (load-memory-md-section)
+                   (load-project-index root)
+                   (load-agents-md-section cwd)
+                   (load-environment-section cwd root))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The runtime description is the same in the terminal and in a pipe.
