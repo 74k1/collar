@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum { voice_rows = 4, voice_width = 68, hist_len = 144,
@@ -369,7 +370,7 @@ static void draw_static(int w, VoiceSignal s) {
         int center = w / 2 + (int)(sinf(s.t * 2.4f + s.zcr * 4.f) * (3.f + s.level * 6.f));
         for (int c = margin; c < w - margin; ++c) {
             if (cells[r3][c].glyph) continue;
-            int dist = fabsf(c - center);
+            int dist = abs(c - center);
             if (dist <= half) {
                 float f = 1.f - (float)(dist) / fmaxf(1, half + 1);
                 int idx = voice_clamp((int)(f * 4.5f), 0, 4);
