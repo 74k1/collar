@@ -2,7 +2,7 @@
  *
  * Modes:
  *   pty-harness bench <runs> <bin> [args...]
- *       Measures execve -> first synchronized frame (\x1b[?2026l) over a real PTY.
+ *       Measures forkpty -> first synchronized frame (\x1b[?2026l) over a real PTY.
  *   pty-harness smoke <bin> [args...]
  *       Launches <bin> in an 80x24 PTY, verifies alt-screen + sync frame + logo + rail,
  *       resizes to 100x30 (SIGWINCH), sends SGR mouse drag + release (verifies the note "copied" / OSC 52),
@@ -12,7 +12,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
-#include <pty.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -22,6 +21,14 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+#if defined(__FreeBSD__)
+#include <libutil.h>
+#elif defined(__APPLE__) || defined(__NetBSD__) || defined(__OpenBSD__)
+#include <util.h>
+#else
+#include <pty.h>
+#endif
 
 static double now_ms(void) {
     struct timespec ts;
