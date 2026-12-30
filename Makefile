@@ -85,9 +85,11 @@ $(BUILD_DIR)/collar: $(SRCS) Makefile VERSION src/bytes.h src/spinners_data.h sr
 	$(CSC) $(CSC_FLAGS) -c src/main.scm -o $@.o
 	$(LINK) $@.o $(LDLIBS) -o $@
 
+# Only the main executable needs the static libc from the Nix shell.
+test smoke bench: private export NIX_LDFLAGS := $(filter-out %-static/lib,$(NIX_LDFLAGS))
 test: $(BUILD_DIR)/collar
 	$(CSC) -O2 -I src -C -Isrc tests/mock-server.scm -o $(BUILD_DIR)/mock-server
-	$(CSC) -O2 -I src -C -Isrc -C -DCOLLAR_VERSION=\"$(COLLAR_VERSION)\" tests/run-tests.scm -o $(BUILD_DIR)/run-tests
+	$(CSC) -block -d0 -I src -C -Isrc -C -DCOLLAR_VERSION=\"$(COLLAR_VERSION)\" tests/run-tests.scm -o $(BUILD_DIR)/run-tests
 	$(BUILD_DIR)/run-tests
 
 smoke: $(BUILD_DIR)/collar
