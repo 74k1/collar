@@ -1030,19 +1030,15 @@ static int collar_bg_spawn(const char *argv_blob, int argv_len, int argc,
     pid_t sup = fork();
     if (sup < 0) { close(pfd[0]); close(pfd[1]); free(argv); return -1; }
     if (sup == 0) {
-        int32_t report = -1;
         int dn = -1, lg = -1, status = 0, code = 255;
         pid_t pid = -1;
-        ssize_t w;
         close(pfd[0]);
         if (dup2(pfd[1], 3) < 0) goto fail;
         pfd[1] = 3;
         if (setsid() < 0) goto fail;
-        signal(SIGHUP, SIG_IGN);
-        signal(SIGINT, SIG_IGN);
-        signal(SIGQUIT, SIG_IGN);
-        signal(SIGPIPE, SIG_IGN);
-        signal(SIGTERM, SIG_IGN);
+        if (signal(SIGHUP, SIG_IGN) == SIG_ERR || signal(SIGINT, SIG_IGN) == SIG_ERR ||
+            signal(SIGQUIT, SIG_IGN) == SIG_ERR || signal(SIGPIPE, SIG_IGN) == SIG_ERR ||
+            signal(SIGTERM, SIG_IGN) == SIG_ERR) goto fail;
         if (input) {
             /* Keep a writer open between sends, but never give the command a writer. */
             struct stat st;
@@ -1060,21 +1056,19 @@ static int collar_bg_spawn(const char *argv_blob, int argv_len, int argc,
         pid = fork();
         if (pid < 0) goto fail;
         if (pid == 0) {
-            if (close(pfd[1]) < 0) _exit(126);
-            if (setpgid(0, 0) < 0) _exit(126);
-            signal(SIGHUP, SIG_DFL);
-            signal(SIGINT, SIG_DFL);
-            signal(SIGQUIT, SIG_DFL);
-            signal(SIGPIPE, SIG_DFL);
-            signal(SIGTERM, SIG_DFL);
+            /* Once the caller has the group ID, even an immediate TERM must work. */
+            pid = getpid();
+            if (setpgid(0, 0) < 0 ||
+                signal(SIGHUP, SIG_DFL) == SIG_ERR || signal(SIGINT, SIG_DFL) == SIG_ERR ||
+                signal(SIGQUIT, SIG_DFL) == SIG_ERR || signal(SIGPIPE, SIG_DFL) == SIG_ERR ||
+                signal(SIGTERM, SIG_DFL) == SIG_ERR ||
+                collar_write_all(pfd[1], (const char *)&pid, sizeof pid) < 0 ||
+                close(pfd[1]) < 0) _exit(126);
             execvp(argv[0], argv);
             dprintf(STDERR_FILENO, \"collar: exec %s: %s\\n\", argv[0], strerror(errno));
             _exit(127);
         }
-        (void)setpgid(pid, pid); /* from this side too; it fails harmlessly once the child has exec'd */
         if (input && close(STDIN_FILENO) < 0) perror(\"collar: close job input\");
-        report = (int32_t)pid;
-        do { w = write(pfd[1], &report, sizeof report); } while (w < 0 && errno == EINTR);
         close(pfd[1]);
         for (;;) {
             pid_t r = waitpid(pid, &status, 0);
@@ -1099,12 +1093,11 @@ static int collar_bg_spawn(const char *argv_blob, int argv_len, int argc,
         }
         _exit(0);
     fail:
-        do { w = write(pfd[1], &report, sizeof report); } while (w < 0 && errno == EINTR);
         _exit(1);
     }
     close(pfd[1]);
     free(argv);
-    int32_t got = -1;
+    pid_t got;
     ssize_t r;
     do { r = read(pfd[0], &got, sizeof got); } while (r < 0 && errno == EINTR);
     close(pfd[0]);

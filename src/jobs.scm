@@ -161,7 +161,7 @@
                   (if pid
                       (begin (write-file-atomic! (job-path id "pid") (string-append (number->string pid) "\n") #o600)
                              id)
-                      (begin (when created? (delete-file input))
+                      (begin (when created? (delete-file* input))
                              (write-file-atomic! (job-path id "rc") "127\n" #o600)
                              #f))))))))))
 
