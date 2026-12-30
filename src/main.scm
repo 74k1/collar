@@ -11,6 +11,15 @@
 (import-syntax scheme (chicken base) (chicken syntax))
 
 (include "sys.scm")
+;; Keep the heap elastic. CHICKEN_main parses the real arguments after this,
+;; so an explicit -:hf setting still wins.
+(foreign-declare "
+static void __attribute__((constructor)) collar_heap_reserve(void) {
+    static char *args[] = {\"collar\", \"-:hf1m\", NULL};
+    C_word heap, stack, symbols;
+    CHICKEN_parse_command_line(2, args, &heap, &stack, &symbols);
+}")
+
 (include "text.scm")
 (include "config.scm")
 (include "auth.scm")
