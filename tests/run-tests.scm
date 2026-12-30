@@ -705,7 +705,8 @@
        (sent (handoff-items *test-tmp* items)))
   (check-equal "old successful output is recoverable" (read-file-string path) body)
   (check-true "handoff gives a retrieval command and keeps the meter"
-              (and (str-contains? (json->string sent) (string-append "cat " (shell-word path)))
+              (and (str-contains? (json-alist-ref (vector-ref sent 0) "content")
+                                  (string-append "cat \"$COLLAR_SESSION/" (pathname-strip-directory path) "\""))
                    (str-suffix? "[exit 0]\n[harness] turn 1" (json-alist-ref (vector-ref sent 0) "content"))))
   (check-equal "errors, timeouts and recent output stay" (subvector sent 1 4) (subvector items 1 4))
   (check-true "second handoff leaves references alone" (eq? (handoff-items *test-tmp* sent) sent)))
@@ -4869,6 +4870,27 @@
       (session-append-user! ss "three")
       (check-equal "it is said once" (json-alist-ref (last-item) "content") "three")
       (check-equal "and the operator does not see it as a prompt" (shown) '("one" "two" "three")))
+
+    (let* ((cfg (load-config '("--provider" "anthropic" "--model" "first")))
+           (ss (session-create! cfg #f))
+           (body (make-string 2400 #\a))
+           (name (string-append "output-" (sha256-hex body))))
+      (session-append-user! ss "read")
+      (for-each
+       (lambda (id text)
+         (session-append-assistant! ss "" "" (list (vector id "bash" '(("command" . "ls")) "{\"command\":\"ls\"}")))
+         (session-append-tool-results! ss (list (cons id (string-append text "\n[exit 0]"))) #f))
+       '("a" "b") (list body (make-string 34000 #\b)))
+      (cfg-model-set! cfg "second")
+      (session-refresh-endpoint! ss cfg)
+      (let* ((loaded (session-load! cfg (ss-dir ss) #f))
+             (copy (session-fork-from-dir! cfg (ss-dir ss) #f))
+             (branch (session-fork-at-node! cfg loaded (ss-tree-head loaded) #f)))
+        (check-true "a model change leaves a session-relative command on resume"
+                    (str-contains? (json->string (ss-items-vec loaded)) (string-append "$COLLAR_SESSION/" name)))
+        (delete-directory (ss-dir ss) #t)
+        (check-equal "a cross-directory fork owns its output" (read-file-string (make-pathname (ss-dir copy) name)) body)
+        (check-equal "a tree fork owns its output" (read-file-string (make-pathname (ss-dir branch) name)) body)))
 
     ;; What a model thought goes back to it, and to the next model, in the form it came in
     (for-each

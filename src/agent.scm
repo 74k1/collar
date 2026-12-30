@@ -13,6 +13,7 @@
 ;;; Singular shell tool execution
 ;;; ---------------------------------------------------------------------------
 
+(define *handoff-max-bytes* 65536)        ;; inline shell result plus the log path and truncation notice
 (define *shell-max-result-bytes* 51200)    ;; 50 KiB retained inline in tool result: half from each end
 (define *shell-max-mem-bytes*    2097152)  ;; 2 MiB hard memory cap while streaming
 (define *shell-head-bytes*       65536)    ;; of an output past that cap, what is kept from the start
@@ -473,13 +474,14 @@
           (else
            (let ((old? (<= left 0)))
              (set! left (- left i))
-             (if (or (not old?) (< i 1024)) obj
+             (if (or (not old?) (< i 1024) (> i *handoff-max-bytes*)) obj
                  (let* ((body (substring s 0 i))
-                        (path (make-pathname dir (string-append "output-" (sha256-hex body)))))
+                        (name (string-append "output-" (sha256-hex body)))
+                        (path (make-pathname dir name)))
                    (write-file-atomic! path body #o600)
                    (set! changed? #t)
                    (replace obj key (string-append "[earlier output, " (number->string i)
-                                                   " bytes; read with: cat " (shell-word path) "]"
+                                                   " bytes; read with: cat \"$COLLAR_SESSION/" name "\"]"
                                                    (substring s i))))))))))
     ;; Visit batches last to first. Scheme does not specify the order of map.
     (define (blocks it key)
@@ -1273,6 +1275,24 @@
                      "HTTP 400")))
     (string-append "transcript.json edit reverted. Retrying. " detail)))
 
+;; A fork must not depend on access to another session. Copy only output
+;; referenced by the selected history, not secrets or unrelated branches.
+(define (fork-outputs! from to history)
+  (let ((mark "$COLLAR_SESSION/output-"))
+    (let loop ((start 0))
+      (let ((i (str-index-of history mark start)))
+        (when i
+          (let* ((a (+ i (string-length mark))) (b (+ a 64)))
+            (when (<= b (string-length history))
+              (let* ((hash (substring history a b)) (name (string-append "output-" hash))
+                     (dest (make-pathname to name)))
+                (when (and (not (any (lambda (c) (not (hex-digit-val c))) (string->list hash)))
+                           (not (file-exists? dest)))
+                  (let ((body (read-request-file (make-pathname from name) *handoff-max-bytes*)))
+                    (when (and body (equal? hash (sha256-hex body)))
+                      (write-file-atomic! dest body #o600))))))
+            (loop a)))))))
+
 ;; Fork an existing session directory into a fresh session in the current directory.
 ;; Original session directory is left untouched.
 (define (session-fork-from-dir! cfg orig-dir interactive?)
@@ -1304,6 +1324,8 @@
                  ("out" . ,(meta-int meta "out" 0))
                  ("usd" . ,(let ((v (json-alist-ref meta "usd" 0.0))) (if (number? v) v 0.0)))
                  ("baseUrl" . ,(meta-str meta "baseUrl")))))
+         (fork-outputs! orig-dir new-dir raw-t)
+         (when raw-tree (fork-outputs! orig-dir new-dir raw-tree))
          (write-file-atomic! (make-pathname new-dir "transcript.json") raw-t #o600)
          (when raw-tree
            (write-file-atomic! (make-pathname new-dir tree-name) raw-tree #o600))
@@ -1350,9 +1372,9 @@
                    ("baseUrl" . ,(or (ss-base-url-given ss) "")))))
            (write-file-atomic! (make-pathname new-dir "transcript.json")
                                (string-append (json->pretty-string `(("items" . ,adapted))) "\n") #o600)
-           (write-file-atomic! (make-pathname new-dir "tree.jsonl")
-                               (tree-log-string chain target-id (not (= target-id (ss-tree-head ss))))
-                               #o600)
+           (let ((log (tree-log-string chain target-id (not (= target-id (ss-tree-head ss))))))
+             (fork-outputs! (ss-dir ss) new-dir log)
+             (write-file-atomic! (make-pathname new-dir "tree.jsonl") log #o600))
            (write-file-atomic! (make-pathname new-dir "meta.json")
                                (string-append (json->string new-meta) "\n") #o600)
            (let ((new (session-load! cfg new-dir interactive?)))
