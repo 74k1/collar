@@ -257,17 +257,15 @@
                 (substring str l r)))))))
 
 (define (str-split-lines str)
-  (let ((len (string-length str)))
-    (let loop ((i 0) (start 0) (acc '()))
+  (let loop ((start 0) (acc '()))
+    (let ((nl (str-index-of str "\n" start)))
       (cond
-        ((= i len)
-         (reverse (cons (substring str start len) acc)))
-        ((char=? (string-ref str i) #\newline)
-         (let ((end (if (and (> i start) (char=? (string-ref str (- i 1)) #\return))
-                        (- i 1)
-                        i)))
-           (loop (+ i 1) (+ i 1) (cons (substring str start end) acc))))
-        (else (loop (+ i 1) start acc))))))
+        (nl
+         (let ((end (if (and (> nl start) (char=? (string-ref str (- nl 1)) #\return))
+                        (- nl 1) nl)))
+           (loop (+ nl 1) (cons (substring str start end) acc))))
+        ((null? acc) (list str))
+        (else (reverse (cons (substring str start) acc)))))))
 
 (define (str-repeat s n)
   (if (<= n 0)

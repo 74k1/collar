@@ -161,6 +161,10 @@
 (check-equal "json trailing garbage rejected"
              (json-parse-safe "{} extra") #f)
 
+(check-equal "line breaks keep empty lines and strip only CR before LF"
+             (str-split-lines "\n\r\n太\r陽\r\r\n") '("" "" "太\r陽\r" ""))
+(check-equal "empty input has one line" (str-split-lines "") '(""))
+
 (check-equal "visible-width ASCII + ANSI"
              (visible-width "\x1b[38;2;114;133;254mhello\x1b[39m") 5)
 (check-equal "visible-width CJK double-width"
