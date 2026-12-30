@@ -33,9 +33,12 @@ class Collar(BaseAgent):
     async def setup(self, environment: BaseEnvironment) -> None:
         if not re.fullmatch(r"claude-[a-z0-9.-]+", self.model_name or ""):
             raise RuntimeRequestError("Expected a bare Claude model name")
-        result = await environment.exec(
-            "set -o pipefail; collar --version 2>&1 | tail -c 256"
-        )
+        try:
+            result = await environment.exec(
+                "set -o pipefail; collar --version 2>&1 | tail -c 256"
+            )
+        except Exception as exc:
+            raise RuntimeRequestError("Cannot query the collar version") from exc
         match = re.fullmatch(r"collar (\S+)\n?", result.stdout or "")
         if result.return_code or not match:
             raise RuntimeRequestError("Cannot read the collar version")
