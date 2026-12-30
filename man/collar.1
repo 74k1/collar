@@ -32,9 +32,13 @@
 .Op Ar argument
 .Nm
 .Cm bg
+.Op Fl i
 .Op Fl a | Fl -after
 .Op Fl m Ar note
 .Ar command
+.Nm
+.Cm send
+.Ar n
 .Nm
 .Cm jobs
 .Op Fl a
@@ -339,7 +343,7 @@ collar rpc "$id" status
 collar rpc "$id" answer
 collar rpc "$id" stop
 .Ed
-.It Cm bg Oo Fl a | Fl -after Oc Oo Fl m Ar note Oc Oo Fl - Oc Ar command
+.It Cm bg Oo Fl i Oc Oo Fl a | Fl -after Oc Oo Fl m Ar note Oc Oo Fl - Oc Ar command
 Start
 .Ar command
 in the background and print its number.
@@ -375,13 +379,35 @@ Any other option is an error; a command that starts with
 .Sq -
 follows
 .Fl - .
-The job has no terminal and reads nothing.
+The job has no terminal.
+It reads from
+.Pa /dev/null
+unless you use
+.Fl i
+for a private input pipe that stays open between commands.
 By default it outlives the command that started it, the session and
 .Nm
 itself.
 What it prints goes to
 .Pa log
 in the job's directory.
+.It Cm send Ar n
+Write standard input to a job started with
+.Fl i
+in this session, or outside any session if started there.
+No newline is added.
+Each write must be between one byte and
+.Dv PIPE_BUF
+bytes, inclusive. A full pipe can cause a send to fail.
+Send the program its exit command or use
+.Cm kill
+to stop it.
+.Bd -literal -offset indent
+n=$(collar bg -i sh -s)
+echo 'x=42' | collar send "$n"
+echo 'echo "$x"; exit' | collar send "$n"
+collar wait "$n"
+.Ed
 .It Cm jobs Oo Fl a Oc Op Fl -json
 List jobs, one per line: number, state, how long it ran or has run, and
 command, separated by tabs.

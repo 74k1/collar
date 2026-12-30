@@ -58,7 +58,8 @@ static void __attribute__((constructor)) collar_heap_reserve(void) {
     "       collar sessions [--json]          id, age, turns, name, cwd; newest first\n"
     "       collar rpc start [prompt]         start a managed session and print its id\n"
     "       collar rpc <id> <command>         status, answer, send text, model provider/model, interrupt, stop\n"
-    "       collar bg [-a] [-m note] <cmd>    start in background (-a: wake after the run)\n"
+    "       collar bg [-i] [-a] [-m note] cmd start a job (-i: accept input, -a: wake after the run)\n"
+    "       collar send <n>                   send standard input to a job started with -i\n"
     "       collar jobs [-a] [--json]         number, state, time, command\n"
     "       collar wait [-t seconds] [n...]   return when they have ended, with their status\n"
     "       collar kill [-s signal] <n...>    signal a job and everything it started\n"
@@ -109,6 +110,8 @@ static void __attribute__((constructor)) collar_heap_reserve(void) {
     ((and (pair? args) (string=? (car args) "rpc")) (rpc-main (cdr args)))
     ((and (pair? args) (string=? (car args) "bg"))
      (bg-main (cdr args)))
+    ((and (pair? args) (string=? (car args) "send"))
+     (send-main (cdr args)))
     ((and (pair? args) (string=? (car args) "jobs"))
      (jobs-main (cdr args)))
     ((and (pair? args) (string=? (car args) "wait"))

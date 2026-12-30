@@ -977,7 +977,7 @@ static int collar_proc_run_fg(const char *argv_blob, int argv_len, int argc,
 }
 
 /* Start argv detached from this process: its own session, no terminal, stdin
- * from /dev/null, stdout and stderr appended to log_path. A supervisor stays
+ * from /dev/null or a private FIFO, output appended to log_path. A supervisor stays
  * behind, waits for the command and records how it ended in rc_path, written
  * as rc_path.tmp and renamed so a reader never sees half a file.
  *
@@ -989,7 +989,7 @@ static int collar_proc_run_fg(const char *argv_blob, int argv_len, int argc,
  * Returns that pid, or -1.
  */
 static int collar_bg_spawn(const char *argv_blob, int argv_len, int argc,
-                           const char *log_path, const char *rc_path) {
+                           const char *log_path, const char *rc_path, const char *input) {
     int pfd[2];
     char tmp[PATH_MAX];
     if (argc <= 0 || argc > 1024) return -1;
@@ -1018,7 +1018,13 @@ static int collar_bg_spawn(const char *argv_blob, int argv_len, int argc,
         signal(SIGQUIT, SIG_IGN);
         signal(SIGPIPE, SIG_IGN);
         signal(SIGTERM, SIG_IGN);
-        dn = open(\"/dev/null\", O_RDONLY);
+        if (input) {
+            /* Keep a writer open between sends, but never give the command a writer. */
+            struct stat st;
+            dn = open(input, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
+            if (dn < 0 || fstat(dn, &st) < 0 || !S_ISFIFO(st.st_mode) ||
+                fcntl(dn, F_SETFL, 0) < 0) goto fail;
+        } else dn = open(\"/dev/null\", O_RDONLY);
         lg = open(log_path, O_WRONLY | O_CREAT | O_APPEND, 0600);
         if (dn < 0 || lg < 0) goto fail;
         if (flock(lg, LOCK_EX | LOCK_NB) < 0) goto fail;
@@ -1028,6 +1034,8 @@ static int collar_bg_spawn(const char *argv_blob, int argv_len, int argc,
             if (maxfd < 0 || maxfd > 1024) maxfd = 1024;
             for (int fd = 3; fd < maxfd; fd++) if (fd != pfd[1]) close(fd);
         }
+        int writer = input ? open(input, O_WRONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC) : -1;
+        if (input && writer < 0) goto fail;
         pid = fork();
         if (pid < 0) goto fail;
         if (pid == 0) {
@@ -1043,6 +1051,7 @@ static int collar_bg_spawn(const char *argv_blob, int argv_len, int argc,
             _exit(127);
         }
         (void)setpgid(pid, pid); /* from this side too; it fails harmlessly once the child has exec'd */
+        if (input && close(STDIN_FILENO) < 0) perror(\"collar: close job input\");
         report = (int32_t)pid;
         do { w = write(pfd[1], &report, sizeof report); } while (w < 0 && errno == EINTR);
         close(pfd[1]);
@@ -1056,6 +1065,8 @@ static int collar_bg_spawn(const char *argv_blob, int argv_len, int argc,
             if (r < 0 && errno != EINTR) break;
         }
         {
+            if (input && unlink(input) < 0 && errno != ENOENT)
+                perror(\"collar: unlink job input\");
             char buf[16];
             int n = snprintf(buf, sizeof buf, \"%d\\n\", code);
             int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -1663,10 +1674,10 @@ static const char *COLLAR_VERSION_fn(void) { return COLLAR_VERSION; }
 
 ;; Start argv detached from this process, output appended to log-path, exit status
 ;; written to rc-path when it ends. Returns the pid of its process group, or #f.
-(define (proc-spawn-detached argv log-path rc-path)
+(define (proc-spawn-detached argv log-path rc-path input)
   (let* ((blob (pack-nul-strings argv))
-         (pid ((foreign-lambda int "collar_bg_spawn" scheme-pointer int int nonnull-c-string nonnull-c-string)
-               blob (string-length blob) (length argv) log-path rc-path)))
+         (pid ((foreign-lambda int "collar_bg_spawn" scheme-pointer int int nonnull-c-string nonnull-c-string c-string)
+               blob (string-length blob) (length argv) log-path rc-path input)))
     (and (> pid 1) pid)))
 
 ;; #t while a job started by proc-spawn-detached still holds its log.

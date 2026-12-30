@@ -1,4 +1,4 @@
-;;;; jobs.scm — collar bg | jobs | wait | kill: commands that outlive the call that started them.
+;;;; jobs.scm — collar bg | jobs | send | wait | kill: commands that outlive the call that started them.
 ;;;;
 ;;;; A job is a directory, <state>/jobs/<n>:
 ;;;;   cmd         the command, as given
@@ -9,9 +9,8 @@
 ;;;;   wake        there if the job wakes its session when it ends; holds the -m note
 ;;;;   wake-after  there if that waits until the run of the model ends (-a)
 ;;;;
-;;;; There is no daemon. Starting, listing, waiting and signalling are four small commands
-;;;; and the output is a file, so the model reaches all of it through its one shell, and so
-;;;; do you, from any terminal. Once a second the fullscreen interface wakes the model for
+;;;; There is no daemon. The model runs these commands through its one shell.
+;;;; You can run them from a terminal. Once a second the fullscreen interface wakes the model for
 ;;;; each job of its session that ended with a wake file; COLLAR_WAKE=1 in the model's shell
 ;;;; there gives every job one. Elsewhere nothing wakes the model: waiting is a command it
 ;;;; runs, with a timeout it chooses. The meter line only states what is so.
@@ -116,7 +115,10 @@
          (delete-directory (make-pathname (jobs-dir) (number->string (job-id j))) #t))))
    (jobs-list)))
 
-;; Start `command` in the given shell and return its number, or #f.
+;; The sandbox can write to the shared jobs directory, but not to other sessions.
+(define (job-input id session)
+  (make-pathname (or session (collar-state-dir)) (string-append "job-" (number->string id) ".in")))
+
 ;; A word as a shell would have to be given it, for showing an argument list as one line.
 (define (shell-word w)
   (if (and (> (string-length w) 0)
@@ -134,7 +136,7 @@
 ;; When `wake` is #t or a string, writes a 0600 `wake` marker so the owning TUI session
 ;; receives the job result once it exits; when `wake-after?` is #t, writes `wake-after`
 ;; to defer delivery until the active run completes.
-(define (job-start! argv shown session #!optional (wake #f) (wake-after? #f))
+(define (job-start! argv shown session #!optional (wake #f) (wake-after? #f) (input? #f))
   (let ((dir (jobs-dir)))
     (and (mkdir-p-mode! dir #o700)
          (begin
@@ -152,11 +154,15 @@
                                       #o600)
                   (when wake-after?
                     (write-file-atomic! (job-path id "wake-after") "1\n" #o600)))
-                (let ((pid (proc-spawn-detached argv (job-path id "log") (job-path id "rc"))))
+                (let* ((input (and input? (job-input id session)))
+                       (created? (and input (sys-mkfifo! input)))
+                       (pid (and (or (not input) created?)
+                                 (proc-spawn-detached argv (job-path id "log") (job-path id "rc") input))))
                   (if pid
                       (begin (write-file-atomic! (job-path id "pid") (string-append (number->string pid) "\n") #o600)
                              id)
-                      (begin (write-file-atomic! (job-path id "rc") "127\n" #o600)
+                      (begin (when created? (delete-file input))
+                             (write-file-atomic! (job-path id "rc") "127\n" #o600)
                              #f))))))))))
 
 ;;; What the meter line and the screen say about a session's jobs. Each reader ('meter,
@@ -189,7 +195,7 @@
                              (cdr st)))))
     (if (null? parts) "" (string-append " | jobs: " (str-join parts ", ")))))
 
-;;; The four commands.
+;;; Job commands.
 
 (define (jobs-fail msg)
   (fprintf (current-error-port) "collar: ~A\n" msg)
@@ -197,9 +203,9 @@
 
 (define (job-number arg)
   (let ((n (string->number (if (str-prefix? "#" arg) (substring arg 1) arg))))
-    (and n (exact? n) (> n 0) n)))
+    (and (exact-integer? n) (> n 0) n)))
 
-;; collar bg [-a|--after] [-m <note>] [--] <command...>: start it, print its number, return at once.
+;; collar bg [-i] [-a|--after] [-m <note>] [--] <command...>: start it, print its number, return at once.
 ;; Any other word that starts with - is a mistake, not a command: a command that does follows --.
 ;; The job wakes its session when it ends if COLLAR_WAKE is 1 (the model's shell in the fullscreen
 ;; interface) or -a or -m is given: at once if the session is idle, else with the next command
@@ -208,32 +214,49 @@
 ;; arguments, and they are run as they are: no shell reads them a second time, so
 ;; `collar bg sh -c 'a && b'` keeps its quotes, as it would after nohup(1) or timeout(1).
 (define (bg-main args)
-  (let parse ((xs args) (wake (and (equal? (get-environment-variable "COLLAR_WAKE") "1") "")) (after? #f))
+  (let parse ((xs args) (wake (and (equal? (get-environment-variable "COLLAR_WAKE") "1") "")) (after? #f) (input? #f))
     (cond
       ((and (pair? xs) (string=? (car xs) "--"))
-       (bg-launch (cdr xs) wake after?))
+       (bg-launch (cdr xs) wake after? input?))
+      ((and (pair? xs) (string=? (car xs) "-i"))
+       (parse (cdr xs) wake after? #t))
       ((and (pair? xs) (or (string=? (car xs) "-a") (string=? (car xs) "--after")))
-       (parse (cdr xs) (or wake "") #t))
+       (parse (cdr xs) (or wake "") #t input?))
       ((and (pair? xs) (or (string=? (car xs) "-m") (string=? (car xs) "--message")))
        (if (pair? (cdr xs))
-           (parse (cddr xs) (cadr xs) after?)
+           (parse (cddr xs) (cadr xs) after? input?)
            (jobs-fail "bg: -m takes a note")))
       ((and (pair? xs) (str-prefix? "-" (car xs)))
-       (jobs-fail "usage: collar bg [-a|--after] [-m <note>] [--] <command>"))
+       (jobs-fail "usage: collar bg [-i] [-a|--after] [-m <note>] [--] <command>"))
       (else
-       (bg-launch xs wake after?)))))
+       (bg-launch xs wake after? input?)))))
 
-(define (bg-launch words wake after?)
+(define (bg-launch words wake after? input?)
   (if (or (null? words) (string=? (str-trim (str-join words " ")) ""))
-      (jobs-fail "usage: collar bg [-a|--after] [-m <note>] [--] <command>")
+      (jobs-fail "usage: collar bg [-i] [-a|--after] [-m <note>] [--] <command>")
       (let* ((one? (null? (cdr words)))
              (shell (or (get-environment-variable "COLLAR_SHELL") (current-shell)))
              (argv (if one? (shell-command-argv shell (car words)) words))
              (shown (if one? (str-trim (car words)) (str-join (map shell-word words) " ")))
-             (id (handle-exceptions _ #f (job-start! argv shown (jobs-session) wake after?))))
+             (id (handle-exceptions _ #f (job-start! argv shown (jobs-session) wake after? input?))))
         (if id
             (begin (print id) 0)
             (begin (fprintf (current-error-port) "collar: bg: could not start the job\n") 1)))))
+
+;; Keep each send to one atomic FIFO write, even if several clients share a job.
+(define (send-main args)
+  (let ((id (and (= (length args) 1) (job-number (car args))))
+        (limit (foreign-value "PIPE_BUF" int)))
+    (cond
+      ((not id) (jobs-fail "usage: collar send <n>"))
+      ((not (eq? (job-state (job-read id)) 'running)) (jobs-fail "send: job is not running"))
+      (else
+       (let ((data (read-string (+ limit 1))))
+         (sys-ignore-sigpipe!)
+         (cond ((or (eof-object? data) (zero? (string-length data))) (jobs-fail "send: no input"))
+               ((> (string-length data) limit) (jobs-fail (format "send: limit is ~A bytes" limit)))
+               ((sys-write-fifo-nb! (job-input id (jobs-session)) data) 0)
+               (else (jobs-fail "send: cannot write to this job"))))))))
 
 ;; collar jobs [-a] [--json]: number, state, how long it ran or has run, command.
 ;; Inside a session, that session's jobs; -a, or outside one, all of them. Exit 1 when there are none.
