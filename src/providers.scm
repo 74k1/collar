@@ -105,10 +105,6 @@
     ((string=? level "off")     "none")
     (else                       level)))
 
-(define (deepseek-chat-template-model? model)
-  (or (string=? model "DeepSeek-V4.1-Flash-TF")
-      (string=? model "DeepSeek-V4.1-Flash-TF-Ablit")))
-
 ;; The system prompt is the first message of a Responses input. From GPT-6.2 on, "instructions"
 ;; come after the input, where nothing is cached.
 (define (responses-input system-prompt items-vec)
@@ -201,11 +197,6 @@
               (reason-fields
                (cond
                  ((not eff) '())
-                 ((deepseek-chat-template-model? model)
-                  (if (string=? th "off")
-                      `(("chat_template_kwargs" . (("enable_thinking" . #f))))
-                      `(("chat_template_kwargs" . (("enable_thinking" . #t)
-                                                   ("reasoning_effort" . ,th))))))
                  ((equal? provider "openrouter")
                   `(("reasoning" . (("effort" . ,eff)))))
                  (else `(("reasoning_effort" . ,eff))))))

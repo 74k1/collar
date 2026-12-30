@@ -704,8 +704,8 @@
 (let ((ar (prov-build-request 'anthropic "claude-sonnet-4-6" "sys" #() "bash" thinking: "high"))
       (cr (prov-build-request 'codex "gpt-5.3-codex" "sys" #() "bash" thinking: "xhigh"))
       (orr (prov-build-request 'openai-chat "anthropic/claude-sonnet-4.5" "sys" #() "bash" provider: "openrouter" thinking: "medium"))
-      (dsr (prov-build-request 'openai-chat "DeepSeek-V4.1-Flash-TF" "sys" #() "bash" provider: "example-provider" thinking: "high"))
-      (dso (prov-build-request 'openai-chat "DeepSeek-V4.1-Flash-TF" "sys" #() "bash" provider: "example-provider" thinking: "off")))
+      (dsr (prov-build-request 'openai-chat "local-model" "sys" #() "bash" provider: "example-provider" thinking: "high"))
+      (dso (prov-build-request 'openai-chat "local-model" "sys" #() "bash" provider: "example-provider" thinking: "off")))
   (check-equal "an anthropic level is sent as the effort, and the thoughts are asked for"
                (list (json-alist-ref (json-alist-ref ar "output_config" '()) "effort" #f)
                      (json-alist-ref ar "thinking" #f))
@@ -780,10 +780,9 @@
                (json-alist-ref (json-alist-ref cr "reasoning" '()) "effort" "") "xhigh")
   (check-equal "openrouter reasoning effort"
                (json-alist-ref (json-alist-ref orr "reasoning" '()) "effort" "") "medium")
-  (check-equal "DeepSeek chat_template_kwargs enable_thinking=#t"
-               (json-alist-ref (json-alist-ref dsr "chat_template_kwargs" '()) "enable_thinking" #f) #t)
-  (check-equal "DeepSeek chat_template_kwargs enable_thinking=#f when off"
-               (json-alist-ref (json-alist-ref dso "chat_template_kwargs" '()) "enable_thinking" #t) #f))
+  (check-equal "custom Chat endpoints use the protocol effort field"
+               (map (lambda (r) (json-alist-ref r "reasoning_effort" #f)) (list dsr dso)) '("high" "none"))
+  (check-equal "no chat template parameters" (assoc "chat_template_kwargs" dsr) #f))
 
 ;; The config checker: unknown keys and refused values are reported, not ignored
 (check-equal "config problems: a clean form has none"
@@ -907,15 +906,15 @@
    cfg
    '(collar-config-v1
       (default-provider . "example-provider")
-      (default-model . "DeepSeek-V4.1-Flash-TF")
+      (default-model . "local-model")
       (providers . (("example-provider" . (("baseUrl" . "https://llm.example.com/v1")
                                    ("api" . "openai-chat")
                                    ("apiKey" . "sk-inline-local")
-                                   ("models" . ("DeepSeek-V4.1-Flash-TF"))))))))
+                                   ("models" . ("local-model"))))))))
   (receive (proto url mod key pname _hdrs) (cfg-resolve-endpoint cfg)
     (check-equal "custom provider protocol" proto 'openai-chat)
     (check-equal "custom provider baseUrl" url "https://llm.example.com/v1")
-    (check-equal "custom provider model" mod "DeepSeek-V4.1-Flash-TF")
+    (check-equal "custom provider model" mod "local-model")
     (check-equal "custom provider inline apiKey" key "sk-inline-local")
     (check-equal "custom provider name" pname "example-provider")))
 
@@ -928,9 +927,9 @@
       (providers . (("example-provider" . (("baseUrl" . "https://llm.example.com/v1")
                                    ("api" . "openai-chat")
                                    ("apiKey" . "$TEST_EXAMPLE_KEY")
-                                   ("models" . ("DeepSeek-V4.1-Flash-TF"))))))))
+                                   ("models" . ("local-model"))))))))
   (receive (_proto _url mod key _pname _hdrs) (cfg-resolve-endpoint cfg)
-    (check-equal "custom provider fallback model from models list" mod "DeepSeek-V4.1-Flash-TF")
+    (check-equal "custom provider fallback model from models list" mod "local-model")
     (check-equal "custom provider $ENV apiKey indirection" key "sk-from-env")))
 
 ;;; ---------------------------------------------------------------------------
