@@ -1634,6 +1634,16 @@ mode 0600, keeping
 .Pa transcript.json
 flat and provider-native.
 One JSON object per line: a turn, or a move of the head.
+If
+.Pa transcript.json
+is missing or has invalid JSON, resume and fork recover the conversation
+from the tree.
+An empty transcript file starts an empty conversation.
+Each step appends one line; collar writes the whole file only to convert or
+repair it.
+A session from before 0.6.0 has
+.Pa tree.json
+instead; collar converts it when the session loads.
 .It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /logs/cmd- Ns Ar n Ns Pa .log
 What a command printed, if that was more than 50 KB: the model gets the first and the last 25 KB.
 Of more than 2 MB, the log keeps the first 64 KB and at least the last megabyte.
@@ -1652,11 +1662,6 @@ What the harness did, mode 0600, one JSON object per line with
 (a move in
 .Li /tree ) .
 Collar only appends to it, never reads it, and never sends it to the model.
-Each step appends one line; collar writes the whole file only to convert or
-repair it.
-A session from before 0.6.0 has
-.Pa tree.json
-instead; collar converts it when the session loads.
 .It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /meta.json
 The session's name, whether you set it, the directory, model, a base URL that
 was given, and totals.

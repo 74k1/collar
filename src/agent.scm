@@ -1301,7 +1301,7 @@
   (and (session-dir? orig-dir)
        (let* ((meta (or (session-read-meta orig-dir) (session-fallback-meta orig-dir)))
               (tpath (make-pathname orig-dir "transcript.json"))
-              (raw-t (or (read-file-string tpath) "{\"items\":[]}\n"))
+              (raw-t (read-file-string tpath))
               (new-dir (session-alloc-dir! (sessions-root) "s-"))
               (new-id (pathname-strip-directory new-dir))
               (orig-id (let ((id (meta-str meta "id")))
@@ -1326,10 +1326,11 @@
                  ("out" . ,(meta-int meta "out" 0))
                  ("usd" . ,(let ((v (json-alist-ref meta "usd" 0.0))) (if (number? v) v 0.0)))
                  ("baseUrl" . ,(meta-str meta "baseUrl")))))
-         (fork-outputs! orig-dir new-dir raw-t)
-         (when raw-tree (fork-outputs! orig-dir new-dir raw-tree))
-         (write-file-atomic! (make-pathname new-dir "transcript.json") raw-t #o600)
+         (when raw-t
+           (fork-outputs! orig-dir new-dir raw-t)
+           (write-file-atomic! (make-pathname new-dir "transcript.json") raw-t #o600))
          (when raw-tree
+           (fork-outputs! orig-dir new-dir raw-tree)
            (write-file-atomic! (make-pathname new-dir tree-name) raw-tree #o600))
          (write-file-atomic! (make-pathname new-dir "meta.json")
                              (string-append (json->string new-meta) "\n") #o600)

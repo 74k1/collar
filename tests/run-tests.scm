@@ -5547,6 +5547,16 @@
           (check-equal "0-byte transcript.json starts with empty items" (vector-length (ss-items-vec ss)) 0)
           (check-true "0-byte transcript.json is healed to valid JSON on disk"
                       (json-object? (json-parse-safe (read-file-string (ss-transcript-path ss)))))))
+      (let* ((ss (session-create! (load-config '("--provider" "anthropic")) #f))
+             (path (ss-transcript-path ss)))
+        (session-append-user! ss "saved in the tree")
+        (delete-file path)
+        (check-equal "a fork recovers a missing transcript from the copied tree"
+                     (ss-items-vec (session-fork-from-dir! (load-config '()) (ss-dir ss) #f)) (ss-items-vec ss))
+        (check-true "forking leaves the source untouched" (not (file-exists? path)))
+        (write-file-atomic! path "" #o600)
+        (check-equal "an empty transcript takes precedence over the tree in a fork"
+                     (ss-items-vec (session-fork-from-dir! (load-config '()) (ss-dir ss) #f)) #()))
       ;; Mid-JSON truncated transcript.json recovers from intact tree.jsonl
       (let* ((tree-line (string-append
                          (json->string
