@@ -763,11 +763,44 @@
   (check-equal "Gemini uses the catalog name" (me-name (car models)) "Test")
   (check-equal "Gemini uses the catalog input limit" (me-known-ctx (car models)) 1048576))
 
-(let* ((body (make-string 2400 #\a))
+;; The transcript and a tree rebuilt from it must agree about the command,
+;; even if its output or an appended job report looks like another result.
+(let ((meter "\n[harness] turn 2 | context 100 tokens")
+      (job "\n\n[job #4 exit 1 · 2s] `test`\nlog: /tmp/log\n\nfailed\n[exit 1]"))
+  (define (check-result name output tail status end)
+    (let* ((call (vector "r" "bash" '(("command" . "test")) "{\"command\":\"test\"}"))
+           (items (list->vector
+                   (append (assistant-items 'openai-chat "" '() (list call))
+                           (tool-result-items 'openai-chat (list (cons "r" output)) tail))))
+           (it (car (transcript->display-items items "bash"))))
+      (receive (nodes head next-id) (tree-synthesize-from-items 'openai-chat items)
+        (check-equal name
+                     (list (vector-ref it 6) (vector-ref it 5) (vector-ref it 10) (tn-err? (car nodes)))
+                     (list output status end (eq? status 'error))))))
+  (check-result "a printed timeout is output" "log\n[timed out after 2s; exit 1]"
+                (string-append "\n[exit 0]" meter) 'success 0)
+  (check-result "a printed meter is output even without a final meter" "log\n[harness] turn 1\nmore"
+                "\n[exit 2]" 'error 2)
+  (check-result "a job does not set the command status" "answer"
+                (string-append "\n[exit 0]\n[question answered]\n[harness warning] edit refused" job meter) 'success 0)
+  (check-result "a timeout after a printed exit wins" "log\n[exit 0]"
+                (string-append "\n[timed out after 2s; exit 1]\n[harness] transcript.json: edited" meter) 'error 'timeout)
+  (check-result "a printed job header does not hide a report" "log\n[exit 1]\n\n[job #9]"
+                (string-append "\n[exit 0]" job meter) 'success 0)
+  (check-result "cancellation survives a job report" "[cancelled before execution]"
+                (string-append job meter) 'error 'cancelled)
+  (check-result "steering skips a command" "[skipped due to user steering]" meter 'skipped #f)
+  (check-result "empty output can fail" "" "\n[exit 255]" 'error 255)
+  (check-result "an incomplete timeout stays visible" "log\n[timed out after 2s]" meter 'success #f)
+  (check-result "an invalid exit code stays visible" "log\n[exit 256]" meter 'success #f)
+  (check-result "an incomplete status stays visible" "log\n[exit 2] extra" meter 'success #f))
+
+(let* ((body (string-append (make-string 2400 #\a) "\n[timed out after 2s; exit 1]"))
        (path (make-pathname *test-tmp* (string-append "output-" (sha256-hex body))))
        (result (lambda (s) `(("role" . "tool") ("content" . ,s))))
        (items (vector (result (string-append body "\n[exit 0]\n[harness] turn 1"))
                       (result (string-append body "\n[exit 2]"))
+                      (result (string-append body "\n[exit 0] extra\n[harness] turn 1"))
                       (result (string-append body "\n[exit 0]\n[timed out after 2s; exit 1]"))
                       (result (string-append (make-string 33000 #\b) "\n[exit 0]"))))
        (sent (handoff-items *test-tmp* items)))
@@ -776,7 +809,8 @@
               (and (str-contains? (json-alist-ref (vector-ref sent 0) "content")
                                   (string-append "cat \"$COLLAR_SESSION/" (pathname-strip-directory path) "\""))
                    (str-suffix? "[exit 0]\n[harness] turn 1" (json-alist-ref (vector-ref sent 0) "content"))))
-  (check-equal "errors, timeouts and recent output stay" (subvector sent 1 4) (subvector items 1 4))
+  (check-equal "errors, malformed results, timeouts and recent output stay"
+               (subvector sent 1 5) (subvector items 1 5))
   (check-true "second handoff leaves references alone" (eq? (handoff-items *test-tmp* sent) sent)))
 
 (let* ((call (vector "q" "bash" '(("command" . "collar ask Where?")) "{}"))
@@ -4966,6 +5000,9 @@
               (let* ((items (ss-items-vec ss))
                      (last-it (and (> (vector-length items) 0) (vector-ref items (- (vector-length items) 1))))
                      (content (and last-it (json-alist-ref last-it "content" ""))))
+                (receive (len err? end) (tool-result-status content)
+                  (check-equal "the command ends before the job note"
+                               (list (substring content 0 len) err? end) '("cmd-ok" #f 0)))
                 (check-true "tool result carries wake report directly before meter"
                             (and (string? content)
                                  (str-contains? content "note: check deploy")

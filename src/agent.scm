@@ -197,6 +197,65 @@
                           ("bytes" . ,(sj-total-bytes sj))))
     (string-append body status-line (if (sj-answered? sj) "\n[question answered]" ""))))
 
+(define cancelled-result "[cancelled before execution]")
+(define skipped-result "[skipped due to user steering]")
+(define interrupted-result
+  "[interrupted: no result was recorded. The command can have run in part or in full.]")
+
+;; The status ends the result, before any job reports and the meter. The
+;; command and the jobs can themselves print status lines. Return the output
+;; length so the tree can check the status without copying the output.
+(define (tool-result-status body)
+  (define (decimal start end low high)
+    (and (<= 1 (- end start) 5)
+         (or (= (+ start 1) end) (not (char=? (string-ref body start) #\0)))
+         (let loop ((i start) (n 0))
+           (if (= i end) (and (<= low n high) n)
+               (let ((digit (- (char->integer (string-ref body i)) (char->integer #\0))))
+                 (and (<= 0 digit 9) (loop (+ i 1) (+ (* 10 n) digit))))))))
+  (define (at? start end text)
+    (let ((n (string-length text)))
+      (and (<= (+ start n) end) (substring=? text body 0 start n))))
+  (define (before end)
+    (let* ((i (string-search-back body end "\n" 1)) (start (+ i 1)) (len (- end start)))
+      (define (starts? s) (at? start end s))
+      (define (is? s) (and (= (string-length s) len) (starts? s)))
+      (cond
+        ((negative? i)
+         (cond ((or (is? cancelled-result) (is? interrupted-result)) (cons end 'cancelled))
+               ((is? skipped-result) (cons end 'skipped))
+               (else #f)))
+        ((or (is? "[question answered]") (starts? "[harness warning] ")
+             (starts? "[harness] transcript.json: ")) (before i))
+        ((or (zero? len) (not (char=? (string-ref body (- end 1)) #\]))) #f)
+        ((starts? "[exit ")
+         (let ((code (decimal (+ start 6) (- end 1) 0 255))) (and code (cons i code))))
+        ((starts? "[timed out after ")
+         (let ((sep (string-search-from body end "s; exit " 8 (+ start 17))))
+           (and (decimal (+ start 17) sep 1 86400) (decimal (+ sep 8) (- end 1) 0 255)
+                (cons i 'timeout))))
+        (else #f))))
+  ;; A wake header ends in the quoted command, followed by a log path or note.
+  (define (before-jobs meter)
+    (let loop ((pos 0))
+      (let ((i (str-index-of body "\n\n[job #" pos)))
+        (and i (< i meter)
+             (let ((nl (str-index-of body "\n" (+ i 2))))
+               (or (and (or (at? (- nl 1) meter "`\nlog: ") (at? (- nl 1) meter "`\nnote: "))
+                        (before i))
+                   (loop (+ i 2))))))))
+  (let* ((n (string-length body))
+         (plain (before n))
+         (meter (and (not plain) (str-last-index-of body "\n[harness] turn ")))
+         (status (or plain (and meter (or (before-jobs meter) (before meter)))))
+         (end (and status (cdr status))))
+    (values (if status (car status) (or meter n))
+            (or (eq? end 'timeout) (eq? end 'cancelled) (and (integer? end) (not (zero? end))))
+            end)))
+
+(define (tool-result-error? body)
+  (and (string? body) (receive (len err? end) (tool-result-status body) err?)))
+
 ;;; ---------------------------------------------------------------------------
 ;;; Mutable native transcript.json + resource meter (Freehand Appendix B)
 ;;; ---------------------------------------------------------------------------
@@ -442,10 +501,11 @@
       (map (lambda (p) (if (equal? field (car p)) (cons field val) p)) obj))
     (define (result obj key)
       (let* ((s (json-alist-ref obj key))
-             (i (and (string? s) (str-last-index-of s "\n[exit "))))
+             (i (and (string? s)
+                     (receive (len err? end) (tool-result-status s)
+                       (and (eqv? end 0) len)))))
         (cond
-          ((or (not i) (not (equal? (str-index-of s "\n[exit 0]" i) i))
-               (str-contains? s "\n[timed out")
+          ((or (not i)
                (str-contains? s "\n[question answered]")
                (str-contains? s "\n[job #")
                (str-prefix? "[earlier output, " s)
@@ -833,9 +893,6 @@
          (if (equal? (json-alist-ref it "role") "tool") (list (json-alist-ref it "tool_call_id")) '())
          (let ((calls (json-alist-ref it "tool_calls")))
            (if (vector? calls) (map (lambda (c) (json-alist-ref c "id")) (vector->list calls)) '()))))))
-
-(define interrupted-result
-  "[interrupted: no result was recorded. The command can have run in part or in full.]")
 
 ;; If collar stops before a command returns, its call has no result, and providers refuse
 ;; the transcript. Put a result directly after each such call. IDs can occur again, so go

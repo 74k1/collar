@@ -49,20 +49,6 @@
                     (if (string=? nxt cur) cur (loop nxt))))))
     (truncate-to-width clean max-w "…")))
 
-(define (tool-result-error? body)
-  (and (string? body)
-       (let* ((mi (str-index-of body "\n[harness] turn "))
-              (b (if mi (substring body 0 mi) body)))
-         (or (string=? b "[cancelled before execution]")
-             (string=? b interrupted-result)
-             (and (str-last-index-of b "\n[timed out") #t)
-             (let ((ei (str-last-index-of b "\n[exit ")))
-               (and ei
-                    (let* ((rest (substring b (+ ei 7)))
-                           (cb (str-index-of rest "]"))
-                           (code (and cb (string->number (substring rest 0 cb)))))
-                      (and (integer? code) (not (= code 0))))))))))
-
 (define (tree-format-cmds cmds)
   (cond
     ((null? cmds) "(command)")
