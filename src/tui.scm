@@ -517,7 +517,7 @@
     (string-append mark (terminal-label (tui-project-name)) ": "
                    (truncate-to-width (terminal-label name) 80 "…"))))
 
-;; Left: path, session name, context, cost and jobs. Right: shell, model and thinking level.
+;; Left: path, session name, turns, context, cost and jobs. Right: shell, model and thinking level.
 (define (tui-render-footer ts width)
   (let* ((dim (lambda (s) (theme-fg 'dim s)))
          (dir (terminal-label (shorten-home (current-directory))))
@@ -530,8 +530,7 @@
          (meter
           (if (not ss)
               '()
-              (let* ((entry (ss-model-entry ss))
-                     (win (or (ss-window ss) (and entry (me-ctx entry)) 0))
+              (let* ((win (or (ss-window ss) 0))
                      (ctx-tok (ss-context-tokens ss))
                      ;; A request that went through shows the window is at least that big
                      (pct (if (and (> win 0) (<= ctx-tok win)) (* (/ ctx-tok win) 100.0) 0.0))
@@ -553,6 +552,9 @@
                                    (string-append cost-str " (sub)")
                                    cost-str)))
                 (append
+                 (if (> (ss-turn-count ss) 0)
+                     (list (vector 3 (string-append "turn " (number->string (ss-turn-count ss))) dim))
+                     '())
                  (if (> ctx-tok 0)
                      (list (vector 1 (string-append "ctx " (fmt-tokens ctx-tok)) (lambda (s) (theme-fg ctx-col s))))
                      '())

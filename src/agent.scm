@@ -1316,8 +1316,8 @@
          (ca-t (vector-ref usage-vec 1))
          (out-t (vector-ref usage-vec 2))
          (cost (usage-cost model usage-vec)))
-    (when (or ok? (> (+ in-t out-t) 0))
-      (unless side
+    (when (or ok? (> (+ in-t out-t) 0) (> cost 0))
+      (when (and ok? (not side))
         (ss-turn-count-set! ss (+ (ss-turn-count ss) 1))
         (ss-window-set! ss (me-known-ctx (ss-model-entry ss)))
         (when (> in-t 0) (ss-context-tokens-set! ss (+ in-t out-t))))

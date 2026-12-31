@@ -158,7 +158,7 @@
        (cond ((str-contains? body "stream_options")
               (send-error-response out 400 "unsupported parameter: stream_options"))
              ((= turn-num 2)
-              (send-sse-response out (list (car (openai-chat-text-events "TRUNCATED")))))
+              (send-sse-response out (take (openai-chat-text-events "TRUNCATED") 2)))
              (else (send-sse-response out (openai-chat-text-events "SERVED")))))
       ((string=? scenario "rate-limit")
        (send-error-response out 429 "busy" "Retry-After: 60\r\nRetry-After-Ms: 25\r\n"))

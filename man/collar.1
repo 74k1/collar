@@ -616,7 +616,7 @@ When the run ends, this row disappears.
 A few words at the bottom right of the transcript confirm what a key or the
 mouse just did, and go away by themselves.
 .Pp
-The last line shows the directory, session name, context size, cost, running jobs, model and
+The last line shows the directory, session name, turn count, context size, cost, running jobs, model and
 thinking level.
 With the
 .Cm claude-code
@@ -1454,6 +1454,9 @@ what the model said before it ran a command.
 .Li message .
 .It Li done
 .Li text , turns , context , in , cached , out , usd , session .
+The turn count and context size refer to completed model responses.
+The context size is the last reported input plus output token count.
+Totals include usage reported for failed attempts.
 .El
 .Sh ENVIRONMENT
 .Bl -tag -width "COLLAR_TRANSCRIPT"

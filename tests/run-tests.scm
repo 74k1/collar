@@ -1463,6 +1463,10 @@
          (let ((res (capture-cmd (list collar-bin "-p" "answer" "--provider" "openai"
                                        "--base-url" "http://127.0.0.1:18932" "--session" (make-pathname tmp "options"))
                                  '(("OPENAI_API_KEY" . "test-key")))))
+           (let ((meta (session-read-meta (make-pathname tmp "options"))))
+             (check-equal "a truncated stream costs tokens but does not count as a turn"
+                          (map (lambda (k) (meta-int meta k 0)) '("turns" "context" "in" "out"))
+                          '(1 128 220 36)))
            (check-true "strip stream_options only after refusal and remember it on a stream retry"
                        (and (zero? (car res)) (str-contains? (cdr res) "SERVED")
                             (not (str-contains? (cdr res) "TRUNCATED"))
@@ -4063,6 +4067,10 @@
     (let ((ss (session-create! cfg #t))
           (context (lambda (ss) (let ((l (session-meter-line ss))) (substring l (str-index-of l "context") (str-index-of l " | total"))))))
       (ss-context-tokens-set! ss 5000)
+      (session-record-usage! ss '((ok? . #f) (usage . #(20 0 5 0.01))))
+      (session-record-usage! ss '((ok? . #f) (usage . #(0 0 0 0.02))))
+      (check-equal "failed requests keep the last context and include cost without tokens"
+                   (list (ss-turn-count ss) (ss-context-tokens ss) (fmt-fixed (ss-total-cost ss) 2)) '(0 5000 "0.03"))
       (let ((unknown (context ss)))
         (ss-window-set! ss 8000)
         (let ((known (context ss)))
@@ -4077,11 +4085,13 @@
       (cfg-providers-set! fresh (cfg-providers cfg))
       (session-append-user! ss "resume")
       (ss-context-tokens-set! ss 1234)
+      (ss-turn-count-set! ss 12)
       (session-write-meta! ss)
       (tui-resume! ts dir
                    (lambda ()
-                     (check-true "the first frame shows saved context use"
-                                 (str-contains? (tui-render-footer ts 160) "ctx 1.2K"))
+                     (let ((footer (tui-render-footer ts 160)))
+                       (check-true "the first frame shows saved turns and context"
+                                   (and (str-contains? footer "turn 12") (str-contains? footer "ctx 1.2K"))))
                      (check-true "resume paints before reading credentials" (not (cfg-secrets-loaded? fresh)))))
       (check-equal "resume loads the provider key after painting" (ss-api-key (ts-session ts)) "sk-test"))
     (let* ((ss (session-create! cfg #t))
