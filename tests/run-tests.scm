@@ -429,6 +429,18 @@
   (check-equal "body rules kept when a row wraps" mid-rules 2))
 
 ;; Rich table selection scenarios
+(let* ((md "| left | right |\n| --- | --- |\n| a | b |")
+       (lines (render-markdown md 36 0))
+       (both (append lines lines)))
+  (check-equal "adjacent copies of one table retain both headers"
+               (car (select-detail both (sel-pt 0 0) (sel-pt (- (length both) 1) 35 #t)))
+               (string-append md "\n" md)))
+(for-each
+ (lambda (bad)
+   (check-equal (string-append "ignore invalid table line index " bad)
+                (cc-parse-table-mark (string-append CC-TABLE "id." bad ";\x07")) #f))
+ '("" "-1" "1/2" "1.5" "1e9"))
+
 (let* ((tbl "| Name | Size | Note |\n| :--- | ---: | :---: |\n| alpha | 1 | a cell long enough to wrap in a narrow terminal |\n| beta | 22 | pipe \\| inside |")
        (full-res (copy-all (string-append "Before the table.\n\n" tbl "\n\nAfter it.") 50)))
   (check-equal "table copies as Markdown source with surrounding prose"
