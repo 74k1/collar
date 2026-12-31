@@ -308,10 +308,9 @@
 
 ;; The text in columns [from, to) of a row, with the source of each drawn formula it touches.
 (define (copy-columns line from to)
-  (define (text s from to) (strip-terminal-sequences (slice-by-column s from (- to from) #t)))
   (let ((at (str-index-of line *formula-mark*)))
     (if (not at)
-        (text line from to)
+        (plain-columns line from to)
         (let* ((cells (+ 2 (str-index-of line ";\x07" at)))
                (end (or (str-index-of line *formula-end* cells) (string-length line)))
                (left (visible-width (substring line 0 at)))
@@ -319,7 +318,7 @@
                (n (string->number (substring line (+ at (string-length *formula-mark*)) (- cells 2))))
                (d (hash-table-ref/default *drawings-numbered* n #f)))
           (string-append
-           (text (substring line 0 at) from (min to left))
+           (plain-columns (substring line 0 at) from (min to left))
            (if (and d (< from right) (> to left)) (string-append "$" (drawing-source d) "$") "")
            (if (> to right)
                (copy-columns (substring line (min (string-length line) (+ end (string-length *formula-end*))))

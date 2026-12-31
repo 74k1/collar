@@ -430,6 +430,9 @@
                           (prefix (if (or started? (string=? active "")) acc (list active))))
                       (loop next right active #t (cons part prefix)))))))))))))
 
+(define (plain-columns line from to)
+  (strip-terminal-sequences (slice-by-column line from (- to from))))
+
 (define (truncate-to-width str width #!optional (ellipsis "…"))
   (if (<= width 0)
       ""

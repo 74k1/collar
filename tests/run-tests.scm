@@ -429,6 +429,20 @@
   (check-equal "body rules kept when a row wraps" mid-rules 2))
 
 ;; Rich table selection scenarios
+(let* ((md "| Name | Size |\n| --- | ---: |\n| one | 12 |\n| two | 34 |")
+       (lines (append '("before") (render-markdown md 32 0) '("after")))
+       (header (row-with lines "Name"))
+       (body (row-with lines "12"))
+       (last (row-with lines "34")))
+  (check-equal "a drag into one cell copies only its selected text"
+               (car (select-detail lines (sel-pt 0 0) (sel-pt header (+ (col-of lines header "Name") 1))))
+               "before\nNa")
+  (check-equal "a drag into two rows includes the header alignment"
+               (car (select-detail lines (sel-pt 0 0) (sel-pt body (col-of lines body "one"))))
+               "before\n| Name | Size |\n| --- | ---: |\n| one | 12 |")
+  (check-equal "a drag out of one cell leaves the following prose on its own line"
+               (car (select-detail lines (sel-pt last (col-of lines last "34")) (sel-pt (row-with lines "after") 5)))
+               "34\nafter"))
 (let* ((md "| left | right |\n| --- | --- |\n| a | b |")
        (lines (render-markdown md 36 0))
        (both (append lines lines)))
