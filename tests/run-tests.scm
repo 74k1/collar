@@ -5603,6 +5603,26 @@
         (write-file-atomic! path "" #o600)
         (check-equal "an empty transcript takes precedence over the tree in a fork"
                      (ss-items-vec (session-fork-from-dir! (load-config '()) (ss-dir ss) #f)) #()))
+      (let* ((cfg (load-config '("--provider" "anthropic")))
+             (ss (session-create! cfg #f))
+             (dir (ss-dir ss))
+             (old (make-pathname dir "tree.json")))
+        (session-append-user! ss "first")
+        (session-append-user! ss "other branch")
+        (session-tree-checkout! ss 1)
+        (let ((nodes (list->vector (map (lambda (n) (cons (cons "items" (tn-items n)) (tree-node-fields n)))
+                                        (ss-tree-nodes ss)))))
+          (write-file-atomic! old (json->string `(("version" . 1) ("head" . 1) ("nodes" . ,nodes) ("moved" . #t))) #o600))
+        (write-file-atomic! (session-tree-path ss) "" #o600)
+        (delete-file (ss-transcript-path ss))
+        (let ((child (session-fork-from-dir! cfg dir #f)))
+          (check-equal "fork recovers the old head beside an empty log" (ss-items-vec child) (ss-items-vec ss))
+          (check-equal "fork copies the old branches" (map tn-id (ss-tree-nodes child)) '(1 2)))
+        (let ((saved (session-load! cfg dir #f)))
+          (check-equal "resume recovers the old head beside an empty log" (ss-items-vec saved) (ss-items-vec ss))
+          (check-equal "resume keeps the old branches" (map tn-id (ss-tree-nodes saved)) '(1 2))
+          (check-true "resume keeps the old move" (ss-moved? saved))
+          (check-true "resume converts the old tree" (not (file-exists? old)))))
       ;; Mid-JSON truncated transcript.json recovers from intact tree.jsonl
       (let* ((tree-line (string-append
                          (json->string

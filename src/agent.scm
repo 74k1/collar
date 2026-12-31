@@ -700,16 +700,16 @@
          (m (and raw (json-parse-safe raw))))
     (and (json-object? m) m)))
 
-(define (session-recover-items-from-tree dir default-proto)
+(define (session-read-tree dir default-proto)
   (let* ((path (make-pathname dir "tree.jsonl"))
-         (log (read-tree-index path))
-         (old (make-pathname dir "tree.json"))
-         (parsed (cond
-                   ((and log (> (string-length log) 0)) (tree-log-parse log path default-proto))
-                   ((file-exists? old)
-                    (let ((raw (read-file-string old)))
-                      (and raw (> (string-length raw) 0) (tree-doc-parse raw default-proto))))
-                   (else #f))))
+         (log (read-tree-index path)))
+    (if (and log (positive? (string-length log)))
+        (tree-log-parse log path default-proto)
+        (let ((raw (read-file-string (make-pathname dir "tree.json"))))
+          (and raw (tree-doc-parse raw default-proto))))))
+
+(define (session-recover-items-from-tree dir default-proto)
+  (let ((parsed (session-read-tree dir default-proto)))
     (and parsed (tree-reconstruct-items (vector-ref parsed 0) (vector-ref parsed 1)))))
 
 ;; -> list of (dir . meta), newest first.
@@ -1103,10 +1103,9 @@
        "")))
 
 (define (session-tree-rewrite! ss)
-  (handle-exceptions _ #f
-    (write-file-atomic! (session-tree-path ss)
-                        (tree-log-string (ss-tree-nodes ss) (ss-tree-head ss) (ss-moved? ss))
-                        #o600)))
+  (write-file-atomic! (session-tree-path ss)
+                      (tree-log-string (ss-tree-nodes ss) (ss-tree-head ss) (ss-moved? ss))
+                      #o600))
 
 ;; Returns where in the log the line begins, or #f.
 (define (session-tree-append! ss line)
@@ -1193,13 +1192,8 @@
   (unless (ss-tree-nodes ss) (session-tree-load! ss)))
 
 (define (session-tree-load! ss)
-  (let* ((old (make-pathname (ss-dir ss) "tree.json"))
-         (path (session-tree-path ss))
-         (log (read-tree-index path))
-         (parsed (if log
-                     (tree-log-parse log path (ss-proto ss))
-                     (let ((raw (read-file-string old)))
-                       (and raw (tree-doc-parse raw (ss-proto ss))))))
+  (let* ((path (session-tree-path ss))
+         (parsed (session-read-tree (ss-dir ss) (ss-proto ss)))
          (recon (and parsed (tree-reconstruct-items (vector-ref parsed 0) (vector-ref parsed 1)))))
     (if recon
         (let ((nodes (vector-ref parsed 0)) (torn (vector-ref parsed 3)))
@@ -1207,13 +1201,13 @@
           (ss-tree-head-set! ss (vector-ref parsed 1))
           (ss-tree-next-id-set! ss (+ 1 (list-max (map tn-id nodes) 0)))
           (ss-moved?-set! ss (vector-ref parsed 2))
-          (cond ((not torn) (session-tree-rewrite! ss))
+          (cond ((not torn)
+                 (session-tree-rewrite! ss)
+                 (delete-file (make-pathname (ss-dir ss) "tree.json")))
                 ((> torn 0) (file-truncate path (- (file-size path) torn))))
           (unless (equal? recon (ss-items-vec ss))
             (session-tree-push! ss 'edit "transcript edited" #f #f #t (ss-items-vec ss))))
-        (session-tree-synthesize! ss))
-    (when (and (file-exists? old) (file-exists? (session-tree-path ss)))
-      (handle-exceptions _ #f (delete-file old)))))
+        (session-tree-synthesize! ss))))
 
 ;; Ensure tree state reflects the current transcript (e.g. before opening /tree).
 (define (session-tree-sync! ss)
@@ -1302,13 +1296,15 @@
        (let* ((meta (or (session-read-meta orig-dir) (session-fallback-meta orig-dir)))
               (id (meta-str meta "id"))
               (raw (read-file-string (make-pathname orig-dir "transcript.json")))
-              (tree-name (if (file-exists? (make-pathname orig-dir "tree.jsonl")) "tree.jsonl" "tree.json"))
-              (tree (read-file-string (make-pathname orig-dir tree-name)))
+              (log (read-file-string (make-pathname orig-dir "tree.jsonl")))
+              (old (and (or (not log) (zero? (string-length log)))
+                        (read-file-string (make-pathname orig-dir "tree.json"))))
+              (tree (or old log))
               (dir (session-alloc-dir! (sessions-root) "s-")))
          (when raw (fork-outputs! orig-dir dir raw))
          (when tree
            (fork-outputs! orig-dir dir tree)
-           (write-file-atomic! (make-pathname dir tree-name) tree #o600))
+           (write-file-atomic! (make-pathname dir (if old "tree.json" "tree.jsonl")) tree #o600))
          (session-restore! cfg dir interactive? meta raw
                            parent: (if (string=? id "") (pathname-strip-directory orig-dir) id)))))
 

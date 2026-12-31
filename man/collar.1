@@ -1648,6 +1648,10 @@ repair it.
 A session from before 0.6.0 has
 .Pa tree.json
 instead; collar converts it when the session loads.
+If both files exist and
+.Pa tree.jsonl
+is empty, resume and fork use
+.Pa tree.json .
 .It Pa ~/.local/state/collar/sessions/ Ns Ar id Ns Pa /logs/cmd- Ns Ar n Ns Pa .log
 What a command printed, if that was more than 50 KB: the model gets the first and the last 25 KB.
 Of more than 2 MB, the log keeps the first 64 KB and at least the last megabyte.
