@@ -3976,6 +3976,20 @@
                        (list unknown known (context ss))
                        '("context 5000 tokens" "context 5000 / 8000 tokens" "context 9000 tokens")))))
     (let* ((ss (session-create! cfg #t))
+           (dir (ss-dir ss))
+           (fresh (load-config '()))
+           (ts (tui-state-new fresh 80 24 #f)))
+      (cfg-providers-set! fresh (cfg-providers cfg))
+      (session-append-user! ss "resume")
+      (ss-context-tokens-set! ss 1234)
+      (session-write-meta! ss)
+      (tui-resume! ts dir
+                   (lambda ()
+                     (check-true "the first frame shows saved context use"
+                                 (str-contains? (tui-render-footer ts 160) "ctx 1.2K"))
+                     (check-true "resume paints before reading credentials" (not (cfg-secrets-loaded? fresh)))))
+      (check-equal "resume loads the provider key after painting" (ss-api-key (ts-session ts)) "sk-test"))
+    (let* ((ss (session-create! cfg #t))
            (ts (tui-state-new cfg 80 24 #f)))
       (session-append-user! ss "first")
       (session-append-user! ss "second")
@@ -5595,6 +5609,18 @@
                      (session-load! cfg (make-pathname tmp "no-such-session") #f) #f)
         (check-equal "session-load! fails closed on empty non-session directory"
                      (session-load! cfg not-sess #f) #f))
+      (let* ((cfg (load-config '("--provider" "openai-responses")))
+             (dir (mk-sess "no-proto" #f #f #f))
+             (call '(("type" . "function_call") ("name" . "bash") ("call_id" . "lost") ("arguments" . "{}")))
+             (node `(("id" . 1) ("parent" . 0) ("kind" . "tool") ("items" . ,(vector call)))))
+        (write-file-atomic! (make-pathname dir "tree.jsonl") (string-append (json->string node) "\n") #o600)
+        (let ((ss (session-load! cfg dir #t
+                                 (lambda (s)
+                                   (check-true "recovery paints before reading credentials" (not (cfg-secrets-loaded? cfg)))
+                                   (check-equal "recovery shows the saved call" (vector-ref (ss-items-vec s) 0) call)))))
+          (check-equal "unlabelled nodes take the configured protocol" (tn-proto (car (ss-tree-nodes ss))) 'openai-responses)
+          (check-equal "the missing result uses the configured protocol"
+                       (json-alist-ref (vector-ref (ss-items-vec ss) 1) "output") interrupted-result)))
       ;; 0-byte transcript.json opens cleanly as empty session and heals disk file
       (let* ((d (mk-sess "trunc-tr-zero"
                          "{\"id\":\"trunc-tr-zero\",\"proto\":\"anthropic\",\"provider\":\"local\",\"model\":\"m\"}\n"

@@ -22,7 +22,7 @@
   (text      tn-text)
   (err?      tn-err?)
   (snapshot? tn-snapshot?)
-  (proto     tn-proto)
+  (proto     tn-proto     tn-proto-set!)
   (ts        tn-ts)
   (items-at  tn-items-at  tn-items-at-set!)
   (vcs-tree  tn-vcs-tree))
@@ -108,7 +108,7 @@
    (if (vcs-id? (tn-vcs-tree n)) `(("tree" . ,(tn-vcs-tree n))) '())))
 
 ;; path: the log, when obj is from its index (read-tree-index).
-(define (json->tree-node obj path default-proto)
+(define (json->tree-node obj path)
   (and (json-object? obj)
        (let* ((id (json-alist-ref obj "id" #f))
               (parent (json-alist-ref obj "parent" #f))
@@ -134,9 +134,7 @@
               (make-tree-node id parent (string->symbol kind-s) label
                               (and (string? text) text)
                               err? snap?
-                              (if (and (string? proto-s) (> (string-length proto-s) 0))
-                                  (string->symbol proto-s)
-                                  default-proto)
+                              (and (string? proto-s) (not (string=? proto-s "")) (string->symbol proto-s))
                               (if (number? ts) (inexact->exact (truncate ts)) 0)
                               items
                               (and (vcs-id? wt) wt))))))
@@ -363,7 +361,7 @@
 
 ;; Reject an invalid line or an absent head. Ignore the unfinished final line
 ;; and report its length in bytes as torn.
-(define (tree-log-parse s path default-proto)
+(define (tree-log-parse s path)
   (let* ((len (string-length s))
          (cut (let loop ((i (- len 1)))
                 (cond ((< i 0) 0)
@@ -379,14 +377,14 @@
          (let* ((o (json-parse-safe (car lines)))
                 (obj? (json-object? o))
                 (h (and obj? (not (json-alist-ref o "id" #f)) (json-alist-ref o "head" #f)))
-                (n (and obj? (not h) (json->tree-node o path default-proto)))
+                (n (and obj? (not h) (json->tree-node o path)))
                 (m (and obj? (eq? (json-alist-ref o "moved" #f) #t))))
            (cond (n (loop (cdr lines) (cons n nodes) (tn-id n) m))
                  ((and (integer? h) (>= h 0)) (loop (cdr lines) nodes h m))
                  (else #f))))))))
 
 ;; A tree.json has no tail length. Convert it to a log on load.
-(define (tree-doc-parse raw default-proto)
+(define (tree-doc-parse raw)
   (let ((parsed (json-parse-safe raw)))
     (and (json-object? parsed)
          (eqv? (json-alist-ref parsed "version" #f) 1)
@@ -394,7 +392,7 @@
          (>= (json-alist-ref parsed "head" -1) 0)
          (vector? (json-alist-ref parsed "nodes" #f))
          (let* ((raw-nodes (vector->list (json-alist-ref parsed "nodes" #())))
-                (nodes (filter-map (lambda (o) (json->tree-node o #f default-proto)) raw-nodes)))
+                (nodes (filter-map (lambda (o) (json->tree-node o #f)) raw-nodes)))
            (and (= (length nodes) (length raw-nodes))
                 (tree-replay nodes (json-alist-ref parsed "head" 0)
                              (eq? (json-alist-ref parsed "moved" #f) #t) #f))))))
@@ -406,13 +404,13 @@
     (ss-tree-next-id-set! ss snext)
     (session-tree-rewrite! ss)))
 
-(define (session-read-tree dir default-proto)
+(define (session-read-tree dir)
   (let* ((path (make-pathname dir "tree.jsonl"))
          (log (read-tree-index path)))
     (if (and log (positive? (string-length log)))
-        (tree-log-parse log path default-proto)
+        (tree-log-parse log path)
         (let ((raw (read-file-string (make-pathname dir "tree.json"))))
-          (and raw (tree-doc-parse raw default-proto))))))
+          (and raw (tree-doc-parse raw))))))
 
 (define (session-tree-load! ss log)
   (if (not log)
@@ -420,7 +418,12 @@
       (let ((path (session-tree-path ss)) (torn (log-torn log)))
         (ss-tree-nodes-set! ss (log-nodes log))
         (ss-tree-head-set! ss (log-head log))
-        (ss-tree-next-id-set! ss (+ 1 (list-max (map tn-id (log-nodes log)) 0)))
+        (let loop ((nodes (log-nodes log)) (next 1))
+          (if (null? nodes)
+              (ss-tree-next-id-set! ss next)
+              (let ((n (car nodes)))
+                (unless (tn-proto n) (tn-proto-set! n (ss-proto ss)))
+                (loop (cdr nodes) (max next (+ 1 (tn-id n)))))))
         (ss-moved?-set! ss (log-moved? log))
         (cond ((not torn)
                (session-tree-rewrite! ss)
@@ -431,7 +434,7 @@
 
 (define (session-ensure-tree! ss)
   (unless (ss-tree-nodes ss)
-    (session-tree-load! ss (session-read-tree (ss-dir ss) (ss-proto ss)))))
+    (session-tree-load! ss (session-read-tree (ss-dir ss)))))
 
 ;; Ensure tree state reflects the current transcript (e.g. before opening /tree).
 (define (session-tree-sync! ss)
