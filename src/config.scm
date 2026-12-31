@@ -1044,8 +1044,10 @@
            (string-append
             "In this interactive session: to show the user an image file, write ![alt](path) on its own line."
             (if (drawings-supported?) " LaTeX math and ```mermaid blocks in your replies are drawn." "")
-            " For a decision you need from the user, run `collar ask 'Question?' 'Label: trade-off' 'Alternative: trade-off'`. It prints the selected label or a written answer. Use `collar bg collar ask ...` if you can keep working."
-            " Use `collar secret NAME` to request credentials without putting them in the conversation (later commands receive $NAME), and `sudo -A` or `collar askpass` when a command needs a password. Once per session, use `collar name <a few words>` to set a short task label unless the user named it. If a command may run for minutes, start it with `collar bg` and reply instead of waiting; the job wakes you with its result when it ends.\n"
-            "Reply without calling a tool to return control to the user; when a task is done, say what was produced and where.")
+            " `collar ask 'Question?' 'Label: trade-off' 'Alternative: trade-off'` prints the user's choice or written answer."
+            " `collar bg COMMAND` runs a background job. When it ends, its status and the end of its log wake this session."
+            " `collar name WORDS` sets the session label unless the user named it."
+            " `collar secret NAME` asks for a credential outside the conversation. Later commands receive $NAME. For passwords, use `sudo -A` or `collar askpass`.\n"
+            "Reply without calling a tool to return control to the user.")
            "When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.")
        files)))

@@ -1245,6 +1245,8 @@
       (check-true "interactive prompt adds credential, image display, and naming notes"
                   (and (str-contains? pi "secret NAME")
                        (str-contains? pi "collar name")
+                       (str-contains? pi "collar bg COMMAND")
+                       (not (str-contains? p "wake this session"))
                        (str-contains? pi "![alt](path)")
                        (str-contains? pi "return control to the user")))
       (check-true "the runtime does not prescribe a voice or coding style"
@@ -4046,24 +4048,6 @@
                      (list (session-check-transcript-edit! (ts-session ts)) (vector-length items)
                            (equal? (json-alist-ref (last (vector->list items)) "content") interrupted-result))
                      '(#f 3 #f))))
-    (let ((run (lambda (interactive? seconds silent sent)
-                 (let ((ss (session-create! cfg interactive?)))
-                   (ss-heard-set! ss (list (- (now-ms) (* seconds 1000)) silent sent))
-                   (let* ((a (silence-note ss)) (b (silence-note ss)))
-                     (list (string=? a "") b (cdr (ss-heard ss))))))))
-      (check-equal "eight replies without text, or one and two minutes, bring a reminder"
-                   (list (run #t 1 7 0) (run #t 1 8 0) (run #t 100 1 0) (run #t 130 1 0) (run #t 130 0 0))
-                   '((#t "" (7 0)) (#f "" (0 1)) (#t "" (1 0)) (#f "" (0 1)) (#t "" (0 0))))
-      (check-equal "there are at most eight, and none in a pipe"
-                   (list (run #t 130 8 7) (run #t 130 8 8) (run #f 130 8 0))
-                   '((#f "" (0 8)) (#t "" (8 8)) (#t "" (8 0)))))
-    (let ((ss (session-create! cfg #t)))
-      (session-append-user! ss "go")
-      (ss-heard-set! ss (list 0 0 3))
-      (session-append-assistant! ss " " "" '())
-      (check-equal "a blank text is not a word" (ss-heard ss) '(0 1 3))
-      (session-append-assistant! ss "Found it." "" '())
-      (check-equal "a text is, and the reminders start again" (cons (> (car (ss-heard ss)) 0) (cdr (ss-heard ss))) '(#t 0 0)))
     (let ((ss (session-create! cfg #t))
           (context (lambda (ss) (let ((l (session-meter-line ss))) (substring l (str-index-of l "context") (str-index-of l " | total"))))))
       (ss-context-tokens-set! ss 5000)

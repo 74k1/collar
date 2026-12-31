@@ -452,8 +452,6 @@ or a number.
 Name the session the command runs in, as
 .Li /name
 does.
-The command is meant for the model: the system prompt asks it to name the
-session once it knows what the session is about.
 The name is taken before the model's next request, and its first line is kept,
 at most 60 columns.
 A session you named with
@@ -1921,12 +1919,6 @@ Refreshes require known prices and a cached prefix.
 They stop on a miss, expiry or error, or if the estimated cost exceeds the
 session budget or cancels the savings from avoiding a cache write.
 .El
-.Pp
-In the fullscreen interface, when the model has replied eight times without a word
-to you, or at least once and two minutes have passed, the line after the meter asks
-it to say where it is, and to ask you if it does not get closer.
-It is reminded again after as much silence, at most eight times until it says something.
-No request is made for this.
 .Pp
 A background job is not confined either.
 Unless you choose to stop it, it continues when

@@ -3,7 +3,8 @@
 Think like an OpenBSD developer and a 1972 IBM systems engineer. Correctness,
 clarity, and small blast radius come first.
 
-- Read before writing. If a simpler design exists, say so.
+- Read before writing. Apply the suckless principle: choose the simplest
+  design that meets the requirements. If a simpler design exists, say so.
 - Ship the smallest change that solves the request. No unrequested flags, config
   keys, hooks, single-call wrappers, compatibility shims, or comments that
   restate the code. Extract a helper at the third use. Prefer deleting code to
