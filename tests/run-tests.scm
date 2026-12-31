@@ -5251,6 +5251,23 @@
                           (list "review" #t 4 "anthropic" "source" url (session-id parent)))))
          (list copy branch) (list ss copy))))
 
+    (let* ((cfg (load-config '("--provider" "anthropic")))
+           (ss (session-create! cfg #f)))
+      (session-append-user! ss "first")
+      (session-append-user! ss "second")
+      (check-true "a fork at an unchanged head does not report a move"
+                  (not (ss-moved? (session-fork-at-node! cfg ss 2 #f))))
+      (let* ((root (session-fork-at-node! cfg ss 0 #f))
+             (saved (session-load! cfg (ss-dir root) #f)))
+        (check-true "a fork before the first prompt keeps the move at the empty root"
+                    (and (ss-moved? root) (ss-moved? saved) (null? (ss-tree-nodes saved))))
+        (session-append-user! saved "replacement")
+        (check-true "the first prompt after reopening the fork reports unchanged files"
+                    (str-contains? (json->string (ss-items-vec saved)) moved-text)))
+      (session-tree-checkout! ss 1)
+      (check-true "a fork at the current head keeps a pending move"
+                  (ss-moved? (session-fork-at-node! cfg ss 1 #f))))
+
     ;; 18d-sexies. /tree (Esc Esc) sidecar DAG branching/forking & cross-directory /resume
     (let* ((cfg (load-config '()))
            (_ (apply-config-sexp! cfg

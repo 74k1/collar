@@ -936,6 +936,8 @@ branches stay in
 .Pa tree.jsonl ) ;
 Ctrl+F forks from the selected turn into a new standalone session.
 This fork starts with zero token and cost totals.
+If the conversation moved without the files, the next prompt tells the model.
+This also applies when you fork before the first prompt.
 Inside a Git or Jujutsu working copy, each turn records a read-only Git overlay
 snapshot in
 .Pa $COLLAR_SESSION/snap

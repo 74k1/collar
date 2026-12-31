@@ -1142,9 +1142,9 @@
                           ((tn-vcs-tree (car rs)) => identity)
                           (else (loop (cdr rs))))))))))
 
-;; The index of tree.jsonl at path replayed: #(nodes head moved? torn), or #f if a complete
-;; line is neither a node nor a head line, or there is no node. A last line without its
-;; newline is an append that did not finish: it is dropped, and torn is how long it is.
+;; Replay the index as #(nodes head moved? torn). Head 0 is the empty root.
+;; Reject an invalid line or an absent head. Ignore the unfinished final line
+;; and report its length in bytes as torn.
 (define (tree-log-parse s path default-proto)
   (let* ((len (string-length s))
          (cut (let loop ((i (- len 1)))
@@ -1152,10 +1152,10 @@
                       ((char=? (string-ref s i) #\newline) (+ i 1))
                       (else (loop (- i 1)))))))
     (let loop ((lines (str-split-lines (if (= cut len) s (substring s 0 cut))))
-               (nodes '()) (head 0) (moved? #f))
+               (nodes '()) (head #f) (moved? #f))
       (cond
         ((null? lines)
-         (and (pair? nodes) (vector (reverse nodes) head moved? (- len cut))))
+         (and head (vector (reverse nodes) head moved? (- len cut))))
         ((string=? (car lines) "") (loop (cdr lines) nodes head moved?))
         (else
          (let* ((o (json-parse-safe (car lines)))
@@ -1325,7 +1325,8 @@
                                             (proto-schema-family (ss-proto ss)))))
                              (transcript-convert (ss-proto ss) items)
                              items))
-                (log (tree-log-string chain target-id (not (= target-id (ss-tree-head ss)))))
+                (moved? (or (ss-moved? ss) (not (= target-id (ss-tree-head ss)))))
+                (log (tree-log-string chain target-id moved?))
                 (dir (session-alloc-dir! (sessions-root) "s-")))
            (fork-outputs! (ss-dir ss) dir log)
            (write-file-atomic! (make-pathname dir "tree.jsonl") log #o600)
