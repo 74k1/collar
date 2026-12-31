@@ -730,7 +730,7 @@
     (ts-dirty?-set! ts #t)))
 
 (define (tui-run-claude-login! ts)
-  (let ((cbin (auth-find-bin "claude")))
+  (let ((cbin (find-in-path "claude")))
     (if (not cbin)
         (tui-append-item! ts (vector 'notice "Cannot log in to `claude-code`: `claude` CLI not found on PATH." #t))
         (receive (ok? who detail) (claude-auth-status)

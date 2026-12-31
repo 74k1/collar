@@ -54,6 +54,13 @@
   (let ((v (get-environment-variable var)))
     (and (string? v) (> (string-length v) 0) v)))
 
+(define (find-in-path bin)
+  (any (lambda (dir)
+         (let ((path (make-pathname dir bin)))
+           (handle-exceptions _ #f
+             (and (regular-file? path) (file-executable? path) path))))
+       (string-split (or (get-environment-variable "PATH") "") ":")))
+
 ;;; Runtime configuration record (plain vector/defstruct style)
 (define-record-type collar-config
   (make-collar-config name shell provider model base-url thinking

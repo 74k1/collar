@@ -225,7 +225,7 @@
 
 ;; Spawn Claude Code CLI stream with loopback history relay + inert tool server.
 (define (prov-start-claude-code! req-obj work-dir on-text on-thinking #!optional (base-url #f))
-  (let ((cbin (auth-find-bin "claude")))
+  (let ((cbin (find-in-path "claude")))
     (unless cbin
       (error "claude-code: `claude` CLI not found on PATH (run `/login claude-code`)"))
     (verify-claude-subscription-auth!)

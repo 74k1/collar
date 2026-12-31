@@ -65,7 +65,7 @@
 ;; `collar _codex-usage`: print the last reply of `codex app-server`. The server works on requests
 ;; side by side, so each one is sent after the reply to the one before.
 (define (codex-usage-main)
-  (let* ((bin (auth-find-bin "codex"))
+  (let* ((bin (find-in-path "codex"))
          (proc (and bin (with-tmp-cwd (lambda () (proc-spawn (list bin "app-server") '() #f #t)))))
          (deadline (+ (now-ms) 14000))
          (out ""))
@@ -129,13 +129,13 @@
       (else (list (car (str-split-lines message)))))))
 
 (define (usage-spawn-codex)
-  (let ((proc (and (auth-find-bin "codex") (proc-spawn (list (self-exe-path) "_codex-usage") '() #f #f))))
+  (let ((proc (and (find-in-path "codex") (proc-spawn (list (self-exe-path) "_codex-usage") '() #f #f))))
     (and proc
          (make-catalog-job "codex" 'usage-codex (vector-ref proc 0) (vector-ref proc 1)
                            #f '() (+ (now-ms) 15000) #f))))
 
 (define (usage-spawn-claude-code)
-  (let ((cbin (auth-find-bin "claude")))
+  (let ((cbin (find-in-path "claude")))
     (and cbin
          (let ((proc (with-tmp-cwd
                       (lambda ()

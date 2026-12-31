@@ -163,7 +163,7 @@
                               (handle-exceptions _ '() (take (directory ".") 128))))) ""))
          (argv (if list? '("collar-voice-inputs") (list "collar-voice" engine target)))
          (now (now-ms))
-         (proc (and (auth-find-bin (car argv))
+         (proc (and (find-in-path (car argv))
                     (proc-spawn argv (map (lambda (v) (cons v #f)) (cfg-api-env-names cfg)) #f (not list?)))))
     (if (not proc) (voice-error! ts "Cannot run collar-voice. Check that it is installed")
         (begin

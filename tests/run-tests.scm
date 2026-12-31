@@ -2147,7 +2147,7 @@
         (write-file-atomic! mode-path "logged-out" #o600)
         (write-file-atomic!
          mock-claude
-         (string-append "#!" (or (auth-find-bin "bash") (sys-default-bash)) "\n"
+         (string-append "#!" (or (find-in-path "bash") (sys-default-bash)) "\n"
                         "printf '1' >> '" log-path "'\n"
                         "m=$(cat '" mode-path "')\n"
                         "case \"$m\" in\n"
@@ -2325,7 +2325,7 @@
            (write-file-atomic!
             mock-claude
             (string-append
-             "#!" (or (auth-find-bin "bash") (sys-default-bash)) "\n"
+             "#!" (or (find-in-path "bash") (sys-default-bash)) "\n"
              "set -e\n"
              "if [ -n \"${ANTHROPIC_API_KEY:-}\" ]; then echo 'ANTHROPIC_API_KEY leaked' >&2; exit 9; fi\n"
              "for a in \"$@\"; do\n"

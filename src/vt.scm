@@ -144,16 +144,6 @@
 (define *clip-cmd-checked?* #f)
 (define *clip-cmd-argv* #f)
 
-(define (find-in-path bin)
-  (let ((path-env (or (get-environment-variable "PATH") "")))
-    (let loop ((dirs (string-split path-env ":")))
-      (if (null? dirs)
-          #f
-          (let ((cand (make-pathname (car dirs) bin)))
-            (if (handle-exceptions _ #f (and (regular-file? cand) (file-executable? cand)))
-                cand
-                (loop (cdr dirs))))))))
-
 ;;; ---------------------------------------------------------------------------
 ;;; Images in answers
 ;;; ---------------------------------------------------------------------------

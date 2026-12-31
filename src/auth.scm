@@ -72,25 +72,15 @@
               (auth-load)))
 
 ;;; ---------------------------------------------------------------------------
-;;; Shared helpers: PATH search, browser launch, safe curl POST
+;;; Browser launch and curl requests
 ;;; ---------------------------------------------------------------------------
-
-(define (auth-find-bin name)
-  (let ((path-env (or (get-environment-variable "PATH") "")))
-    (let loop ((dirs (string-split path-env ":")))
-      (if (null? dirs)
-          #f
-          (let ((cand (make-pathname (car dirs) name)))
-            (if (and (file-exists? cand) (file-executable? cand))
-                cand
-                (loop (cdr dirs))))))))
 
 (define (auth-curl-esc s)
   (str-replace-all (str-replace-all s "\\" "\\\\") "\"" "\\\""))
 
 (define (auth-open-browser! url)
-  (let ((opener (or (auth-find-bin "xdg-open")
-                    (auth-find-bin "open"))))
+  (let ((opener (or (find-in-path "xdg-open")
+                    (find-in-path "open"))))
     (if opener
         (let ((proc (proc-spawn (list opener url) '() #f #f)))
           (when proc
@@ -188,7 +178,7 @@
         (thunk))))
 
 (define (claude-auth-status)
-  (let ((cbin (auth-find-bin "claude")))
+  (let ((cbin (find-in-path "claude")))
     (if (not cbin)
         (values #f #f "claude CLI not found on PATH")
         (let ((proc (with-tmp-cwd
@@ -997,7 +987,7 @@
                                   (and (cfg-secret-or-env cfg "OPENROUTER_API_KEY") "openrouter")
                                   (and (cfg-secret-or-env cfg "GEMINI_API_KEY") "gemini")
                                   (and (cfg-secret-or-env cfg "OPENAI_API_KEY") "openai")
-                                  (and (auth-find-bin "claude") "claude-code"))))
+                                  (and (find-in-path "claude") "claude-code"))))
          (all-provs (delete-duplicates (append (if cur-prov (list cur-prov) '())
                                                custom-names logged env-provs)))
          (models '()))
@@ -1094,7 +1084,7 @@
                             cfg-path '() (+ (now-ms) 13000) #f)))))
 
 (define (catalog-spawn-claude-code)
-  (let ((cbin (auth-find-bin "claude")))
+  (let ((cbin (find-in-path "claude")))
     (if (not cbin)
         #f
         (let ((proc (with-tmp-cwd
@@ -1182,7 +1172,7 @@
                                           ("Accept" . "application/json")))))))
     ;; Claude Code (auth.sexp or claude CLI on PATH)
     (unless (or (hash-table-ref/default seen "claude-code" #f) (not (wanted? "claude-code")))
-      (when (or (auth-get "claude-code") (auth-find-bin "claude"))
+      (when (or (auth-get "claude-code") (find-in-path "claude"))
         (add-job! "claude-code" (catalog-spawn-claude-code))))
     ;; Anthropic env key
     (unless (or (hash-table-ref/default seen "anthropic" #f) (not (wanted? "anthropic")))
