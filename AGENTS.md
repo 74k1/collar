@@ -25,6 +25,7 @@ The program and tests share the include order in [src/collar.scm](src/collar.scm
 - `src/images.scm` — which files are images, their dimensions, and the image block each provider wants.
 - `src/changes.scm` — Zero-GPG, zero-`jj`-mutation read-only Git object-store overlay snapshots and working-tree restores.
 - `src/agent.scm` — Singular shell executor (with optional Landlock `--leash` and stripped API env), mutable native `transcript.json` with atomic write & HTTP 400 rollback, start-over from a pointer on context overflow, `[harness]` meter with optional cost budget, `COLLAR_COST_FILE` child cost roll-up, sessions (`meta.json`, `collar sessions`, `-c`), headless `-p` loop (`--json`, `--ephemeral`, `--no-tools`).
+- `src/tree.scm` — Session history (`tree.jsonl`), branch selection, transcript recovery and forks.
 - `src/vt.scm` — Terminal control sequences, verified clipboard + OSC 52, Kitty inline images, OSC-8/7/9;4/22/777/99, 1-line adaptive footer, and incremental VT/CSI/Kitty/SGR-mouse/bracketed-paste input parser.
 - `src/drawings.scm` — LaTeX and Mermaid in answers, drawn by programs on `PATH` (RaTeX, `pele-svg`, `resvg`; `utftex`, `mermaid-ascii` as text) while the answer arrives.
 - `src/transcript.scm` — Transcript display items, gutter, 3-stage `Ctrl+O` commands, inline dimmed `~` thoughts, and joined collapse.

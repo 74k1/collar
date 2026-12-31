@@ -15,6 +15,7 @@
 (include "images.scm")
 (include "secret.scm")
 (include "agent.scm")
+(include "tree.scm")
 (include "goal.scm")
 (include "vt.scm")
 (include "drawings.scm")
