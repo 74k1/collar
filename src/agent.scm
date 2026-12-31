@@ -1566,7 +1566,8 @@
                                       (let ((due (+ (now-ms) (car retry))))
                                         (let nap ()
                                           (check-stop!)
-                                          (when (< (now-ms) due) (sleep-ms 100) (nap))))
+                                          (let ((left (- due (now-ms))))
+                                            (when (> left 0) (sleep-ms (min 100 left)) (nap)))))
                                       (send)))
                                 (else r))))))
                 (cond

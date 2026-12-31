@@ -160,6 +160,8 @@
              ((= turn-num 2)
               (send-sse-response out (list (car (openai-chat-text-events "TRUNCATED")))))
              (else (send-sse-response out (openai-chat-text-events "SERVED")))))
+      ((string=? scenario "rate-limit")
+       (send-error-response out 429 "busy" "Retry-After: 60\r\nRetry-After-Ms: 25\r\n"))
       ((string=? scenario "overloaded")
        (if (= turn-num 1)
            (send-error-response out 503 "overloaded" "Retry-After: 1\r\n")

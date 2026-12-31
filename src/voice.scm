@@ -22,7 +22,7 @@
       (let* ((fresh? (null? *voice-bag*))
              (bag (if fresh? (voice-styles) *voice-bag*))
              (choices (if (and fresh? (> voice-count 1)) (filter (lambda (s) (not (equal? s *voice-last*))) bag) bag))
-             (choice (list-ref choices (spinner-rand-int (length choices)))))
+             (choice (list-ref choices (random-index (length choices)))))
         (set! *voice-bag* (filter (lambda (s) (not (equal? s choice))) bag))
         (set! *voice-last* choice)
         choice)))

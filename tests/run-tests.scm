@@ -1430,17 +1430,31 @@
            (check-equal "a request the provider could not serve is sent again" (car res) 0)
            (check-true "after the time the provider asked for" (str-contains? (cdr res) "trying again in 1 s (1 of 5)"))
            (check-true "and its answer is the answer" (str-contains? (cdr res) "SERVED")))))
+      (run-with-mock
+       18927 "rate-limit" 6
+       (lambda (cap)
+         (let ((res (capture-cmd (list collar-bin "-p" "answer" "--provider" "openrouter"
+                                       "--base-url" "http://127.0.0.1:18927" "--session" (make-pathname tmp "rate-limit"))
+                                 '(("OPENROUTER_API_KEY" . "test-key")))))
+           (check-true "persistent 429s use the millisecond delay and stop at the retry limit"
+                       (and (= (car res) 1) (str-contains? (cdr res) "trying again in 0.025 s (5 of 5)")
+                            (file-exists? (make-pathname cap "req-6.json")))))))
       (let ((wait (lambda (status err after attempt)
                     (let ((r (prov-retry! (load-config '()) (make-retries attempt 0 0 0)
-                                          `((status . ,status) (error . ,err) (retry-after . ,after)))))
+                                          `((status . ,status) (error . ,err) (retry-after-ms . ,after)))))
                       (and r (car r))))))
         (check-equal "the waits double" (map (lambda (n) (wait 503 "HTTP 503" #f n)) '(0 1 2 3 4 5))
                      '(2000 4000 8000 16000 32000 #f))
+        (check-true "a rate limit adds at most half the local wait"
+                    (and (<= 2000 (wait 429 "busy" #f 0) 3000)
+                         (<= 32000 (wait 429 "busy" #f 4) 48000)))
+        (check-equal "a rate limit with Retry-After uses the requested delay"
+                     (wait 429 "busy" 7000 4) 7000)
         (check-equal "a refused connection and an overload inside the stream are tried again"
                      (list (wait 0 "HTTP 0: curl: (7) Failed to connect" #f 0) (wait 200 "Overloaded" #f 0)) '(2000 2000))
         (check-equal "a success, a bad request, a bad certificate, a used-up plan and a long wait are not"
                      (list (wait 200 #f #f 0) (wait 400 "HTTP 400" #f 0) (wait 0 "HTTP 0: curl: (60) SSL" #f 0)
-                           (wait 429 "You exceeded your current quota" #f 0) (wait 429 "slow down" 3600 0))
+                           (wait 429 "You exceeded your current quota" #f 0) (wait 429 "slow down" 60001 0))
                      '(#f #f #f #f #f)))
 
       (run-with-mock
@@ -1454,6 +1468,13 @@
                             (not (str-contains? (cdr res) "TRUNCATED"))
                             (str-contains? (read-file-string (make-pathname cap "req-1.json")) "stream_options")
                             (not (str-contains? (read-file-string (make-pathname cap "req-3.json")) "stream_options")))))))
+      (let ((ps (make-prov-stream 'openai-chat -1 -1 #f #f -1 '() "" '() '() '() '() 0 #f 0 0 0 #f #f #f)))
+        (check-equal "invalid milliseconds fall back to seconds; excessive delays stay excessive"
+                     (map (lambda (s)
+                            (ps-process-sse-line! ps (string-append "__COLLAR_HTTP_STATUS__:429|" s))
+                            (ps-retry-after-ms ps))
+                          '("-1|7" "1.5|2" "999999999999999999999999|1" "|"))
+                     '(7000 2000 60001 #f)))
       (let* ((cfg (load-config '() '(collar-config-v1
                                     (settings ("requestMaxRetries" . 1) ("streamMaxRetries" . 1)
                                               ("unboundedConnectionRetries" . #t) ("retryBudgetS" . 6)
@@ -1466,12 +1487,21 @@
         (ps-last-data-set! ps (- (now-ms) 2100))
         (ps-process-sse-line! ps "data: {\"type\":\"ping\"}")
         (check-true "pings do not prevent a timeout" (and (prov-pump! ps) (ps-interrupted? ps)))
+        (let ((last (make-retries 0 0 0 4000)))
+          (check-true "the last two seconds fit a rate limit retry without jitter"
+                      (and (prov-retry! cfg last '((status . 429) (error . "busy")))
+                           (= (retry-waited-ms last) 6000))))
+        (let ((last (make-retries 0 0 0 5975)))
+          (check-true "milliseconds count against the shared budget"
+                      (and (not (prov-retry! cfg last '((status . 429) (error . "busy") (retry-after-ms . 26))))
+                           (prov-retry! cfg last '((status . 429) (error . "busy") (retry-after-ms . 25)))
+                           (= (retry-waited-ms last) 6000))))
         (check-true "independent retry counts share one wait budget"
                     (and (prov-retry! cfg state busy) (not (prov-retry! cfg state busy))
                          (prov-retry! cfg state (prov-stream-result ps))
                          (not (prov-retry! cfg state (prov-stream-result ps)))
                          (prov-retry! cfg state offline) (not (prov-retry! cfg state offline))
-                         (= (retry-waited state) 6))))
+                         (= (retry-waited-ms state) 6000))))
 
       (run-with-mock
        18931 "btw" 2

@@ -10,6 +10,7 @@
 
 (import (chicken base)
         (chicken bitwise)
+        (chicken random)
         (chicken foreign)
         (chicken string)
         (chicken process-context)
@@ -1678,6 +1679,13 @@ static const char *COLLAR_VERSION_fn(void) { return COLLAR_VERSION; }
 
 (define (sys-getpid)
   ((foreign-lambda int "getpid")))
+
+(define *random-seeded?* #f)
+(define (random-index n)
+  (unless *random-seeded?*
+    (set-pseudo-random-seed! (random-bytes))
+    (set! *random-seeded?* #t))
+  (pseudo-random-integer n))
 
 (define (mkdir-p-mode! path mode)
   (= 0 ((foreign-lambda int "collar_mkdir_p" c-string int) path mode)))

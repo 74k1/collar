@@ -1442,6 +1442,7 @@
         (let ((d (max 0 (- t now))))
           (set! best (if best (min best d) d)))))
     (add-deadline! *config-check-ms*)
+    (when (and (ts-retry ts) (not (ts-stream ts))) (add-deadline! (cdr (ts-retry ts))))
     (when *rpc* (add-deadline! (rpc-deadline *rpc*)))
     (when (ts-esc-pending-ms ts) (add-deadline! (ts-esc-pending-ms ts)))
     (when (ts-flash-until-ms ts)

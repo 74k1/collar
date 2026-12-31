@@ -5,7 +5,6 @@
 
 (import (chicken base)
         (chicken foreign)
-        (chicken random)
         (chicken string))
 
 (foreign-declare "#include \"spinners_data.h\"")
@@ -46,15 +45,6 @@
 (define nsfw-label-at
   (foreign-lambda* c-string ((int idx))
     "C_return((idx >= 0 && idx < collar_nsfw_label_count) ? collar_nsfw_labels[idx] : NULL);"))
-
-;; Seed PRNG once lazily (only when picking random spinner/label)
-(define *spinner-prng-seeded?* #f)
-(define (spinner-rand-int n)
-  (unless *spinner-prng-seeded?*
-    (set! *spinner-prng-seeded?* #t)
-    (set-pseudo-random-seed!
-     (string-append (number->string (now-ms)) ":" (number->string (sys-getpid)))))
-  (if (<= n 1) 0 (pseudo-random-integer n)))
 
 ;; Find spinner index by exact name (binary search on sorted table).
 (define (spinner-find-index name)
@@ -136,7 +126,7 @@
 (define (spinner-label cfg)
   (let ((lbl (cfg-spinner-label cfg)) (nsfw? (cfg-nsfw cfg)))
     (if (or (not lbl) (string=? lbl "random") (string=? lbl "__random__"))
-        (thinking-label-at (spinner-rand-int (thinking-label-total nsfw?)) nsfw?)
+        (thinking-label-at (random-index (thinking-label-total nsfw?)) nsfw?)
         lbl)))
 
 ;; Rotate active spinner & label according to config ("random" shuffles).
@@ -144,7 +134,7 @@
 (define (spinner-rotate cfg)
   (let* ((sp-cfg (cfg-spinner cfg))
          (idx (if (or (not sp-cfg) (string=? sp-cfg "random") (string=? sp-cfg "__random__"))
-                  (spinner-rand-int (spinner-count))
+                  (random-index (spinner-count))
                   (or (spinner-find-index sp-cfg)
                       (spinner-find-index "dots2")
                       0)))

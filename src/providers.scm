@@ -233,7 +233,7 @@
                      tool-blocks http-status stop-reason
                      in-tok cached-tok out-tok
                      on-text on-thinking done?
-                     relay-wfd thinking-blocks claude-state error cost retry-after
+                     relay-wfd thinking-blocks claude-state error cost retry-after-ms
                      last-data idle-ms interrupted? written request cache-ms ws)
   prov-stream?
   (proto           ps-proto)
@@ -267,8 +267,7 @@
   ;; #f or the message of an error the provider sent inside the stream
   (error           ps-error           ps-error-set!)
   (cost            ps-cost            ps-cost-set!)
-  ;; #f or the seconds the provider asks to be left alone
-  (retry-after     ps-retry-after     ps-retry-after-set!)
+  (retry-after-ms  ps-retry-after-ms  ps-retry-after-ms-set!)
   (last-data       ps-last-data       ps-last-data-set!)
   (idle-ms         ps-idle-ms         ps-idle-ms-set!)
   (interrupted?    ps-interrupted?    ps-interrupted?-set!)
@@ -441,7 +440,7 @@
                    "header = \"Accept: text/event-stream, application/json\"\n"
                    (string-concat (map (lambda (line)
                                          (string-append "header = \"" (curl-escape-cfg-val line) "\"\n")) lines))
-                   "write-out = \"\\n__COLLAR_HTTP_STATUS__:%{http_code} %header{retry-after}\\n\"\n")))
+                   "write-out = \"\\n__COLLAR_HTTP_STATUS__:%{http_code}|%header{retry-after-ms}|%header{retry-after}\\n\"\n")))
              (curl-bin (or (get-environment-variable "COLLAR_CURL") (sys-default-curl))))
         (prov-write-request! req-path proto
           (if ws-bin
@@ -765,6 +764,13 @@
                      (or (json-alist-ref e "message" #f) (json-alist-ref obj "message" #f)))))
         (when (string? msg) (ps-error-set! ps msg))))))
 
+;; Keep an excessive delay above the one-minute limit without building a bignum.
+(define (http-decimal s)
+  (let loop ((i 0) (n 0))
+    (if (= i (string-length s)) (and (> i 0) n)
+        (let ((d (- (char->integer (string-ref s i)) 48)))
+          (and (<= 0 d 9) (loop (+ i 1) (min 60001 (+ (* 10 n) d))))))))
+
 (define (ps-process-sse-line! ps raw-line)
   (let ((line (str-trim-right raw-line)))
     (if (eq? (ps-proto ps) 'claude-code)
@@ -772,12 +778,14 @@
           (ps-handle-claude-code-line! ps line))
         (cond
           ((str-prefix? "__COLLAR_HTTP_STATUS__:" line)
-           ;; "503 20", or "200 " without the header; a curl older than 7.84 prints the header's name
-           (let* ((words (string-split (substring line (string-length "__COLLAR_HTTP_STATUS__:")) " "))
-                  (code (and (pair? words) (string->number (car words))))
-                  (after (and (pair? words) (pair? (cdr words)) (string->number (cadr words)))))
-             (when code (ps-http-status-set! ps code))
-             (when (and (exact-integer? after) (>= after 0)) (ps-retry-after-set! ps after))))
+           (let* ((fields (string-split (substring line (string-length "__COLLAR_HTTP_STATUS__:")) "|" #t))
+                  (code (and (pair? fields) (= (string-length (car fields)) 3) (http-decimal (car fields)))))
+             (when (and code (or (zero? code) (<= 100 code 599)))
+               (ps-http-status-set! ps code)
+               (ps-retry-after-ms-set! ps
+                 (and (= (length fields) 3)
+                      (or (http-decimal (cadr fields))
+                          (let ((s (http-decimal (caddr fields)))) (and s (* 1000 s)))))))))
           ((or (str-prefix? "event:" line) (str-prefix? ":" line)) #f)
           ((str-prefix? "data:" line)
            (let ((payload (str-trim (substring line 5))))
@@ -1065,7 +1073,7 @@
     `((ok?             . ,(not err))
       (status          . ,status)
       (error           . ,err)
-      (retry-after     . ,(ps-retry-after ps))
+      (retry-after-ms  . ,(ps-retry-after-ms ps))
       (interrupted?    . ,(ps-interrupted? ps))
       (written         . ,(ps-written ps))
       (cache-ms        . ,(ps-cache-ms ps))
@@ -1078,18 +1086,18 @@
 
 ;; HTTP errors and broken streams have independent counts but share one wait budget.
 (define-record-type retries
-  (make-retries requests streams connections waited)
+  (make-retries requests streams connections waited-ms)
   retries?
   (requests retry-requests retry-requests-set!)
   (streams retry-streams retry-streams-set!)
   (connections retry-connections retry-connections-set!)
-  (waited retry-waited retry-waited-set!))
+  (waited-ms retry-waited-ms retry-waited-ms-set!))
 
 (define (prov-retry! cfg state res)
   (let* ((status (cdr (assoc 'status res)))
          (err (cdr (assoc 'error res)))
          (text (if (string? err) (string-downcase err) ""))
-         (asked (sexp-ref res 'retry-after))
+         (asked (sexp-ref res 'retry-after-ms))
          (says? (lambda (words) (any (lambda (w) (str-contains? text w)) words)))
          (stream? (or (sexp-ref res 'interrupted?)
                       (and (<= 200 status 299) (says? '("overloaded")))))
@@ -1100,19 +1108,23 @@
          (limit (cond (unlimited? #f) (stream? (cfg-stream-retries cfg)) (else (cfg-request-retries cfg))))
          (n (cond (unlimited? (retry-connections state)) (stream? (retry-streams state))
                   (else (retry-requests state))))
-         (seconds (if asked (max 1 asked) (expt 2 (+ 1 (min 4 n)))))
-         (total (+ (retry-waited state) seconds)))
+         (base (cond ((not asked) (* 2000 (expt 2 (min 4 n)))) ((zero? asked) 1000) (else asked)))
+         (budget (cfg-retry-budget-s cfg))
+         (left (if budget (- (* budget 1000) (retry-waited-ms state)) 60000)))
     (and err (or stream? connection? (memv status '(408 429 500 502 503 504 529)))
          (not (says? '("quota" "usage limit" "billing" "credit")))
-         (or (not limit) (< n limit)) (<= seconds 60)
-         (or (not (cfg-retry-budget-s cfg)) (<= total (cfg-retry-budget-s cfg)))
-         (begin
-           (retry-waited-set! state total)
+         (or (not limit) (< n limit)) (<= base (min 60000 left))
+         (let* ((spread (if (and (= status 429) (not asked)) (min (quotient base 2) (- left base)) 0))
+                (ms (if (positive? spread) (+ base (random-index (+ 1 spread))) base)))
+           (retry-waited-ms-set! state (+ (retry-waited-ms state) ms))
            (cond (unlimited? (retry-connections-set! state (+ n 1)))
                  (stream? (retry-streams-set! state (+ n 1)))
                  (else (retry-requests-set! state (+ n 1))))
-           (cons (* 1000 seconds)
-                 (string-append "trying again in " (number->string seconds) " s ("
+           (cons ms
+                 (string-append "trying again in "
+                                (if (zero? (remainder ms 1000))
+                                    (number->string (quotient ms 1000))
+                                    (fmt-fixed (/ ms 1000.0) 3)) " s ("
                                 (if unlimited? "connection " (if stream? "stream " ""))
                                 (number->string (+ n 1))
                                 (if limit (string-append " of " (number->string limit)) "") ")"))))))
