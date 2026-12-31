@@ -3920,6 +3920,18 @@
                      (filter-map (lambda (it) (and (eq? (vector-ref it 0) 'tool) (list (vector-ref it 5) (vector-ref it 10))))
                                  (transcript->display-items items "sh"))
                      '((error cancelled)))))
+    (let ((ss (session-create! cfg #t)) (shown #f))
+      (session-append-user! ss "start work")
+      (session-append-assistant! ss "" "" (list (vector "lost" "sh" '(("command" . "pwd")) "{\"command\":\"pwd\"}")))
+      (session-tree-sync! ss)
+      (delete-file (ss-transcript-path ss))
+      (let ((saved (session-load! cfg (ss-dir ss) #t (lambda (s) (set! shown (ss-items-vec s))))))
+        (check-equal "recovery answers the open call before the first frame"
+                     (json-alist-ref (last (vector->list shown)) "content") interrupted-result)
+        (check-equal "the repaired branch matches the first frame"
+                     (tree-reconstruct-items (ss-tree-nodes saved) (ss-tree-head saved)) shown)
+        (check-equal "reopening the repair does not add another node"
+                     (ss-tree-head (session-load! cfg (ss-dir ss) #f)) (ss-tree-head saved))))
     (let* ((ts (tui-state-new cfg 80 24 #f))
            (ss (tui-ensure-session! ts))
            (calls (list (vector "running" "sh" '(("command" . "sleep 30")) "{\"command\":\"sleep 30\"}"))))

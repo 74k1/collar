@@ -700,18 +700,6 @@
          (m (and raw (json-parse-safe raw))))
     (and (json-object? m) m)))
 
-(define (session-read-tree dir default-proto)
-  (let* ((path (make-pathname dir "tree.jsonl"))
-         (log (read-tree-index path)))
-    (if (and log (positive? (string-length log)))
-        (tree-log-parse log path default-proto)
-        (let ((raw (read-file-string (make-pathname dir "tree.json"))))
-          (and raw (tree-doc-parse raw default-proto))))))
-
-(define (session-recover-items-from-tree dir default-proto)
-  (let ((parsed (session-read-tree dir default-proto)))
-    (and parsed (tree-reconstruct-items (vector-ref parsed 0) (vector-ref parsed 1)))))
-
 ;; -> list of (dir . meta), newest first.
 (define (sessions-list)
   (let ((root (sessions-root)))
@@ -770,10 +758,10 @@
       (let* ((stored (meta-str meta "proto"))
              (old-proto (if (string=? stored "") proto (string->symbol stored)))
              (parsed (if (string? transcript) (transcript-parse transcript) transcript))
-             (items (or parsed
-                        (and transcript (string=? (str-trim transcript) "") #())
-                        (session-recover-items-from-tree dir old-proto) #()))
-             (items (transcript-answer-calls old-proto items))
+             (flat (or parsed (and transcript (string=? (str-trim transcript) "") #())))
+             (recovered (and (not flat) (session-read-tree dir old-proto)))
+             (items (transcript-answer-calls old-proto
+                                             (or flat (and recovered (log-items recovered)) #())))
              (ff (meta-str meta "forkedFrom"))
              (usd (json-alist-ref meta "usd"))
              (ss (make-session-state dir (make-pathname dir "transcript.json") old-proto sm sp base-url api-key
@@ -789,8 +777,9 @@
         ;; On a normal -c, typing and dictation need only the transcript. Keep
         ;; the tree unopened until history, /tree or the first change needs it.
         (when show (show ss))
-        (unless (and show parsed (= (vector-length items) (vector-length parsed)))
-          (session-ensure-tree! ss))
+        (cond ((not flat) (session-tree-load! ss recovered))
+              ((not (and show parsed (= (vector-length items) (vector-length parsed))))
+               (session-ensure-tree! ss)))
         (session-refresh-endpoint! ss cfg)
         (let ((saved? (session-write-transcript! ss)))
           (when (and parent (not saved?)) (error "Cannot save the fork's metadata" dir)))
@@ -1141,7 +1130,21 @@
                           ((tn-vcs-tree (car rs)) => identity)
                           (else (loop (cdr rs))))))))))
 
-;; Replay the index as #(nodes head moved? torn). Head 0 is the empty root.
+;; Recovery and tree loading share one replay. Keep its items only until
+;; the transcript and the tree agree.
+(define-record-type tree-log
+  (make-tree-log nodes head moved? torn items)
+  tree-log?
+  (nodes  log-nodes)
+  (head   log-head)
+  (moved? log-moved?)
+  (torn   log-torn)
+  (items  log-items))
+
+(define (tree-replay nodes head moved? torn)
+  (let ((items (tree-reconstruct-items nodes head)))
+    (and items (make-tree-log nodes head moved? torn items))))
+
 ;; Reject an invalid line or an absent head. Ignore the unfinished final line
 ;; and report its length in bytes as torn.
 (define (tree-log-parse s path default-proto)
@@ -1154,7 +1157,7 @@
                (nodes '()) (head #f) (moved? #f))
       (cond
         ((null? lines)
-         (and head (vector (reverse nodes) head moved? (- len cut))))
+         (and head (tree-replay (reverse nodes) head moved? (- len cut))))
         ((string=? (car lines) "") (loop (cdr lines) nodes head moved?))
         (else
          (let* ((o (json-parse-safe (car lines)))
@@ -1166,8 +1169,7 @@
                  ((and (integer? h) (>= h 0)) (loop (cdr lines) nodes h m))
                  (else #f))))))))
 
-;; tree.json, the format before tree.jsonl, as tree-log-parse answers, with #f for torn: the
-;; loader writes it as tree.jsonl.
+;; A tree.json has no tail length. Convert it to a log on load.
 (define (tree-doc-parse raw default-proto)
   (let ((parsed (json-parse-safe raw)))
     (and (json-object? parsed)
@@ -1178,8 +1180,8 @@
          (let* ((raw-nodes (vector->list (json-alist-ref parsed "nodes" #())))
                 (nodes (filter-map (lambda (o) (json->tree-node o #f default-proto)) raw-nodes)))
            (and (= (length nodes) (length raw-nodes))
-                (vector nodes (json-alist-ref parsed "head" 0)
-                        (eq? (json-alist-ref parsed "moved" #f) #t) #f))))))
+                (tree-replay nodes (json-alist-ref parsed "head" 0)
+                             (eq? (json-alist-ref parsed "moved" #f) #t) #f))))))
 
 (define (session-tree-synthesize! ss)
   (receive (snodes shead snext) (tree-synthesize-from-items (ss-proto ss) (ss-items-vec ss))
@@ -1188,35 +1190,40 @@
     (ss-tree-next-id-set! ss snext)
     (session-tree-rewrite! ss)))
 
-(define (session-ensure-tree! ss)
-  (unless (ss-tree-nodes ss) (session-tree-load! ss)))
+(define (session-read-tree dir default-proto)
+  (let* ((path (make-pathname dir "tree.jsonl"))
+         (log (read-tree-index path)))
+    (if (and log (positive? (string-length log)))
+        (tree-log-parse log path default-proto)
+        (let ((raw (read-file-string (make-pathname dir "tree.json"))))
+          (and raw (tree-doc-parse raw default-proto))))))
 
-(define (session-tree-load! ss)
-  (let* ((path (session-tree-path ss))
-         (parsed (session-read-tree (ss-dir ss) (ss-proto ss)))
-         (recon (and parsed (tree-reconstruct-items (vector-ref parsed 0) (vector-ref parsed 1)))))
-    (if recon
-        (let ((nodes (vector-ref parsed 0)) (torn (vector-ref parsed 3)))
-          (ss-tree-nodes-set! ss nodes)
-          (ss-tree-head-set! ss (vector-ref parsed 1))
-          (ss-tree-next-id-set! ss (+ 1 (list-max (map tn-id nodes) 0)))
-          (ss-moved?-set! ss (vector-ref parsed 2))
-          (cond ((not torn)
-                 (session-tree-rewrite! ss)
-                 (delete-file (make-pathname (ss-dir ss) "tree.json")))
-                ((> torn 0) (file-truncate path (- (file-size path) torn))))
-          (unless (equal? recon (ss-items-vec ss))
-            (session-tree-push! ss 'edit "transcript edited" #f #f #t (ss-items-vec ss))))
-        (session-tree-synthesize! ss))))
+(define (session-tree-load! ss log)
+  (if (not log)
+      (session-tree-synthesize! ss)
+      (let ((path (session-tree-path ss)) (torn (log-torn log)))
+        (ss-tree-nodes-set! ss (log-nodes log))
+        (ss-tree-head-set! ss (log-head log))
+        (ss-tree-next-id-set! ss (+ 1 (list-max (map tn-id (log-nodes log)) 0)))
+        (ss-moved?-set! ss (log-moved? log))
+        (cond ((not torn)
+               (session-tree-rewrite! ss)
+               (delete-file (make-pathname (ss-dir ss) "tree.json")))
+              ((positive? torn) (file-truncate path (- (file-size path) torn))))
+        (unless (equal? (log-items log) (ss-items-vec ss))
+          (session-tree-push! ss 'edit "transcript edited" #f #f #t (ss-items-vec ss))))))
+
+(define (session-ensure-tree! ss)
+  (unless (ss-tree-nodes ss)
+    (session-tree-load! ss (session-read-tree (ss-dir ss) (ss-proto ss)))))
 
 ;; Ensure tree state reflects the current transcript (e.g. before opening /tree).
 (define (session-tree-sync! ss)
-  (session-ensure-tree! ss)
-  (when (and (null? (ss-tree-nodes ss)) (> (vector-length (ss-items-vec ss)) 0))
-    (session-tree-synthesize! ss))
-  (let ((recon (tree-reconstruct-items (ss-tree-nodes ss) (ss-tree-head ss))))
-    (unless (and recon (equal? recon (ss-items-vec ss)))
-      (session-tree-push! ss 'edit "transcript edited" #f #f #t (ss-items-vec ss)))))
+  (let ((nodes (ss-tree-nodes ss)) (items (ss-items-vec ss)))
+    (cond ((not nodes) (session-ensure-tree! ss))
+          ((and (null? nodes) (positive? (vector-length items))) (session-tree-synthesize! ss))
+          ((not (equal? (tree-reconstruct-items nodes (ss-tree-head ss)) items))
+           (session-tree-push! ss 'edit "transcript edited" #f #f #t items)))))
 
 ;; Rewind / switch branch inside the current session to `target-id` (0 = empty root).
 ;; Keeps all existing branches intact in tree.jsonl and updates flat transcript.json.
