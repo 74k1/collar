@@ -756,6 +756,13 @@
  '((("promptFeedback" . (("blockReason" . "SAFETY"))))
    (("candidates" . #((("finishReason" . "SAFETY")))))))
 
+(let ((cfg (load-config '("--provider" "gemini"))))
+  (check-equal "Gemini starts on the same model in the footer, catalog and request"
+               (list (car (cfg-display-model-provider cfg))
+                     (me-id (car (builtin-models-for-provider "gemini")))
+                     (receive (proto url model . _) (cfg-resolve-endpoint cfg) model))
+               (make-list 3 "gemini-3.5-flash-lite")))
+
 (let ((models (catalog-parse-output "gemini" 'gemini
                 "{\"models\":[{\"name\":\"models/gemini-test\",\"displayName\":\"Test\",\"inputTokenLimit\":1048576,
                  \"supportedGenerationMethods\":[\"generateContent\"]},{\"name\":\"models/gemini-embed\",\"supportedGenerationMethods\":[\"embedContent\"]}]}")))

@@ -687,6 +687,8 @@
         (cfg-secret-or-env cfg "COLLAR_API_KEY")
         "")))
 
+(define *gemini-default-model* "gemini-3.5-flash-lite")
+
 ;; Resolve active (values api-protocol base-url model api-key provider-name extra-headers).
 ;; Protocols: 'gemini | 'anthropic | 'openai-chat | 'openai-responses | 'codex | 'claude-code
 (define (cfg-resolve-endpoint cfg)
@@ -744,7 +746,7 @@
                      '()))
             ((string=? chosen "gemini")
              (values 'gemini (or (cfg-base-url cfg) "https://generativelanguage.googleapis.com/v1beta")
-                     (or (cfg-model cfg) "gemini-2.5-flash") (or gk "") "gemini" '()))
+                     (or (cfg-model cfg) *gemini-default-model*) (or gk "") "gemini" '()))
             ((string=? chosen "anthropic")
              (values 'anthropic
                      (or (cfg-base-url cfg) "https://api.anthropic.com")
@@ -797,7 +799,7 @@
                       (cond
                         ((string=? p "claude-code") "claude-sonnet-4-6")
                         ((string=? p "codex") "gpt-6.3-astra")
-                        ((string=? p "gemini") "gemini-2.5-flash")
+                        ((string=? p "gemini") *gemini-default-model*)
                         ((string=? p "anthropic") "claude-sonnet-4-5")
                         ((string=? p "openrouter") "anthropic/claude-sonnet-4.5")
                         ((string=? p "openai") "gpt-5")

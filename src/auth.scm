@@ -829,7 +829,7 @@
            (make-model-entry "openrouter" "google/gemini-2.5-pro"       "Gemini 2.5 Pro")
            (make-model-entry "openrouter" "deepseek/deepseek-r1"        "DeepSeek R1")))
     ((string=? prov "gemini")
-     (list (make-model-entry "gemini" "gemini-2.5-flash" "Gemini 2.5 Flash")))
+     (list (make-model-entry "gemini" *gemini-default-model* "Gemini 3.5 Flash Lite")))
     ((string=? prov "anthropic")
      (list (make-model-entry "anthropic" "claude-opus-4-6"   "Claude Opus 4.6")
            (make-model-entry "anthropic" "claude-sonnet-4-6" "Claude Sonnet 4.6")
