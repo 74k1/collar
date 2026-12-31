@@ -65,7 +65,7 @@ Medians on a _low-end_ Linux device.
 ## Build and test
 
 CHICKEN Scheme 5, no eggs. Requires `curl` at run time.
-The `collar-ws` helper for live steering uses libcurl with WebSocket support.
+On Linux, `collar-ws` uses libcurl with WebSocket support for live steering.
 Without the helper, collar uses HTTPS and queues updates for the next request.
 
 ```sh

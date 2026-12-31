@@ -408,7 +408,7 @@
                           (null? extra-headers) (not (get-environment-variable "COLLAR_CURL"))
                           (ws-model? (json-alist-ref req-obj "model" ""))
                           ;; collar-ws receives the key. Never locate it via argv or PATH.
-                          (cond-expand ((or linux macosx) #t) (else #f))
+                          (cond-expand (linux #t) (else #f))
                           (let* ((exe (executable-pathname))
                                  (bin (and exe (make-pathname (pathname-directory exe) "collar-ws"))))
                             (and bin (file-exists? bin) (file-executable? bin) bin))))

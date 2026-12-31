@@ -138,13 +138,6 @@
     (tty-write-all (if pointer? "\x1b]22;pointer\x1b\\" "\x1b]22;\x1b\\"))))
 
 ;;; ---------------------------------------------------------------------------
-;;; Verified native clipboard + OSC 52 auto-copy
-;;; ---------------------------------------------------------------------------
-
-(define *clip-cmd-checked?* #f)
-(define *clip-cmd-argv* #f)
-
-;;; ---------------------------------------------------------------------------
 ;;; Images in answers
 ;;; ---------------------------------------------------------------------------
 ;; A line of an answer that is only ![alt](path) shows the image, with the path under
@@ -307,26 +300,21 @@
   (drawings-forget!)
   (set! *images-version* (+ *images-version* 1)))
 
-(define (detect-clipboard-cmd!)
-  (unless *clip-cmd-checked?*
-    (set! *clip-cmd-checked?* #t)
-    (let ((wl (get-environment-variable "WAYLAND_DISPLAY"))
-          (disp (get-environment-variable "DISPLAY")))
-      (set! *clip-cmd-argv*
-            (cond
-              ((and wl (> (string-length wl) 0) (find-in-path "wl-copy"))
-               => (lambda (p) (list p)))
-              ((and disp (> (string-length disp) 0) (find-in-path "xclip"))
-               => (lambda (p) (list p "-selection" "clipboard")))
-              ((and disp (> (string-length disp) 0) (find-in-path "xsel"))
-               => (lambda (p) (list p "--clipboard" "--input")))
-              ((find-in-path "pbcopy")
-               => (lambda (p) (list p)))
-              (else #f)))))
-  *clip-cmd-argv*)
+;;; ---------------------------------------------------------------------------
+;;; Clipboard and OSC 52
+;;; ---------------------------------------------------------------------------
+
+(define *clipboard-command*
+  (delay
+    (let ((x (nonempty-env "DISPLAY")))
+      (cond
+        ((and (nonempty-env "WAYLAND_DISPLAY") (find-in-path "wl-copy")) => list)
+        ((and x (find-in-path "xclip")) => (lambda (p) (list p "-selection" "clipboard")))
+        ((and x (find-in-path "xsel")) => (lambda (p) (list p "--clipboard" "--input")))
+        (else #f)))))
 
 (define (clipboard-copy! text)
-  (let ((cmd (detect-clipboard-cmd!))
+  (let ((cmd (force *clipboard-command*))
         (ssh? (and (get-environment-variable "SSH_TTY") #t))
         (osc52 (string-append "\x1b]52;c;" (base64-encode text) "\x07")))
     ;; Always emit OSC 52 when over SSH or when no native clipboard tool exists
@@ -374,33 +362,31 @@
 ;;; Links: a click on an http(s) link opens it
 ;;; ---------------------------------------------------------------------------
 
-(define *link-opener* 'unknown)
-
-;; xdg-open, or open on macOS. #f over SSH: the desktop is on the other side, so the
-;; terminal opens the link (Ctrl+Shift+click).
-(define (link-opener)
-  (when (eq? *link-opener* 'unknown)
-    (set! *link-opener*
-      (and (not (get-environment-variable "SSH_TTY"))
-           (find-in-path (cond-expand (macosx "open") (else "xdg-open"))))))
-  *link-opener*)
+(define *link-opener*
+  (delay
+    (and (not (or (nonempty-env "SSH_TTY") (nonempty-env "SSH_CONNECTION")))
+         (or (nonempty-env "WAYLAND_DISPLAY") (nonempty-env "DISPLAY"))
+         (find-in-path "xdg-open"))))
 
 ;; The http(s) link drawn at cell (x, y) of the transcript, or #f.
 (define (tui-link-at ts x y)
   (let* ((cv (ts-content-vec ts))
          (row (+ (ts-scroll-top ts) y))
-         (url (and (link-opener) (>= y 0) (< row (vector-length cv)) (< x (- (ts-cols ts) 1))
+         (url (and (force *link-opener*) (>= y 0) (< row (vector-length cv)) (< x (- (ts-cols ts) 1))
                    (osc8-url-at (vector-ref cv row) x))))
     (and url (or (str-prefix? "https://" url) (str-prefix? "http://" url)) url)))
 
 ;; Through sh, so that the opener, and a browser it starts, write to /dev/null and
 ;; not to the output pipe of proc-spawn, which is closed at once.
 (define (tui-open-link! ts url)
-  (let ((proc (proc-spawn (list "/bin/sh" "-c" "exec \"$@\" >/dev/null" "sh" (link-opener) url) '() #f #f)))
-    (if proc
-        (begin (fd-close! (vector-ref proc 1))
-               (proc-reap! (vector-ref proc 0) 0))
-        (tui-flash! ts "could not open the link" 3500 #t))))
+  (let ((opener (force *link-opener*)))
+    (when opener
+      (let* ((argv (list "/bin/sh" "-c" "exec \"$@\" >/dev/null" "sh" opener url))
+             (proc (proc-spawn argv '() #f #f)))
+        (if proc
+            (begin (fd-close! (vector-ref proc 1))
+                   (proc-reap! (vector-ref proc 0) 0))
+            (tui-flash! ts "could not open the link" 3500 #t))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Compact formatting & 1-line adaptive footer (../pi-agent/extensions/footer.ts)

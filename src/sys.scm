@@ -705,11 +705,7 @@ static double collar_now_ms(void) {
 static double collar_file_mtime_ms(const char *path) {
     struct stat st;
     if (stat(path, &st) < 0) return -1.0;
-#ifdef __APPLE__
-    return (double)st.st_mtimespec.tv_sec * 1000.0 + (double)st.st_mtimespec.tv_nsec / 1000000.0;
-#else
     return (double)st.st_mtim.tv_sec * 1000.0 + (double)st.st_mtim.tv_nsec / 1000000.0;
-#endif
 }
 
 static int collar_write_all(int fd, const char *p, size_t n) {

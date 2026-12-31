@@ -24,7 +24,7 @@
 
 #if defined(__FreeBSD__)
 #include <libutil.h>
-#elif defined(__APPLE__) || defined(__NetBSD__) || defined(__OpenBSD__)
+#elif defined(__NetBSD__) || defined(__OpenBSD__)
 #include <util.h>
 #else
 #include <pty.h>

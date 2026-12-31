@@ -72,21 +72,11 @@
               (auth-load)))
 
 ;;; ---------------------------------------------------------------------------
-;;; Browser launch and curl requests
+;;; Curl requests
 ;;; ---------------------------------------------------------------------------
 
 (define (auth-curl-esc s)
   (str-replace-all (str-replace-all s "\\" "\\\\") "\"" "\\\""))
-
-(define (auth-open-browser! url)
-  (let ((opener (or (find-in-path "xdg-open")
-                    (find-in-path "open"))))
-    (if opener
-        (let ((proc (proc-spawn (list opener url) '() #f #f)))
-          (when proc
-            (when (>= (vector-ref proc 1) 0) (fd-close! (vector-ref proc 1))))
-          #t)
-        #f)))
 
 ;; Synchronous short HTTP request via curl with 0600 -K config + optional body file.
 ;; Returns (cons http-status body-string).
@@ -455,7 +445,6 @@
                                   "?callback_url=" (url-encode redir)
                                   "&code_challenge=" (url-encode challenge)
                                   "&code_challenge_method=S256")))
-         (auth-open-browser! url)
          (make-login-session "openrouter" lfd verifier state url redir deadline #f #f)))
       ((string=? provider "codex")
        (let* ((reg (or (auth-get "codex") '()))
@@ -489,7 +478,6 @@
                                   "&nonce=" (url-encode nonce)
                                   "&code_challenge_method=S256"
                                   "&code_challenge=" (url-encode challenge))))
-         (auth-open-browser! url)
          (make-login-session "codex" lfd verifier state url redir deadline nonce client)))
       (else
        (error "login-start-oauth!: unsupported provider" provider)))))

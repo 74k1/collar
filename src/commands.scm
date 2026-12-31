@@ -778,6 +778,7 @@
                  (login-start-oauth! prov))))
        (when ls
          (ts-login-session-set! ts ls)
+         (tui-open-link! ts (ls-auth-url ls))
          (tui-append-item!
           ts
           (vector 'notice
