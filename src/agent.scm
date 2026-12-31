@@ -572,6 +572,11 @@
               (vector->list content))
       '()))
 
+(define (transcript-parse raw)
+  (let* ((doc (json-parse-safe raw))
+         (items (if (vector? doc) doc (json-alist-ref doc "items"))))
+    (and (vector? items) items)))
+
 ;; Validate native transcript items array for the active provider.
 (define (transcript-items-valid? proto items)
   (and (vector? items)
@@ -648,27 +653,28 @@
 (define (meta-str m k)
   (let ((v (json-alist-ref m k ""))) (if (string? v) v "")))
 
+;; A branch at a turn inherits the name and endpoint, but not the usage totals.
+(define (session-branch-meta ss)
+  `(("name" . ,(ss-name ss)) ("named" . ,(ss-named? ss))
+    ("provider" . ,(or (ss-provider ss) "")) ("model" . ,(or (ss-model ss) ""))
+    ("proto" . ,(symbol->string (ss-proto ss))) ("turns" . ,(ss-turn-count ss))
+    ,@(if (string? (ss-base-url-given ss)) `(("baseUrl" . ,(ss-base-url-given ss))) '())))
+
 (define (session-write-meta! ss)
   (handle-exceptions _ #f
-    (write-file-atomic!
-     (make-pathname (ss-dir ss) "meta.json")
-     (string-append
-      (json->string
-       (append
-        `(("id" . ,(session-id ss)) ("name" . ,(ss-name ss)) ("named" . ,(ss-named? ss))
-          ("cwd" . ,(current-directory))
-          ("provider" . ,(or (ss-provider ss) "")) ("model" . ,(or (ss-model ss) ""))
-          ("proto" . ,(symbol->string (ss-proto ss)))
-          ("created" . ,(ss-created ss)) ("updated" . ,(now-epoch)) ("turns" . ,(ss-turn-count ss))
-          ("context" . ,(ss-context-tokens ss)) ("in" . ,(ss-total-in ss)) ("cached" . ,(ss-total-cached ss))
-          ("out" . ,(ss-total-out ss)) ("usd" . ,(ss-total-cost ss)))
-        (if (string? (ss-base-url-given ss)) `(("baseUrl" . ,(ss-base-url-given ss))) '())
-        (let ((ff (ss-forked-from ss)))
-          (if (and (string? ff) (> (string-length ff) 0))
-              `(("forkedFrom" . ,ff))
-              '()))))
-      "\n")
-     #o600)))
+    (let ((ff (ss-forked-from ss)))
+      (write-file-atomic!
+       (make-pathname (ss-dir ss) "meta.json")
+       (string-append
+        (json->string
+         `(("id" . ,(session-id ss)) ,@(session-branch-meta ss)
+           ("cwd" . ,(current-directory)) ("created" . ,(ss-created ss)) ("updated" . ,(now-epoch))
+           ("context" . ,(ss-context-tokens ss)) ("in" . ,(ss-total-in ss)) ("cached" . ,(ss-total-cached ss))
+           ("out" . ,(ss-total-out ss)) ("usd" . ,(ss-total-cost ss))
+           ,@(if (and (string? ff) (> (string-length ff) 0)) `(("forkedFrom" . ,ff)) '())))
+        "\n")
+       #o600)
+      #t)))
 
 (define (session-dir? dir)
   (and (directory-exists? dir)
@@ -741,58 +747,54 @@
 ;; conversation is known: the tree, which can be many times its size, is read after that.
 (define (session-load! cfg dir interactive? #!optional show)
   (and (session-dir? dir)
-       (let* ((meta (or (session-read-meta dir) (session-fallback-meta dir)))
-              (_ (let ((sp (meta-str meta "provider")) (sm (meta-str meta "model"))
-                       (su (let ((u (meta-str meta "baseUrl"))) (and (> (string-length u) 0) u))))
-                   (if (cfg-model-named? cfg)
-                       (cfg-model-named?-set! cfg #f)
-                       (unless (or (string=? sp "") (string=? sm "")
-                                   (and (equal? sp (cfg-provider cfg)) (equal? sm (cfg-model cfg))
-                                        (or (not su) (equal? su (cfg-base-url cfg)))))
-                         (cfg-provider-set! cfg sp)
-                         (cfg-model-set! cfg sm)
-                         (cfg-base-url-set! cfg su)
-                         (cfg-thinking-set! cfg #f)))))
-              (tpath (make-pathname dir "transcript.json"))
-              (raw (read-file-string tpath))
-              (parsed (and raw (> (string-length raw) 0) (json-parse-safe raw)))
-              (parsed-items (cond ((vector? parsed) parsed)
-                                  ((and (json-object? parsed) (vector? (json-alist-ref parsed "items" #f)))
-                                   (json-alist-ref parsed "items" #f))
-                                  (else #f))))
-         (receive (proto base-url model api-key provider extra-hdrs) (cfg-resolve-endpoint cfg)
-           (let* ((stored (meta-str meta "proto"))
-                  (old-proto (if (string=? stored "") proto (string->symbol stored)))
-                  (items (cond
-                           (parsed-items parsed-items)
-                           ((and raw (= (string-length (str-trim raw)) 0)) (vector))
-                           (else (or (session-recover-items-from-tree dir old-proto) (vector)))))
-                  (items (transcript-answer-calls old-proto items))
-                  (ff-raw (meta-str meta "forkedFrom"))
-                  (ff (and (> (string-length ff-raw) 0) ff-raw))
-                  (ss (make-session-state dir tpath old-proto
-                                          (meta-str meta "model") (meta-str meta "provider") base-url api-key
-                                          extra-hdrs (cfg-resolve-thinking! cfg provider model)
-                                          (cfg-shell cfg) (now-ms) (meta-int meta "turns" 0) items #f (vector)
-                                          0 0 0 0 0.0
-                                          0 interactive? (meta-str meta "name") (eq? (json-alist-ref meta "named" #f) #t)
-                                          (meta-int meta "created" (now-epoch)) (cfg-budget cfg)
-                                          ff 0 1 '() #f #f 0 (model-lookup-entry provider model) #f
-                                          (cfg-base-url cfg) #f #f (list (now-ms) 0 0) #f)))
-             (ss-context-tokens-set! ss (meta-int meta "context" 0))
-             (ss-total-in-set! ss (meta-int meta "in" 0))
-             (ss-total-cached-set! ss (meta-int meta "cached" 0))
-             (ss-total-out-set! ss (meta-int meta "out" 0))
-             (ss-total-cost-set! ss (let ((v (json-alist-ref meta "usd" 0.0))) (if (number? v) (exact->inexact v) 0.0)))
-             ;; On a normal -c, typing and dictation need only the transcript. Keep
-             ;; the tree unopened until history, /tree or the first change needs it.
-             (ss-tree-nodes-set! ss #f)
-             (when show (show ss))
-             (unless (and show parsed-items (= (vector-length items) (vector-length parsed-items)))
-               (session-ensure-tree! ss))
-             (session-refresh-endpoint! ss cfg)
-             (session-write-transcript! ss)
-             ss)))))
+       (session-restore! cfg dir interactive?
+                         (or (session-read-meta dir) (session-fallback-meta dir))
+                         (read-file-string (make-pathname dir "transcript.json"))
+                         show: show)))
+
+;; A fork supplies the parent's files or the items of one branch. Only the tree
+;; must already be in dir: its index refers to byte offsets in that file.
+(define (session-restore! cfg dir interactive? meta transcript #!key show parent)
+  (let* ((sp (meta-str meta "provider")) (sm (meta-str meta "model"))
+         (url (meta-str meta "baseUrl")) (su (and (> (string-length url) 0) url)))
+    (if (cfg-model-named? cfg)
+        (cfg-model-named?-set! cfg #f)
+        (unless (or (string=? sp "") (string=? sm "")
+                    (and (equal? sp (cfg-provider cfg)) (equal? sm (cfg-model cfg))
+                         (or (not su) (equal? su (cfg-base-url cfg)))))
+          (cfg-provider-set! cfg sp)
+          (cfg-model-set! cfg sm)
+          (cfg-base-url-set! cfg su)
+          (cfg-thinking-set! cfg #f)))
+    (receive (proto base-url model api-key provider extra-hdrs) (cfg-resolve-endpoint cfg)
+      (let* ((stored (meta-str meta "proto"))
+             (old-proto (if (string=? stored "") proto (string->symbol stored)))
+             (parsed (if (string? transcript) (transcript-parse transcript) transcript))
+             (items (or parsed
+                        (and transcript (string=? (str-trim transcript) "") #())
+                        (session-recover-items-from-tree dir old-proto) #()))
+             (items (transcript-answer-calls old-proto items))
+             (ff (meta-str meta "forkedFrom"))
+             (usd (json-alist-ref meta "usd"))
+             (ss (make-session-state dir (make-pathname dir "transcript.json") old-proto sm sp base-url api-key
+                                     extra-hdrs (cfg-resolve-thinking! cfg provider model)
+                                     (cfg-shell cfg) (now-ms) (meta-int meta "turns" 0) items #f #()
+                                     (meta-int meta "context" 0) (meta-int meta "in" 0) (meta-int meta "cached" 0)
+                                     (meta-int meta "out" 0) (if (number? usd) (exact->inexact usd) 0.0)
+                                     0 interactive? (meta-str meta "name") (eq? (json-alist-ref meta "named") #t)
+                                     (if parent (now-epoch) (meta-int meta "created" (now-epoch))) (cfg-budget cfg)
+                                     (or parent (and (> (string-length ff) 0) ff))
+                                     0 1 #f #f #f 0 (model-lookup-entry provider model) #f
+                                     (cfg-base-url cfg) #f #f (list (now-ms) 0 0) #f)))
+        ;; On a normal -c, typing and dictation need only the transcript. Keep
+        ;; the tree unopened until history, /tree or the first change needs it.
+        (when show (show ss))
+        (unless (and show parsed (= (vector-length items) (vector-length parsed)))
+          (session-ensure-tree! ss))
+        (session-refresh-endpoint! ss cfg)
+        (let ((saved? (session-write-transcript! ss)))
+          (when (and parent (not saved?)) (error "Cannot save the fork's metadata" dir)))
+        ss))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Sidecar session tree (tree.jsonl): non-destructive branching & forking while
@@ -1295,93 +1297,41 @@
                       (write-file-atomic! dest body #o600))))))
             (loop a)))))))
 
-;; Fork an existing session directory into a fresh session in the current directory.
-;; Original session directory is left untouched.
 (define (session-fork-from-dir! cfg orig-dir interactive?)
   (and (session-dir? orig-dir)
        (let* ((meta (or (session-read-meta orig-dir) (session-fallback-meta orig-dir)))
-              (tpath (make-pathname orig-dir "transcript.json"))
-              (raw-t (read-file-string tpath))
-              (new-dir (session-alloc-dir! (sessions-root) "s-"))
-              (new-id (pathname-strip-directory new-dir))
-              (orig-id (let ((id (meta-str meta "id")))
-                         (if (> (string-length id) 0) id (pathname-strip-directory orig-dir))))
+              (id (meta-str meta "id"))
+              (raw (read-file-string (make-pathname orig-dir "transcript.json")))
               (tree-name (if (file-exists? (make-pathname orig-dir "tree.jsonl")) "tree.jsonl" "tree.json"))
-              (raw-tree (read-file-string (make-pathname orig-dir tree-name)))
-              (new-meta
-               `(("id" . ,new-id)
-                 ("name" . ,(meta-str meta "name"))
-                 ("named" . ,(eq? (json-alist-ref meta "named" #f) #t))
-                 ("cwd" . ,(current-directory))
-                 ("forkedFrom" . ,orig-id)
-                 ("provider" . ,(meta-str meta "provider"))
-                 ("model" . ,(meta-str meta "model"))
-                 ("proto" . ,(meta-str meta "proto"))
-                 ("created" . ,(now-epoch))
-                 ("updated" . ,(now-epoch))
-                 ("turns" . ,(meta-int meta "turns" 0))
-                 ("context" . ,(meta-int meta "context" 0))
-                 ("in" . ,(meta-int meta "in" 0))
-                 ("cached" . ,(meta-int meta "cached" 0))
-                 ("out" . ,(meta-int meta "out" 0))
-                 ("usd" . ,(let ((v (json-alist-ref meta "usd" 0.0))) (if (number? v) v 0.0)))
-                 ("baseUrl" . ,(meta-str meta "baseUrl")))))
-         (when raw-t
-           (fork-outputs! orig-dir new-dir raw-t)
-           (write-file-atomic! (make-pathname new-dir "transcript.json") raw-t #o600))
-         (when raw-tree
-           (fork-outputs! orig-dir new-dir raw-tree)
-           (write-file-atomic! (make-pathname new-dir tree-name) raw-tree #o600))
-         (write-file-atomic! (make-pathname new-dir "meta.json")
-                             (string-append (json->string new-meta) "\n") #o600)
-         (session-load! cfg new-dir interactive?))))
+              (tree (read-file-string (make-pathname orig-dir tree-name)))
+              (dir (session-alloc-dir! (sessions-root) "s-")))
+         (when raw (fork-outputs! orig-dir dir raw))
+         (when tree
+           (fork-outputs! orig-dir dir tree)
+           (write-file-atomic! (make-pathname dir tree-name) tree #o600))
+         (session-restore! cfg dir interactive? meta raw
+                           parent: (if (string=? id "") (pathname-strip-directory orig-dir) id)))))
 
-;; Fork the active session from `target-id` (0 = empty root) into a brand-new standalone session.
-;; Keeps the original session untouched.
+;; Fork at target-id, or at the empty root (0).
 (define (session-fork-at-node! cfg ss target-id interactive?)
   (session-tree-sync! ss)
   (let* ((nodes (ss-tree-nodes ss))
          (target (and (> target-id 0) (tree-node-find nodes target-id)))
          (chain (if (= target-id 0) '() (and target (tree-chain nodes target-id #f))))
-         (items (if (= target-id 0) (vector) (and target (tree-reconstruct-items nodes target-id)))))
+         (items (if (= target-id 0) #() (and target (tree-reconstruct-items nodes target-id)))))
     (and chain items
-         (let* ((adapted
-                 (if (and target
-                          (> (vector-length items) 0)
-                          (not (eq? (proto-schema-family (tn-proto target))
-                                    (proto-schema-family (ss-proto ss)))))
-                     (transcript-convert (ss-proto ss) items)
-                     items))
-                (new-dir (session-alloc-dir! (sessions-root) "s-"))
-                (new-id (pathname-strip-directory new-dir))
-
-                (new-meta
-                 `(("id" . ,new-id)
-                   ("name" . ,(ss-name ss))
-                   ("named" . ,(ss-named? ss))
-                   ("cwd" . ,(current-directory))
-                   ("forkedFrom" . ,(session-id ss))
-                   ("provider" . ,(or (ss-provider ss) ""))
-                   ("model" . ,(or (ss-model ss) ""))
-                   ("proto" . ,(symbol->string (ss-proto ss)))
-                   ("created" . ,(now-epoch))
-                   ("updated" . ,(now-epoch))
-                   ("turns" . ,(ss-turn-count ss))
-                   ("context" . 0)
-                   ("in" . 0)
-                   ("cached" . 0)
-                   ("out" . 0)
-                   ("usd" . 0.0)
-                   ("baseUrl" . ,(or (ss-base-url-given ss) "")))))
-           (write-file-atomic! (make-pathname new-dir "transcript.json")
-                               (string-append (json->pretty-string `(("items" . ,adapted))) "\n") #o600)
-           (let ((log (tree-log-string chain target-id (not (= target-id (ss-tree-head ss))))))
-             (fork-outputs! (ss-dir ss) new-dir log)
-             (write-file-atomic! (make-pathname new-dir "tree.jsonl") log #o600))
-           (write-file-atomic! (make-pathname new-dir "meta.json")
-                               (string-append (json->string new-meta) "\n") #o600)
-           (let ((new (session-load! cfg new-dir interactive?)))
-             (when new (ss-converted?-set! new (not (eq? adapted items))))
+         (let* ((adapted (if (and target (> (vector-length items) 0)
+                                  (not (eq? (proto-schema-family (tn-proto target))
+                                            (proto-schema-family (ss-proto ss)))))
+                             (transcript-convert (ss-proto ss) items)
+                             items))
+                (log (tree-log-string chain target-id (not (= target-id (ss-tree-head ss)))))
+                (dir (session-alloc-dir! (sessions-root) "s-")))
+           (fork-outputs! (ss-dir ss) dir log)
+           (write-file-atomic! (make-pathname dir "tree.jsonl") log #o600)
+           (let ((new (session-restore! cfg dir interactive? (session-branch-meta ss) adapted
+                                        parent: (session-id ss))))
+             (ss-converted?-set! new (not (eq? adapted items)))
              new)))))
 
 (define (age-string secs)
@@ -1526,8 +1476,7 @@
                   (read-file-string (ss-transcript-path ss)))))
     (if (not raw)
         #f
-        (let* ((parsed (json-parse-safe raw))
-               (items (if (json-object? parsed) (json-alist-ref parsed "items" #f) parsed))
+        (let* ((items (transcript-parse raw))
                (candidate (if (transcript-items-valid? (ss-proto ss) items)
                               (transcript-check-tools (ss-proto ss) items (ss-tree-pending ss))
                               "malformed JSON or invalid native message schema")))

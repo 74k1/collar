@@ -909,6 +909,7 @@ When resuming a session from another directory,
 .Nm
 asks whether to change into the session's directory or fork it into a new
 session in the current directory (leaving the original untouched).
+This fork keeps the token and cost totals.
 .It /diff
 Show what is not committed in the repository, new files too, in
 .Ev PAGER :
@@ -934,6 +935,7 @@ user prompt rewinds before it and loads its text into the editor; previous
 branches stay in
 .Pa tree.jsonl ) ;
 Ctrl+F forks from the selected turn into a new standalone session.
+This fork starts with zero token and cost totals.
 Inside a Git or Jujutsu working copy, each turn records a read-only Git overlay
 snapshot in
 .Pa $COLLAR_SESSION/snap

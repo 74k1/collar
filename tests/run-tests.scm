@@ -5222,6 +5222,35 @@
          ("tool_calls" . #((("id" . "c1") ("type" . "function")
                             ("function" . (("name" . "bash") ("arguments" . "{}"))))))))))
 
+    (let* ((cfg (load-config '("--provider" "anthropic" "--model" "source")))
+           (url "http://127.0.0.1:9/v1")
+           (ss (begin (cfg-base-url-set! cfg url) (session-create! cfg #f))))
+      (define (usage session)
+        (list (ss-context-tokens session) (ss-total-in session) (ss-total-cached session)
+              (ss-total-out session) (ss-total-cost session)))
+      (ss-name-set! ss "review")
+      (ss-named?-set! ss #t)
+      (ss-turn-count-set! ss 4)
+      (ss-context-tokens-set! ss 1300)
+      (ss-total-in-set! ss 3200)
+      (ss-total-cached-set! ss 1100)
+      (ss-total-out-set! ss 300)
+      (ss-total-cost-set! ss 0.25)
+      (session-append-user! ss "one")
+      (let* ((copy (session-fork-from-dir! (load-config '()) (ss-dir ss) #f))
+             (branch (session-fork-at-node! (load-config '()) copy (ss-tree-head copy) #f)))
+        (check-equal "a whole-session fork carries the usage totals" (usage copy) (usage ss))
+        (check-equal "a fork at a node starts new usage totals" (usage branch) '(0 0 0 0 0.0))
+        (for-each
+         (lambda (child parent)
+           (let ((saved (session-load! (load-config '()) (ss-dir child) #f)))
+             (check-equal "a fork saves its own totals" (usage saved) (usage child))
+             (check-equal "a fork keeps the name, turn and endpoint, and names its immediate parent"
+                          (list (ss-name saved) (ss-named? saved) (ss-turn-count saved) (ss-provider saved)
+                                (ss-model saved) (ss-base-url saved) (ss-forked-from saved))
+                          (list "review" #t 4 "anthropic" "source" url (session-id parent)))))
+         (list copy branch) (list ss copy))))
+
     ;; 18d-sexies. /tree (Esc Esc) sidecar DAG branching/forking & cross-directory /resume
     (let* ((cfg (load-config '()))
            (_ (apply-config-sexp! cfg
