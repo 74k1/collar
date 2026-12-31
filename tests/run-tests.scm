@@ -1362,6 +1362,23 @@
           (write-file-atomic! path (string-append "url = \"" url "\"\n") #o600)
           path))
 
+      (let ((argv (list (sys-default-bash) "-c" "exit 1\x00 exit 0"))
+            (cmd (list (sys-default-bash) "-c" "exit 0")))
+        (check-equal "piped command rejects NUL" (proc-spawn argv '() #t #f) #f)
+        (check-equal "foreground command rejects NUL" (proc-run-fg argv '()) -1)
+        (check-equal "interactive command rejects NUL" (proc-spawn-fg argv) #f)
+        (check-equal "detached command rejects NUL"
+                     (proc-spawn-detached argv (make-pathname tmp "nul.log") (make-pathname tmp "nul.rc") #f) #f)
+        (for-each
+         (lambda (env)
+           (check-equal "piped command rejects invalid environment" (proc-spawn cmd env #t #f) #f)
+           (check-equal "foreground command rejects invalid environment" (proc-run-fg cmd env) -1))
+         '((("X" . "a\x00Y=b") ("Z" . #f)) (("X\x00Y" . #f)) (("X=Y" . #f)) (("" . "x"))))
+        (check-equal "keep empty arguments, empty values and equals signs in values"
+                     (proc-run-fg (list (sys-default-bash) "-c"
+                                        "test \"$#\" = 1 && test -z \"$1\" && test \"${X-unset}\" = '' && test \"$Y\" = a=b"
+                                        "bash" "") '(("X" . "") ("Y" . "a=b"))) 0))
+
       (let* ((fd ((foreign-lambda* int ()
                     "int fd = fcntl(STDOUT_FILENO, F_DUPFD, 1024);
                      C_return(fd < 0 ? fcntl(STDOUT_FILENO, F_DUPFD, 16) : fd);")))

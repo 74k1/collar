@@ -1336,6 +1336,8 @@ remain inside
 .Nm Ns 's
 memory and are never exported into child shell environments; known API key
 environment variables are also unset before executing child shells.
+If an argument or environment entry contains a NUL byte, or if an
+environment change fails, the command does not run.
 Before sending tool results to a non-local API endpoint,
 .Nm
 always hard-redacts its own API keys and scans for high-confidence credential

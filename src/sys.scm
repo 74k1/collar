@@ -522,53 +522,69 @@ static void collar_closefrom(int low) {
 #endif
 }
 
+/* An embedded NUL leaves bytes after the last expected string. */
+static char **collar_unpack(char *p, size_t len, size_t count) {
+    if (count > len) return NULL;
+    char **v = calloc(count + 1, sizeof(*v));
+    if (!v) return NULL;
+    char *end = p + len;
+    for (size_t i = 0; i < count; i++) {
+        char *nul = memchr(p, 0, end - p);
+        if (!nul) goto invalid;
+        v[i] = p;
+        p = nul + 1;
+    }
+    if (p == end) return v;
+invalid:
+    free(v);
+    return NULL;
+}
+
+/* After fork the child has a private copy of the packed strings. */
+static void collar_child_environment(char **env) {
+    for (; *env; env++) {
+        char *eq = strchr(*env, '=');
+        if (eq) {
+            *eq = 0;
+            if (setenv(*env, eq + 1, 1) < 0) _exit(126);
+        } else if (unsetenv(*env) < 0) _exit(126);
+    }
+}
+
 /* Spawn child in its own process group.
  * argv_blob: NUL-separated strings, argc entries.
- * env_blob:  NUL-separated KEY=VAL strings, envc entries.
+ * env_blob:  NUL-separated KEY or KEY=VAL strings, envc entries.
  * sandbox_mode: 0=off, 1=vault-shield, 2=workspace (Linux Landlock).
  * out_res:   int[3] = { pid, read_fd, write_fd }.
  * Returns 0 on success, -1 on failure.
  */
-static int collar_proc_spawn_ex(const char *argv_blob, int argv_len, int argc,
-                                const char *env_blob, int env_len, int envc,
+static int collar_proc_spawn_ex(char *argv_blob, size_t argv_len, size_t argc,
+                                char *env_blob, size_t env_len, size_t envc,
                                 int merge_stderr, int want_stdin,
                                 int sandbox_mode, const char *sb_cwd,
                                 const char *sb_session, const char *sb_jobs,
                                 int *out_res) {
     int out_pipe[2] = { -1, -1 };
     int in_pipe[2] = { -1, -1 };
-    if (argc <= 0 || argc > 1024) return -1;
+    if (argc == 0 || argc > 1024) return -1;
     if (pipe(out_pipe) < 0) return -1;
     if (want_stdin && pipe(in_pipe) < 0) {
         close(out_pipe[0]); close(out_pipe[1]);
         return -1;
     }
 
-    char **argv = (char **)calloc((size_t)(argc + 1), sizeof(char *));
-    char **envk = (envc > 0) ? (char **)calloc((size_t)(envc + 1), sizeof(char *)) : NULL;
-    if (!argv || (envc > 0 && !envk)) {
-        free(argv); free(envk);
+    char **argv = collar_unpack(argv_blob, argv_len, argc);
+    char **env = collar_unpack(env_blob, env_len, envc);
+    if (!argv || !env) {
+        free(argv); free(env);
         close(out_pipe[0]); close(out_pipe[1]);
         if (want_stdin) { close(in_pipe[0]); close(in_pipe[1]); }
         return -1;
     }
 
-    int off = 0;
-    for (int i = 0; i < argc && off < argv_len; i++) {
-        argv[i] = (char *)(argv_blob + off);
-        while (off < argv_len && argv_blob[off] != '\\0') off++;
-        off++;
-    }
-    off = 0;
-    for (int i = 0; i < envc && off < env_len; i++) {
-        envk[i] = (char *)(env_blob + off);
-        while (off < env_len && env_blob[off] != '\\0') off++;
-        off++;
-    }
-
     pid_t pid = fork();
     if (pid < 0) {
-        free(argv); free(envk);
+        free(argv); free(env);
         close(out_pipe[0]); close(out_pipe[1]);
         if (want_stdin) { close(in_pipe[0]); close(in_pipe[1]); }
         return -1;
@@ -595,21 +611,7 @@ static int collar_proc_spawn_ex(const char *argv_blob, int argv_len, int argc,
             if (dn >= 0) { dup2(dn, STDERR_FILENO); close(dn); }
         }
         close(out_pipe[0]); close(out_pipe[1]);
-        for (int i = 0; i < envc && envk[i]; i++) {
-            char *eq = strchr(envk[i], '=');
-            if (eq) {
-                size_t klen = (size_t)(eq - envk[i]);
-                char *key = (char *)malloc(klen + 1);
-                if (key) {
-                    memcpy(key, envk[i], klen);
-                    key[klen] = '\\0';
-                    setenv(key, eq + 1, 1);
-                    free(key);
-                }
-            } else if (envk[i][0] != '\\0') {
-                unsetenv(envk[i]);
-            }
-        }
+        collar_child_environment(env);
         collar_closefrom(3);
         /* A leash that cannot hold the command does not run it. */
         if (sandbox_mode > 0 &&
@@ -639,7 +641,7 @@ static int collar_proc_spawn_ex(const char *argv_blob, int argv_len, int argc,
     }
 
     free(argv);
-    free(envk);
+    free(env);
     close(out_pipe[1]);
     int fl = fcntl(out_pipe[0], F_GETFL, 0);
     if (fl >= 0) fcntl(out_pipe[0], F_SETFL, fl | O_NONBLOCK);
@@ -933,46 +935,25 @@ static int collar_parent_exe(char *buf, int len) {
 }
 
 /* Foreground synchronous exec inheriting controlling TTY (used for `claude auth login`). */
-static int collar_proc_run_fg(const char *argv_blob, int argv_len, int argc,
-                            const char *env_blob, int env_len, int envc) {
-    if (argc <= 0 || argc > 256) return -1;
-    char **argv = (char **)calloc((size_t)(argc + 1), sizeof(char *));
-    char **envk = (envc > 0) ? (char **)calloc((size_t)(envc + 1), sizeof(char *)) : NULL;
-    if (!argv || (envc > 0 && !envk)) { free(argv); free(envk); return -1; }
-    int off = 0;
-    for (int i = 0; i < argc && off < argv_len; i++) {
-        argv[i] = (char *)(argv_blob + off);
-        while (off < argv_len && argv_blob[off] != '\\0') off++;
-        off++;
-    }
-    off = 0;
-    for (int i = 0; i < envc && off < env_len; i++) {
-        envk[i] = (char *)(env_blob + off);
-        while (off < env_len && env_blob[off] != '\\0') off++;
-        off++;
-    }
+static int collar_proc_run_fg(char *argv_blob, size_t argv_len, size_t argc,
+                            char *env_blob, size_t env_len, size_t envc) {
+    if (argc == 0 || argc > 256) return -1;
+    char **argv = collar_unpack(argv_blob, argv_len, argc);
+    char **env = collar_unpack(env_blob, env_len, envc);
+    if (!argv || !env) { free(argv); free(env); return -1; }
     pid_t pid = fork();
-    if (pid < 0) { free(argv); free(envk); return -1; }
+    if (pid < 0) { free(argv); free(env); return -1; }
     if (pid == 0) {
         signal(SIGPIPE, SIG_DFL);
         signal(SIGTERM, SIG_DFL);
         signal(SIGHUP, SIG_DFL);
         signal(SIGWINCH, SIG_DFL);
-        for (int i = 0; i < envc && envk[i]; i++) {
-            char *eq = strchr(envk[i], '=');
-            if (eq) {
-                size_t klen = (size_t)(eq - envk[i]);
-                char *key = (char *)malloc(klen + 1);
-                if (key) { memcpy(key, envk[i], klen); key[klen] = '\\0'; setenv(key, eq + 1, 1); free(key); }
-            } else if (envk[i][0] != '\\0') {
-                unsetenv(envk[i]);
-            }
-        }
+        collar_child_environment(env);
         collar_closefrom(3);
         execvp(argv[0], argv);
         _exit(127);
     }
-    free(argv); free(envk);
+    free(argv); free(env);
     int status = 0;
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) return -1;
@@ -994,21 +975,15 @@ static int collar_proc_run_fg(const char *argv_blob, int argv_len, int argc,
  * The command leads its own process group, so the whole job can be signalled.
  * Returns that pid, or -1.
  */
-static int collar_bg_spawn(const char *argv_blob, int argv_len, int argc,
+static int collar_bg_spawn(char *argv_blob, size_t argv_len, size_t argc,
                            const char *log_path, const char *rc_path, const char *input) {
     int pfd[2];
     char tmp[PATH_MAX];
-    if (argc <= 0 || argc > 1024) return -1;
+    if (argc == 0 || argc > 1024) return -1;
     int tn = snprintf(tmp, sizeof tmp, \"%s.tmp\", rc_path);
     if (tn < 0 || tn >= (int)sizeof tmp) return -1;
-    char **argv = (char **)calloc((size_t)(argc + 1), sizeof(char *));
+    char **argv = collar_unpack(argv_blob, argv_len, argc);
     if (!argv) return -1;
-    int off = 0;
-    for (int i = 0; i < argc && off < argv_len; i++) {
-        argv[i] = (char *)(argv_blob + off);
-        while (off < argv_len && argv_blob[off] != '\\0') off++;
-        off++;
-    }
     if (pipe(pfd) < 0) { free(argv); return -1; }
     pid_t sup = fork();
     if (sup < 0) { close(pfd[0]); close(pfd[1]); free(argv); return -1; }
@@ -1112,16 +1087,10 @@ static int collar_file_lock(const char *path) {
 
 /* Start argv with the terminal this process has: the same process group, stdin, stdout
  * and stderr inherited. Returns its pid, or -1. The caller waits for it. */
-static int collar_proc_spawn_fg(const char *argv_blob, int argv_len, int argc) {
-    if (argc <= 0 || argc > 256) return -1;
-    char **argv = (char **)calloc((size_t)(argc + 1), sizeof(char *));
+static int collar_proc_spawn_fg(char *argv_blob, size_t argv_len, size_t argc) {
+    if (argc == 0 || argc > 256) return -1;
+    char **argv = collar_unpack(argv_blob, argv_len, argc);
     if (!argv) return -1;
-    int off = 0;
-    for (int i = 0; i < argc && off < argv_len; i++) {
-        argv[i] = (char *)(argv_blob + off);
-        while (off < argv_len && argv_blob[off] != '\\0') off++;
-        off++;
-    }
     pid_t pid = fork();
     if (pid < 0) { free(argv); return -1; }
     if (pid == 0) {
@@ -1523,47 +1492,34 @@ static const char *COLLAR_VERSION_fn(void) { return COLLAR_VERSION; }
    fds events revents nfds timeout-ms))
 
 ;;; Process spawning & non-blocking pipes
-(define (pack-nul-strings lst)
-  (if (null? lst)
-      ""
-      (let* ((total (let loop ((xs lst) (n 0))
-                      (if (null? xs) n (loop (cdr xs) (+ n (string-length (car xs)) 1)))))
-             (buf (make-string total #\nul)))
-        (let loop ((xs lst) (pos 0))
-          (if (null? xs)
-              buf
-              (let* ((s (car xs))
-                     (len (string-length s)))
-                (do ((i 0 (+ i 1)))
-                    ((= i len))
-                  (string-set! buf (+ pos i) (string-ref s i)))
-                (string-set! buf (+ pos len) #\nul)
-                (loop (cdr xs) (+ pos len 1))))))))
+(define (pack-nul-strings strings)
+  (string-intersperse (append strings '("")) "\x00"))
+
+(define (pack-environment env)
+  (and (not (any (lambda (kv) (or (string=? (car kv) "") (substring-index "=" (car kv)))) env))
+       (pack-nul-strings
+        (map (lambda (kv) (if (cdr kv) (string-append (car kv) "=" (cdr kv)) (car kv))) env))))
 
 ;; Returns (vector pid read-fd write-fd) or #f on error.
 ;; env-alist entry: (cons "KEY" "VAL") sets KEY=VAL; (cons "KEY" #f) unsets KEY.
 ;; Optional sandbox-spec: #f or (vector mode-int cwd session-dir jobs-dir).
 (define (proc-spawn argv env-alist merge-stderr? want-stdin? #!optional (sandbox-spec #f))
   (let* ((argv-blob (pack-nul-strings argv))
-         (env-strs (map (lambda (kv)
-                          (if (cdr kv)
-                              (string-append (car kv) "=" (cdr kv))
-                              (car kv)))
-                        env-alist))
-         (env-blob (pack-nul-strings env-strs))
+         (env-blob (pack-environment env-alist))
          (sb-mode (if (vector? sandbox-spec) (vector-ref sandbox-spec 0) 0))
          (sb-cwd  (if (vector? sandbox-spec) (or (vector-ref sandbox-spec 1) "") ""))
          (sb-sess (if (vector? sandbox-spec) (or (vector-ref sandbox-spec 2) "") ""))
          (sb-jobs (if (vector? sandbox-spec) (or (vector-ref sandbox-spec 3) "") ""))
          (res (make-s32vector 3 -1))
-         (rc ((foreign-lambda int "collar_proc_spawn_ex"
-                scheme-pointer int int
-                scheme-pointer int int
-                bool bool int nonnull-c-string nonnull-c-string nonnull-c-string s32vector)
-              argv-blob (string-length argv-blob) (length argv)
-              env-blob (string-length env-blob) (length env-strs)
-              merge-stderr? want-stdin? sb-mode sb-cwd sb-sess sb-jobs res)))
-    (if (= rc 0)
+         (rc (and env-blob
+                  ((foreign-lambda int "collar_proc_spawn_ex"
+                     scheme-pointer size_t size_t
+                     scheme-pointer size_t size_t
+                     bool bool int nonnull-c-string nonnull-c-string nonnull-c-string s32vector)
+                   argv-blob (string-length argv-blob) (length argv)
+                   env-blob (string-length env-blob) (length env-alist)
+                   merge-stderr? want-stdin? sb-mode sb-cwd sb-sess sb-jobs res))))
+    (if (eqv? rc 0)
         (vector (s32vector-ref res 0)
                 (s32vector-ref res 1)
                 (s32vector-ref res 2))
@@ -1571,22 +1527,18 @@ static const char *COLLAR_VERSION_fn(void) { return COLLAR_VERSION; }
 
 (define (proc-run-fg argv env-alist)
   (let* ((argv-blob (pack-nul-strings argv))
-         (env-strs (map (lambda (kv)
-                          (if (cdr kv)
-                              (string-append (car kv) "=" (cdr kv))
-                              (car kv)))
-                        env-alist))
-         (env-blob (pack-nul-strings env-strs)))
-    ((foreign-lambda int "collar_proc_run_fg"
-       scheme-pointer int int
-       scheme-pointer int int)
-     argv-blob (string-length argv-blob) (length argv)
-     env-blob (string-length env-blob) (length env-strs))))
+         (env-blob (pack-environment env-alist)))
+    (if (not env-blob) -1
+        ((foreign-lambda int "collar_proc_run_fg"
+           scheme-pointer size_t size_t
+           scheme-pointer size_t size_t)
+         argv-blob (string-length argv-blob) (length argv)
+         env-blob (string-length env-blob) (length env-alist)))))
 
 ;; Start argv with this process's terminal and return its pid at once, or #f.
 (define (proc-spawn-fg argv)
   (let* ((blob (pack-nul-strings argv))
-         (pid ((foreign-lambda int "collar_proc_spawn_fg" scheme-pointer int int)
+         (pid ((foreign-lambda int "collar_proc_spawn_fg" scheme-pointer size_t size_t)
                blob (string-length blob) (length argv))))
     (and (> pid 0) pid)))
 
@@ -1679,7 +1631,7 @@ static const char *COLLAR_VERSION_fn(void) { return COLLAR_VERSION; }
 ;; written to rc-path when it ends. Returns the pid of its process group, or #f.
 (define (proc-spawn-detached argv log-path rc-path input)
   (let* ((blob (pack-nul-strings argv))
-         (pid ((foreign-lambda int "collar_bg_spawn" scheme-pointer int int nonnull-c-string nonnull-c-string c-string)
+         (pid ((foreign-lambda int "collar_bg_spawn" scheme-pointer size_t size_t nonnull-c-string nonnull-c-string c-string)
                blob (string-length blob) (length argv) log-path rc-path input)))
     (and (> pid 1) pid)))
 
