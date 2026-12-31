@@ -9,6 +9,8 @@ cost and elapsed time.
 
 ## Use
 
+The Nix packages target Linux on `x86_64` and `aarch64`.
+
 ```sh
 nix run github:74k1/collar       # /login, then /help
 nix run github:74k1/collar -- -c # latest session here, or an empty one

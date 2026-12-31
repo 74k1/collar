@@ -51,7 +51,7 @@ stdenv.mkDerivation {
   meta = with lib; {
     description = "Minimal single-shell Scheme TUI agent harness (Freehand PoC)";
     license = licenses.isc;
-    platforms = platforms.unix;
+    platforms = platforms.linux;
     mainProgram = "collar";
   };
 }

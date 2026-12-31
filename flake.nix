@@ -14,13 +14,10 @@
         if self ? shortRev then "${baseVersion}+g${self.shortRev}"
         else if self ? dirtyShortRev then "${baseVersion}+g${self.dirtyShortRev}"
         else baseVersion;
-      systems = nixpkgs.lib.intersectLists nixpkgs.lib.systems.flakeExposed [
+      forAllSystems = nixpkgs.lib.genAttrs [
         "x86_64-linux"
         "aarch64-linux"
-        "x86_64-darwin"
-        "aarch64-darwin"
       ];
-      forAllSystems = nixpkgs.lib.genAttrs systems;
     in
     {
       packages = forAllSystems (system:
@@ -41,10 +38,8 @@
                 { ratex = null; pele-svg = null; mermaid-ascii = null; }
                 (tixpkgs.packages.${system} or { }));
           };
-          default = collar;
-        } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux rec {
           collar-voice = pkgs.callPackage ./voice { };
-          default = self.packages.${system}.collar.override (old: {
+          default = collar.override (old: {
             extraShellPackages = old.extraShellPackages ++ [ collar-voice ];
           });
         });
@@ -70,7 +65,8 @@
               nushell
               jq
               util-linux
-            ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ wl-clipboard ];
+              wl-clipboard
+            ];
             inherit (self.packages.${system}.collar-core) buildInputs;
           };
         });
