@@ -146,6 +146,10 @@
              (visible-width "⠋⠙⠹⠸") 4)
 (check-equal "slice-by-column preserves active color"
              (strip-terminal-sequences (slice-by-column "\x1b[32mabcdef\x1b[39m" 2 3 #t)) "cde")
+(check-equal "a slice keeps a trailing combining mark with its base"
+             (slice-by-column "cafe\xcc\x81!" 0 4) "cafe\xcc\x81")
+(check-equal "the next slice starts after the combining mark"
+             (slice-by-column "cafe\xcc\x81!" 4 1) "!")
 (check-equal "base64-encode RFC 4648"
              (base64-encode "hello world") "aGVsbG8gd29ybGQ=")
 (check-equal "base64url round-trip"
@@ -497,6 +501,24 @@
 (check-equal "a click, both ends on one cell, copies nothing"
              (extract-clean-selection (vector "hello") (sel-pt 0 2 #f) (sel-pt 0 2 #f))
              #f)
+
+(let ((ts (tui-state-new (load-config '()) 60 12 #f)))
+  (define (click)
+    (tui-handle-mouse! ts 0 1 0 #f)
+    (tui-handle-mouse! ts 0 1 0 #t)
+    (extract-clean-selection (ts-content-vec ts) (ts-sel-anchor ts) (ts-sel-focus ts)))
+  (cfg-copy-on-select-set! (ts-cfg ts) #f)
+  (ts-content-vec-set! ts (vector "a\x1b[31m/b-c.d\x1b[0m 日x" "e\xcc\x81x y"))
+  (check-equal "one click copies nothing" (click) #f)
+  (check-equal "two clicks on a slash copy the whole path across colours" (click) "a/b-c.d")
+  (check-equal "three clicks copy the line" (click) "a/b-c.d 日x")
+  (check-equal "the second cell of a wide character belongs to the same run"
+               (tui-word-selection ts 0 9) (cons (sel-pt 0 7) (sel-pt 0 10 #t)))
+  (check-equal "a combining mark does not split a word"
+               (tui-word-selection ts 1 1) (cons (sel-pt 1 0) (sel-pt 1 2 #t)))
+  (check-equal "a combining mark does not shift the next word"
+               (tui-word-selection ts 1 3) (cons (sel-pt 1 3) (sel-pt 1 4 #t)))
+  (check-equal "past the last cell there is no word" (tui-word-selection ts 1 4) #f))
 
 ;; CJK & blockquote-nested table
 (let* ((quoted "> | Key | Value |\n> | --- | --- |\n> | foo | bar |\n> | baz | qux |")

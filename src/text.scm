@@ -396,53 +396,39 @@
 ;; Slice `str` by terminal columns [start-col, start-col + max-cols).
 ;; Preserves active SGR before the cut and closes with \x1b[0m if styled.
 (define (slice-by-column str start-col max-cols #!optional (strict? #t))
+  (define (finish started? active acc)
+    (let ((body (string-concat-rev acc)))
+      (if (and started? (not (string=? active "")))
+          (string-append body "\x1b[0m")
+          body)))
   (if (<= max-cols 0)
       ""
       (let ((len (string-length str))
             (end-col (+ start-col max-cols)))
         (let loop ((i 0) (col 0) (active "") (started? #f) (acc '()))
-          (if (>= i len)
-              (let ((body (string-concat-rev acc)))
-                (if (and started? (not (string=? active "")))
-                    (string-append body "\x1b[0m")
-                    body))
-              (let ((esc-end (ansi-seq-end str i)))
-                (if esc-end
-                    (let ((seq (substring str i esc-end)))
-                      (if (ansi-sgr? seq)
-                          (let ((next-active (sgr-accumulate active seq)))
-                            (loop esc-end col next-active started?
-                                  (if started? (cons seq acc) acc)))
-                          (loop esc-end col active started? acc)))
-                    (receive (cp next) (utf8-decode-at str i)
-                      (let ((cw (char-wcwidth cp)))
-                        (cond
-                          ((<= (+ col cw) start-col)
-                           (loop next (+ col cw) active started? acc))
-                          ((and (= cw 0) (not started?))
-                           (loop next col active started? acc))
-                          ((>= col end-col)
-                           (let ((body (string-concat-rev acc)))
-                             (if (and started? (not (string=? active "")))
-                                 (string-append body "\x1b[0m")
-                                 body)))
-                          ((and strict? (> (+ col cw) end-col))
-                           (let ((body (string-concat-rev acc)))
-                             (if (and started? (not (string=? active "")))
-                                 (string-append body "\x1b[0m")
-                                 body)))
-                          ((< col start-col)
-                           ;; Wide char straddling start-col: emit space for right half
-                           (let ((acc1 (if (not started?)
-                                           (if (string=? active "") '() (list active))
-                                           acc)))
-                             (loop next (+ col cw) active #t (cons " " acc1))))
-                          (else
-                           (let ((acc1 (if (not started?)
-                                           (if (string=? active "") '() (list active))
-                                           acc)))
-                             (loop next (+ col cw) active #t
-                                   (cons (substring str i next) acc1))))))))))))))
+          (cond
+            ((>= i len) (finish started? active acc))
+            ((ansi-seq-end str i)
+             => (lambda (end)
+                  (let ((seq (substring str i end)))
+                    (if (ansi-sgr? seq)
+                        (loop end col (sgr-accumulate active seq) started?
+                              (if started? (cons seq acc) acc))
+                        (loop end col active started? acc)))))
+            (else
+             (receive (cp next) (utf8-decode-at str i)
+               (let* ((cw (char-wcwidth cp)) (right (+ col cw)))
+                 (cond
+                   ((or (<= right start-col) (and (zero? cw) (not started?)))
+                    (loop next right active started? acc))
+                   ;; A combining mark still belongs to the last cell in the slice.
+                   ((and (positive? cw) (or (>= col end-col) (and strict? (> right end-col))))
+                    (finish started? active acc))
+                   (else
+                    ;; Only the right half of a wide character fits at the left edge.
+                    (let ((part (if (< col start-col) " " (substring str i next)))
+                          (prefix (if (or started? (string=? active "")) acc (list active))))
+                      (loop next right active #t (cons part prefix)))))))))))))
 
 (define (truncate-to-width str width #!optional (ellipsis "…"))
   (if (<= width 0)
