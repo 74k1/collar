@@ -695,6 +695,7 @@
        (part '(("functionCall" . (("name" . "bash") ("args" . (("command" . "pwd")))))
                ("thoughtSignature" . "signature")))
        (parts (vector '(("thought" . #t) ("text" . "plan")) part)))
+  (check-true "Gemini leaves the default thinking level to Google" (not (assoc "generationConfig" req)))
   (ps-request-set! ps req)
   (ps-process-sse-line! ps (string-append "data: " (json->string
     `(("candidates" . ,(vector `(("content" . (("parts" . ,parts))))))))))
@@ -761,7 +762,10 @@
                (list (car (cfg-display-model-provider cfg))
                      (me-id (car (builtin-models-for-provider "gemini")))
                      (receive (proto url model . _) (cfg-resolve-endpoint cfg) model))
-               (make-list 3 "gemini-3.5-flash-lite")))
+               (make-list 3 "gemini-3.5-flash-lite"))
+  (check-equal "Gemini Flash Lite levels" (model-thinking-levels "gemini" "gemini-3.5-flash-lite")
+               '("default" "minimal" "low" "medium" "high"))
+  (check-equal "unknown Gemini models keep their default" (model-thinking-levels "gemini" "gemini-test") '("default")))
 
 (let ((models (catalog-parse-output "gemini" 'gemini
                 "{\"models\":[{\"name\":\"models/gemini-test\",\"displayName\":\"Test\",\"inputTokenLimit\":1048576,
@@ -1508,7 +1512,7 @@
        18933 "gemini-call" 2
        (lambda (cap)
          (let ((res (capture-cmd
-                     (list collar-bin "-p" "check" "--shell" "bash" "--provider" "gemini" "--model" "gemini-test"
+                     (list collar-bin "-p" "check" "--shell" "bash" "--provider" "gemini" "--thinking" "high"
                            "--base-url" "http://127.0.0.1:18933" "--session" (make-pathname tmp "sess-gemini"))
                      '(("GEMINI_API_KEY" . "test-key")))))
            (check-equal "Gemini completes the second turn" (car res) 0)
@@ -1517,7 +1521,10 @@
                   (req (json-parse (read-file-string (make-pathname cap "req-2.json"))))
                   (items (json-alist-ref req "contents"))
                   (answers (gemini-functions (vector-ref items 2) "functionResponse")))
-             (check-equal "Gemini endpoint" (json-alist-ref meta "path") "/models/gemini-test:streamGenerateContent?alt=sse")
+             (check-equal "Gemini endpoint" (json-alist-ref meta "path")
+                          "/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse")
+             (check-equal "Gemini keeps the thinking level after a tool call" (json-alist-ref req "generationConfig")
+                          '(("thinkingConfig" . (("thinkingLevel" . "high")))))
              (check-equal "Gemini authenticates by header" (json-alist-ref (json-alist-ref meta "headers") "x-goog-api-key") "test-key")
              (check-equal "Gemini sends the signature back with the call"
                           (json-alist-ref (vector-ref (json-alist-ref (vector-ref items 1) "parts") 0) "thoughtSignature") "YWJj")

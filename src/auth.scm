@@ -698,7 +698,7 @@
   (let* ((ov (thinking-override prov id))
          (lv (cond (ov (car ov))
                    ((and (string? default) levels (member default levels)) levels)
-                   (else (let ((l (or levels (provider-thinking-levels prov))))
+                   (else (let ((l (or levels (provider-thinking-levels prov id))))
                            (if (member "default" l) l (cons "default" l))))))
          (df (or (and ov (cdr ov) (member (cdr ov) lv) (cdr ov))
                  (and (member "default" lv) "default")
@@ -745,9 +745,11 @@
         (str-prefix? "claude-sonnet-4-6-" lo))))
 
 ;; The stops of a model no catalog describes: the values its protocol defines.
-(define (provider-thinking-levels prov)
+(define (provider-thinking-levels prov id)
   (cond
-    ((string=? prov "gemini") '())
+    ;; Google lists a thinking flag, not the levels accepted by each model.
+    ((string=? prov "gemini")
+     (if (equal? id "gemini-3.5-flash-lite") '("minimal" "low" "medium" "high") '()))
     ((or (string=? prov "anthropic") (string=? prov "claude-code"))
      '("low" "medium" "high" "xhigh" "max"))
     (else *thinking-levels*)))

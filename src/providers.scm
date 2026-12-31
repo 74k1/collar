@@ -139,6 +139,8 @@
        `(("model" . ,model)
          ("systemInstruction" . (("parts" . ,(vector `(("text" . ,system-prompt))))))
          ("contents" . ,items-vec)
+         ,@(if (string=? th "default") '()
+               `(("generationConfig" . (("thinkingConfig" . (("thinkingLevel" . ,th)))))))
          ,@(if no-tools? '() `(("tools" . ,tools)))))
       ((claude-code)
        `((model      . ,model)

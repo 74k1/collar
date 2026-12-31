@@ -1130,6 +1130,19 @@ A thinking level is the word the provider's API defines for it, and
 sends that word unchanged.
 The levels a model has are those its provider's model list declares for it.
 For a model whose list declares none, they are the values of the protocol.
+Google lists support for thinking but not the levels.
+For
+.Li gemini-3.5-flash-lite ,
+.Nm
+offers
+.Cm minimal ,
+.Cm low ,
+.Cm medium
+and
+.Cm high .
+Other Gemini models offer only
+.Cm default
+unless configured.
 The setting
 .Li thinkingLevels
 replaces the levels of a model.
