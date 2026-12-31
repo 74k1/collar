@@ -14,12 +14,13 @@
         if self ? shortRev then "${baseVersion}+g${self.shortRev}"
         else if self ? dirtyShortRev then "${baseVersion}+g${self.dirtyShortRev}"
         else baseVersion;
-      forAllSystems = nixpkgs.lib.genAttrs [
+      systems = nixpkgs.lib.intersectLists nixpkgs.lib.systems.flakeExposed [
         "x86_64-linux"
         "aarch64-linux"
         "x86_64-darwin"
         "aarch64-darwin"
       ];
+      forAllSystems = nixpkgs.lib.genAttrs systems;
     in
     {
       packages = forAllSystems (system:
@@ -33,7 +34,9 @@
             aliases = [ "cl" "lsh" ];
             systemPrompt = ./templates/collar/system.md;
             defaultMemory = ./templates/collar/memory.md;
-            extraShellPackages = [ pkgs.fq pkgs.libtexprintf pkgs.resvg ]
+            extraShellPackages = [ pkgs.fq ]
+              ++ pkgs.lib.optional (pkgs ? libtexprintf) pkgs.libtexprintf
+              ++ [ pkgs.resvg ]
               ++ builtins.attrValues (builtins.intersectAttrs
                 { ratex = null; pele-svg = null; mermaid-ascii = null; }
                 (tixpkgs.packages.${system} or { }));

@@ -6,7 +6,7 @@
   # Install: nix profile add .
   outputs = { collar, ... }:
     let
-      systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
+      systems = builtins.attrNames collar.packages;
     in
     {
       packages = collar.inputs.nixpkgs.lib.genAttrs systems (system:
