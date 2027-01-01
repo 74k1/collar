@@ -49,7 +49,7 @@ static void __attribute__((constructor)) collar_heap_reserve(void) {
     "  -c, --continue [id]      continue the latest session of this directory, or <id>\n"
     "      --resume [id]        the same; fullscreen and without an id it asks which\n"
     "  -m, --model <id>\n"
-    "      --provider <name>    anthropic | gemini | openrouter | codex | claude-code | openai | <custom>\n"
+    "      --provider <name>    anthropic | gemini | grok | openrouter | codex | claude-code | openai | <custom>\n"
     "      --thinking <level>   a level the model has; /thinking lists them\n"
     "      --base-url <url>\n"
     "      --budget <usd>       stop before dispatching a turn once session spend reaches <usd>\n"

@@ -1410,7 +1410,7 @@
         (let ((ss (tui-ensure-session! ts)))
           (session-ingest-child-costs! ss)
           (when (session-over-budget? ss) (error "Session budget reached."))
-          (when (eq? (ss-proto ss) 'codex) (session-refresh-endpoint! ss (ts-cfg ts)))
+          (session-renew-oauth! ss (ts-cfg ts))
           (let* ((proto (ss-proto ss))
                  (items (ss-items-vec ss))
                  (pending (ss-tree-pending ss))

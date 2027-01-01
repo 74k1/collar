@@ -276,7 +276,7 @@
 
 ;; Render rail editor rows + cursor screen offset.
 ;; Returns (values rendered-lines-list cursor-row-in-editor cursor-col-in-editor).
-(define (editor-render ed width busy? show-hw-cursor? #!optional (login-active? #f) (shell-mode #f) (pill-label #f) (path-at? #f) (hint #f))
+(define (editor-render ed width busy? show-hw-cursor? #!optional (login #f) (shell-mode #f) (pill-label #f) (path-at? #f) (hint #f))
   (let* ((rail-col (if busy? 'dim 'accent))
          ;; In shell mode the gutter is the mark the row will carry: ! or !!
          (prefix (cond ((eq? shell-mode 'private) (gutter 'private))
@@ -292,7 +292,11 @@
          (text (ed-text ed))
          (cur (ed-cursor ed))
          (placeholder (cond
-                        (login-active? "waiting for the browser · or paste the callback url or a key · esc cancels")
+                        ((grok-login? login)
+                         (if (gl-user login)
+                             (string-append (gl-user login) " · " *grok-verify-url* " · esc cancels")
+                             "requesting Grok code · esc cancels"))
+                        (login "waiting for the browser · or paste the callback url or a key · esc cancels")
                         ((eq? shell-mode 'private) "your shell · the model does not see this")
                         (shell-mode "your shell · the model gets the output with your next message")
                         (hint hint)
@@ -300,7 +304,7 @@
                         (busy? (string-append "enter steers · alt+enter queues · " (if *vim-keys?* "ctrl+c" "esc") " cancels"))
                         (else "")))
          (max-vis 6))
-    (if (= (string-length text) 0)
+    (if (or (grok-login? login) (= (string-length text) 0))
         (let* ((ph (truncate-to-width placeholder (max 1 (- inner 1)) "…"))
                (cursor-ch (if show-hw-cursor? " " "\x1b[7m \x1b[27m"))
                (line (string-append prefix cursor-ch (theme-fg 'dim ph))))

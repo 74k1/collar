@@ -548,7 +548,7 @@
                                   (string-append "$" (fmt-fixed cost 2)))
                                  (else #f)))
                      ;; A subscription is not billed by the token: the sum is what the API would charge
-                     (cost-str (if (and cost-str (memq (ss-proto ss) '(claude-code codex)))
+                     (cost-str (if (and cost-str (memq (ss-proto ss) '(claude-code codex grok)))
                                    (string-append cost-str " (sub)")
                                    cost-str)))
                 (append
@@ -671,7 +671,7 @@
            (editor-render (ts-editor ts) cols
                           (if btw? (and (tui-btw-stream ts) #t) (not (eq? (ts-phase ts) 'idle)))
                           (cfg-show-hardware-cursor (ts-cfg ts))
-                          (and (ts-login-session ts) #t)
+                          (ts-login-session ts)
                           (ts-shell-mode ts)
                           (lambda (ch) (tui-pill-label ts ch))
                           (let ((spans (prompt-path-spans (ed-text (ts-editor ts)))))
@@ -1244,6 +1244,11 @@
          (if *voice* (begin (voice-stop!) (ts-dirty?-set! ts #t))
              (voice-start! ts 'meter (voice-selected (ts-picker ts))))
          (tui-handle-picker-key! ts key)))
+    ((grok-login? (ts-login-session ts))
+     (when (memq key '(esc ctrl-c))
+       (login-abort! (ts-login-session ts))
+       (ts-login-session-set! ts #f)
+       (ts-dirty?-set! ts #t)))
     (*voice* (voice-key! ts key))
     (*find* (tui-find-key! ts key))
     ((eq? key 'ctrl-f) (tui-find! ts "" car))
@@ -1629,16 +1634,23 @@
           (mp-status-text-set! mp "Model catalogs refreshed.")
           (mp-status-color-set! mp 'success)
           (ts-dirty?-set! ts #t))))
-    ;; Non-blocking OAuth loopback callback listener
     (when (ts-login-session ts)
       (let* ((ls (ts-login-session ts))
-             (res (login-poll-oauth! ls)))
-        (when res
-          (when *voice* (voice-stop!))
-          (ts-login-session-set! ts #f)
-          (tui-append-item! ts (vector 'notice (cdr res) (eq? (car res) 'error)))
-          (when (eq? (car res) 'ok)
-            (tui-flash! ts (string-append "logged in · " (ls-provider ls)) 2200)))))
+             (grok? (grok-login? ls))
+             (res (if grok? (grok-poll! ls now) (login-poll-oauth! ls))))
+        (cond
+          ((not res) #f)
+          ((eq? (car res) 'open)
+           (let ((ok? (clipboard-copy! (gl-user ls))))
+             (tui-flash! ts (if ok? "Grok code copied" "could not copy the Grok code") 3500 (not ok?)))
+           (tui-open-link! ts (cdr res))
+           (ts-dirty?-set! ts #t))
+          (else
+           (when *voice* (voice-stop!))
+           (ts-login-session-set! ts #f)
+           (tui-append-item! ts (vector 'notice (cdr res) (eq? (car res) 'error)))
+           (when (eq? (car res) 'ok)
+             (tui-flash! ts (string-append "logged in · " (if grok? "grok" (ls-provider ls))) 2200))))))
     (when (and (ts-retry ts) (not (ts-stream ts)) (>= now (cdr (ts-retry ts))))
       (tui-start-llm-turn! ts))
     ;; Active LLM stream
@@ -1863,7 +1875,7 @@
                 (when *bash-completion*
                   (add-poll-fd! (vector-ref *bash-completion* 3)))
                 ;; Active OAuth callback listener fd
-                (when (ts-login-session ts)
+                (when (login-session? (ts-login-session ts))
                   (add-poll-fd! (ls-listen-fd (ts-login-session ts))))
                 ;; Background model catalog fetch fds
                 (when (ts-model-panel ts)

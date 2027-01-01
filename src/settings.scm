@@ -413,7 +413,7 @@
 ;;; Settings: Providers tab
 ;;; ---------------------------------------------------------------------------
 
-(define *builtin-providers* '("anthropic" "gemini" "openai" "openrouter" "codex" "claude-code"))
+(define *builtin-providers* '("anthropic" "gemini" "openai" "openrouter" "codex" "grok" "claude-code"))
 (define *provider-apis* '("openai-chat" "openai-responses" "anthropic"))
 
 ;; The add or edit form: #(field name api base-url key editing error), field 0..3,
@@ -463,6 +463,10 @@
                                   (else "not signed in")))
               (login "openrouter")
               "Enter signs in. /usage shows the credits")
+      (vector "grok"
+              (lambda (cfg) (if (signed-in? "grok") "signed in" "not signed in"))
+              (login "grok")
+              "Enter signs in with a Grok subscription")
       (vector "codex"
               (lambda (cfg) (if (signed-in? "codex") "signed in" "not signed in"))
               (login "codex")

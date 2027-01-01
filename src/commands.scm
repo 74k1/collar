@@ -216,7 +216,7 @@
                          (string-append (fmt-fixed tps 1) " tok/s")))
          (cost-str  (and (number? cost) (> cost 0.0)
                          (string-append "$" (fmt-fixed cost 4)
-                                        (if (memq proto '(claude-code codex)) " (sub)" ""))))
+                                        (if (memq proto '(claude-code codex grok)) " (sub)" ""))))
          (call-str  (and (> calls 0)
                          (string-append (number->string calls) (if (= calls 1) " call" " calls"))))
          (parts (filter identity
@@ -409,9 +409,7 @@
           (ts-phase-set! ts 'idle)
           (tui-run-end! ts #f #t))
         (begin
-          ;; Refresh Codex OAuth token lazily if expired before sending
-          (when (eq? (ss-proto ss) 'codex)
-            (session-refresh-endpoint! ss (ts-cfg ts)))
+          (session-renew-oauth! ss (ts-cfg ts))
           (tui-rotate-spinner! ts)
           (tui-emit-progress! ts 'indeterminate)
           (ts-turn-start-ms-set! ts (now-ms))
@@ -770,32 +768,33 @@
   (cond
     ((string=? prov "claude-code")
      (tui-run-claude-login! ts))
-    ((or (string=? prov "openrouter") (string=? prov "codex"))
+    ((member prov '("openrouter" "codex" "grok"))
      (let ((ls (handle-exceptions exn
                  (begin
                    (tui-append-item! ts (vector 'notice (string-append "Login failed to start: " (condition->message exn)) #t))
                    #f)
-                 (login-start-oauth! prov))))
+                 (if (string=? prov "grok") (grok-start!) (login-start-oauth! prov)))))
        (when ls
          (ts-login-session-set! ts ls)
-         (tui-open-link! ts (ls-auth-url ls))
-         (tui-append-item!
-          ts
-          (vector 'notice
-                  (string-append
-                   "**Login to `" prov "`**\n"
-                   (if (>= (ls-listen-fd ls) 0)
-                       (string-append "Listening on `" (ls-redirect-uri ls) "`. Open this URL in your browser:\n")
-                       (string-append "Port busy for `" (ls-redirect-uri ls) "` — open this URL and paste the final redirect URL here:\n"))
-                   "```text\n" (ls-auth-url ls) "\n```\n"
-                   (if (string=? prov "openrouter")
-                       "Waiting for OAuth callback… (or paste callback URL / `sk-or-...` API key, `Esc` to cancel)"
-                       "Waiting for OAuth callback… (or paste callback URL / code, `Esc` to cancel)"))
-                  #f))
+         (when (login-session? ls)
+           (tui-open-link! ts (ls-auth-url ls))
+           (tui-append-item!
+            ts
+            (vector 'notice
+                    (string-append
+                     "**Login to `" prov "`**\n"
+                     (if (>= (ls-listen-fd ls) 0)
+                         (string-append "Listening on `" (ls-redirect-uri ls) "`. Open this URL in your browser:\n")
+                         (string-append "Port busy for `" (ls-redirect-uri ls) "` — open this URL and paste the final redirect URL here:\n"))
+                     "```text\n" (ls-auth-url ls) "\n```\n"
+                     (if (string=? prov "openrouter")
+                         "Waiting for OAuth callback… (or paste callback URL / `sk-or-...` API key, `Esc` to cancel)"
+                         "Waiting for OAuth callback… (or paste callback URL / code, `Esc` to cancel)"))
+                    #f)))
          (tui-flash! ts (string-append "waiting for " prov " login…") 2500))))
     (else
      (tui-append-item! ts (vector 'notice
-                                  (string-append "Unknown login provider: `" prov "` (supported: `openrouter`, `claude-code`, `codex`)")
+                                  (string-append "Unknown login provider: `" prov "` (supported: `openrouter`, `claude-code`, `codex`, `grok`)")
                                   #t)))))
 
 (define (tui-open-logout-picker! ts)

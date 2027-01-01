@@ -695,9 +695,11 @@
         "")))
 
 (define *gemini-default-model* "gemini-3.5-flash-lite")
+(define *grok-default-model* "grok-4.7")
+(define *grok-base-url* "https://api.x.ai/v1")
 
 ;; Resolve active (values api-protocol base-url model api-key provider-name extra-headers).
-;; Protocols: 'gemini | 'anthropic | 'openai-chat | 'openai-responses | 'codex | 'claude-code
+;; Protocols: 'gemini | 'anthropic | 'openai-chat | 'openai-responses | 'grok | 'codex | 'claude-code
 (define (cfg-resolve-endpoint cfg)
   (cfg-ensure-secrets! cfg)
   (let* ((pname (cfg-provider cfg))
@@ -724,13 +726,14 @@
                (ork (or (cfg-secret-or-env cfg "OPENROUTER_API_KEY")
                         (and or-auth (sexp-ref or-auth 'key #f))))
                (ok (cfg-secret-or-env cfg "OPENAI_API_KEY"))
-               (has-codex? (member "codex" (auth-logged-in-providers)))
+               (logged (auth-logged-in-providers))
                (has-cc? (and (auth-get "claude-code") #t))
                (chosen (or pname
                            (cond
                              ((and ak (> (string-length ak) 0)) "anthropic")
                              (has-cc? "claude-code")
-                             (has-codex? "codex")
+                             ((member "codex" logged) "codex")
+                             ((member "grok" logged) "grok")
                              ((and ork (> (string-length ork) 0)) "openrouter")
                              ((and ok (> (string-length ok) 0)) "openai")
                              ((and gk (> (string-length gk) 0)) "gemini")
@@ -748,9 +751,12 @@
              (values 'codex
                      (or (cfg-base-url cfg) *codex-base-url*)
                      (or (cfg-model cfg) "gpt-6.3-astra")
-                     (or (auth-resolve-codex!) "")
+                     (or (auth-resolve-oauth! "codex") "")
                      "codex"
                      '()))
+            ((string=? chosen "grok")
+             (values 'grok *grok-base-url* (or (cfg-model cfg) *grok-default-model*)
+                     (or (auth-resolve-oauth! "grok") "") "grok" '()))
             ((string=? chosen "gemini")
              (values 'gemini (or (cfg-base-url cfg) "https://generativelanguage.googleapis.com/v1beta")
                      (or (cfg-model cfg) *gemini-default-model*) (or gk "") "gemini" '()))
@@ -806,6 +812,7 @@
                       (cond
                         ((string=? p "claude-code") "claude-sonnet-4-6")
                         ((string=? p "codex") "gpt-6.3-astra")
+                        ((string=? p "grok") *grok-default-model*)
                         ((string=? p "gemini") *gemini-default-model*)
                         ((string=? p "anthropic") "claude-sonnet-4-5")
                         ((string=? p "openrouter") "anthropic/claude-sonnet-4.5")
@@ -1016,7 +1023,7 @@
 
 (define (provider-image-part-name proto)
   (case proto
-    ((openai-responses codex) "an input_image part")
+    ((openai-responses codex grok) "an input_image part")
     ((gemini)                 "an inlineData part")
     ((anthropic claude-code)  "an image block")
     (else                     "an image_url part")))

@@ -78,6 +78,14 @@
 (define (auth-curl-esc s)
   (str-replace-all (str-replace-all s "\\" "\\\\") "\"" "\\\""))
 
+(define (auth-curl-result raw)
+  (let* ((marker "\n__COLLAR_STATUS__:")
+         (idx (str-last-index-of raw marker)))
+    (if idx
+        (cons (or (string->number (str-trim (substring raw (+ idx (string-length marker))))) 0)
+              (substring raw 0 idx))
+        (cons 0 raw))))
+
 ;; Synchronous short HTTP request via curl with 0600 -K config + optional body file.
 ;; Returns (cons http-status body-string).
 (define (auth-curl-sync method url headers body #!optional (timeout-s 20))
@@ -99,7 +107,7 @@
     (mkdir-p-mode! dir #o700)
     (write-file-atomic! cfg-path cfg-text #o600)
     (when body-path (write-file-atomic! body-path body #o600))
-    (let* ((argv (append (list curl-bin "-sS" "--connect-timeout" "15"
+    (let* ((argv (append (list curl-bin "-q" "-sS" "--max-filesize" (if body "65536" "16777216") "--connect-timeout" "15"
                                "--max-time" (number->string timeout-s)
                                "-X" method "-K" cfg-path)
                          (if body-path
@@ -122,14 +130,7 @@
                          ((not c)
                           (fd-close! fd)
                           (proc-reap! pid)
-                          (let* ((raw (string-concat-rev chunks))
-                                 (marker "\n__COLLAR_STATUS__:")
-                                 (idx (str-last-index-of raw marker)))
-                            (if idx
-                                (let* ((st-str (str-trim (substring raw (+ idx (string-length marker)))))
-                                       (code (or (string->number st-str) 0)))
-                                  (cons code (substring raw 0 idx)))
-                                (cons 0 raw))))
+                          (auth-curl-result (string-concat-rev chunks)))
                          ((string=? c "")
                           (if (>= (now-ms) deadline)
                               (begin (proc-kill-group! pid SIGKILL) (fd-close! fd) (proc-reap! pid)
@@ -304,7 +305,7 @@
 
 ;; The token fields of a token response. A response without a refresh token or scopes
 ;; keeps those of prev.
-(define (codex-tokens prev obj)
+(define (oauth-tokens prev obj)
   (let ((exp-in (json-alist-ref obj "expires_in" 3600))
         (old (lambda (k) (and prev (sexp-ref prev k #f)))))
     `((access  . ,(json-alist-ref obj "access_token" ""))
@@ -317,7 +318,7 @@
 (define (codex-plan-granted? rec)
   (and (member *codex-plan-scope* (string-split (sexp-ref rec 'scopes "") " ")) #t))
 
-(define (codex-token-current? rec)
+(define (oauth-token-current? rec)
   (let ((exp (sexp-ref rec 'expires 0))
         (acc (sexp-ref rec 'access #f)))
     (and (number? exp) (< (now-epoch) exp) (string? acc) (> (string-length acc) 0))))
@@ -333,15 +334,18 @@
 ;; Trade the refresh token for new tokens. Refresh tokens rotate, so collar processes
 ;; take turns: under the lock, a record another process renewed meanwhile is used as
 ;; it is. Returns the record to use, or #f when the sign-in is gone.
-(define (codex-refresh-token! cred)
+(define (oauth-refresh-token! provider cred)
   (let ((lfd (file-lock! (make-pathname (collar-state-dir) "auth.lock"))))
     (if (< lfd 0)
         cred
         (dynamic-wind
          void
          (lambda ()
-           (let ((cur (or (auth-get "codex") cred)))
-             (if (codex-token-current? cur) cur (codex-refresh-locked! cur))))
+           (let ((cur (auth-get provider)))
+             (cond ((not (and cur (sexp-ref cur 'type #f))) #f)
+                   ((oauth-token-current? cur) cur)
+                   ((string=? provider "grok") (grok-refresh-locked! cur))
+                   (else (codex-refresh-locked! cur)))))
          (lambda () (fd-close! lfd))))))
 
 (define (codex-refresh-locked! cred)
@@ -362,7 +366,7 @@
           (cond
             ((and (>= code 200) (< code 300) (json-object? obj)
                   (string? (json-alist-ref obj "access_token" #f)))
-             (let ((next (codex-record cred (codex-tokens cred obj))))
+             (let ((next (codex-record cred (oauth-tokens cred obj))))
                (auth-save! "codex" next)
                next))
             ((member (codex-error-code obj) *codex-dead-refresh-codes*)
@@ -370,11 +374,10 @@
              #f)
             (else cred))))))
 
-;; The access token for codex, renewed first if it has expired; #f when not signed in.
-(define (auth-resolve-codex!)
-  (let* ((cred (auth-get "codex"))
+(define (auth-resolve-oauth! provider)
+  (let* ((cred (auth-get provider))
          (cur (and cred (sexp-ref cred 'type #f)
-                   (if (codex-token-current? cred) cred (codex-refresh-token! cred))))
+                   (if (oauth-token-current? cred) cred (oauth-refresh-token! provider cred))))
          (acc (and cur (sexp-ref cur 'access #f))))
     (and (string? acc) (> (string-length acc) 0) acc)))
 
@@ -402,10 +405,12 @@
 
 ;; Remove the stored sign-in of provider. Returns #f, or a warning for the operator.
 (define (auth-logout! provider)
-  (if (string=? provider "codex")
-      (and (not (codex-logout!))
-           "Logged out of codex, but OpenAI did not confirm the end of the session. Disconnect collar in ChatGPT Settings.")
-      (begin (auth-delete! provider) #f)))
+  (cond
+    ((string=? provider "codex")
+     (and (not (codex-logout!))
+          "Logged out of codex, but OpenAI did not confirm the end of the session. Disconnect collar in ChatGPT Settings."))
+    ((string=? provider "grok") (grok-logout!))
+    (else (auth-delete! provider) #f)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Non-blocking OAuth PKCE login session (openrouter, codex)
@@ -426,7 +431,8 @@
   (client-id    ls-client-id))     ; codex: the client id the request named
 
 (define (login-abort! ls)
-  (when (and ls (>= (ls-listen-fd ls) 0))
+  (when (grok-login? ls) (catalog-job-abort! (gl-job ls)))
+  (when (and (login-session? ls) (>= (ls-listen-fd ls) 0))
     (fd-close! (ls-listen-fd ls))
     (ls-listen-fd-set! ls -1)))
 
@@ -560,7 +566,7 @@
                                        (host-id . ,(sexp-ref reg 'host-id ""))
                                        (subject . ,sub)
                                        ,@(if (string? email) `((email . ,email)) '()))
-                                     (codex-tokens #f obj))))
+                                     (oauth-tokens #f obj))))
               (auth-save! "codex" rec)
               (if (codex-plan-granted? rec)
                   (cons 'ok (string-append "Logged in to codex"
@@ -728,6 +734,12 @@
     ;; Google lists a thinking flag, not the levels accepted by each model.
     ((string=? prov "gemini")
      (if (equal? id "gemini-3.5-flash-lite") '("minimal" "low" "medium" "high") '()))
+    ((string=? prov "grok")
+     (cond ((member id '("grok-4.7" "grok-4.6")) '("low" "medium" "high" "xhigh"))
+           ((string=? id "grok-4.5") '("low" "medium" "high"))
+           ((string=? id "grok-4.3") '("off" "low" "medium"))
+           ((string=? id "grok-5-beta") '("low" "medium" "high" "max"))
+           (else '())))
     ((or (string=? prov "anthropic") (string=? prov "claude-code"))
      '("low" "medium" "high" "xhigh" "max"))
     (else *thinking-levels*)))
@@ -762,6 +774,9 @@
       ((str-contains? m "[1m]")    (if (claude-1m-disabled?) 200000 1000000))
       ((str-contains? m "fable-5") (if (claude-1m-disabled?) 200000 1000000))
       ((str-contains? m "deepseek-v4") 1048576)
+      ((member m '("grok-4.7" "grok-4.6" "grok-4.5")) 500000)
+      ((equal? m "grok-4.3") 1000000)
+      ((equal? m "grok-5-beta") 576000)
       ((str-contains? m "gemini")  1000000)
       ((str-contains? m "gpt-5")   400000)
       ((str-contains? m "gpt-6")   400000)
@@ -776,6 +791,7 @@
       ;; Claude Code opens the long window of an older model only for its "[1m]" name
       ((equal? prov "claude-code")
        (if (and (claude-5-model? id) (not (claude-1m-disabled?))) (price-context id) ctx))
+      ((and (equal? prov "grok") (pair? (provider-thinking-levels prov id))) ctx)
       ((member prov '("anthropic" "openai" "openai-responses" "openrouter")) (price-context id))
       (else #f))))
 
@@ -793,6 +809,7 @@
 ;; Curated fallback models for built-in/logged-in providers (instant offline display)
 (define (builtin-models-for-provider prov)
   (cond
+    ((string=? prov "grok") (list (make-model-entry prov *grok-default-model*)))
     ((string=? prov "codex")
      ;; the catalog of the signed-in account is the list; this is its stand-in until then
      (list (make-model-entry "codex" "gpt-6.3-astra" "gpt-6.3-astra")))
@@ -1029,7 +1046,7 @@
   (make-catalog-job provider kind pid fd cfg-path chunks deadline-ms done?)
   catalog-job?
   (provider    cj-provider)
-  (kind        cj-kind)        ;; 'openai | 'openrouter | 'anthropic | 'codex | 'claude-code
+  (kind        cj-kind)
   (pid         cj-pid)
   (fd          cj-fd          cj-fd-set!)
   (cfg-path    cj-cfg-path)
@@ -1050,7 +1067,7 @@
       (handle-exceptions _ #f (delete-file (cj-cfg-path cj))))
     (cj-done?-set! cj #t)))
 
-(define (catalog-spawn-curl prov kind url headers)
+(define (catalog-spawn-curl prov kind url headers #!optional body)
   (let* ((dir (collar-state-dir))
          (tag (string-append "cat-" prov "-" (number->string (sys-getpid)) "-" (number->string (now-ms))))
          (cfg-path (make-pathname dir (string-append tag ".cfg")))
@@ -1061,10 +1078,15 @@
                                            (auth-curl-esc (car kv)) ": "
                                            (auth-curl-esc (cdr kv)) "\"\n"))
                           headers)))
-         (cfg-text (string-append "url = \"" (auth-curl-esc url) "\"\n" hdr-lines)))
+         (cfg-text (string-append "url = \"" (auth-curl-esc url) "\"\n" hdr-lines
+                      (if body
+                          (string-append "data = \"" (auth-curl-esc body) "\"\n"
+                                         "max-filesize = 65536\n"
+                                         "write-out = \"\\n__COLLAR_STATUS__:%{http_code}\\n\"\n")
+                          ""))))
     (mkdir-p-mode! dir #o700)
     (write-file-atomic! cfg-path cfg-text #o600)
-    (let ((proc (proc-spawn (list curl-bin "-sS" "--connect-timeout" "8" "--max-time" "12" "-K" cfg-path)
+    (let ((proc (proc-spawn (list curl-bin "-q" "-sS" "--connect-timeout" "8" "--max-time" "12" "-K" cfg-path)
                             '() #f #f)))
       (if (not proc)
           (begin (when (file-exists? cfg-path) (delete-file cfg-path)) #f)
@@ -1150,14 +1172,17 @@
                                         "https://openrouter.ai/api/v1/models/user"
                                         `(("Authorization" . ,(string-append "Bearer " key))
                                           ("Accept" . "application/json")))))))
-    ;; Codex (auth.sexp)
-    (unless (or (hash-table-ref/default seen "codex" #f) (not (wanted? "codex")))
-      (let ((acc (auth-resolve-codex!)))
-        (when acc
-          (add-job! "codex" (catalog-spawn-curl "codex" 'codex
-                                        (string-append *codex-base-url* "/models")
-                                        `(("Authorization" . ,(string-append "Bearer " acc))
-                                          ("Accept" . "application/json")))))))
+    (for-each
+     (lambda (prov kind url)
+       (unless (or (hash-table-ref/default seen prov #f) (not (wanted? prov)))
+         (let ((acc (auth-resolve-oauth! prov)))
+           (when acc
+             (add-job! prov (catalog-spawn-curl prov kind url
+                              `(("Authorization" . ,(string-append "Bearer " acc))
+                                ("Accept" . "application/json"))))))))
+     '("codex" "grok") '(codex grok)
+     (list (string-append *codex-base-url* "/models")
+           (string-append *grok-base-url* "/language-models")))
     ;; Claude Code (auth.sexp or claude CLI on PATH)
     (unless (or (hash-table-ref/default seen "claude-code" #f) (not (wanted? "claude-code")))
       (when (or (auth-get "claude-code") (find-in-path "claude"))
@@ -1258,6 +1283,11 @@
   (let* ((off (lambda (l) (if (equal? l "none") "off" l)))
          (th
           (case kind
+            ((grok)
+             (let* ((cap (json-alist-ref row "capabilities"))
+                    (ls (json-alist-ref cap "reasoning_effort")))
+               (and (vector? ls)
+                    (cons (vector->list ls) (json-alist-ref cap "default_reasoning_effort")))))
             ((codex)
              (let ((ls (json-alist-ref row "supported_reasoning_levels" #f)))
                (and (vector? ls)

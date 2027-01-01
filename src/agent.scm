@@ -331,8 +331,14 @@
   (case proto
     ((gemini)                 'gemini)
     ((anthropic claude-code)  'anthropic)
-    ((openai-responses codex) 'responses)
+    ((openai-responses codex grok) 'responses)
     (else                     'chat)))
+
+;; Grok uses Responses, but its encrypted reasoning belongs only to xAI.
+(define (transcript-conversion? from to)
+  (and (not (eq? from to))
+       (or (eq? from 'grok) (eq? to 'grok)
+           (not (eq? (proto-schema-family from) (proto-schema-family to))))))
 
 ;; The transcript in the form of another API: what was said, the commands and what they
 ;; printed. Thinking stays behind. A call gets a new ID, because an API can
@@ -562,7 +568,11 @@
             (let ((it (vector-ref items i)))
               (loop (- i 1) (cons (if (vector-ref keep i) it (visit it)) out))))))))
 
-;; Refresh session endpoint/auth/thinking from cfg (e.g. after /models, /thinking, or Codex refresh).
+(define (session-renew-oauth! ss cfg)
+  (when (and (member (ss-provider ss) '("codex" "grok"))
+             (not (assoc (ss-provider ss) (cfg-providers cfg))))
+    (ss-api-key-set! ss (or (auth-resolve-oauth! (ss-provider ss)) ""))))
+
 (define (session-refresh-endpoint! ss cfg)
   (receive (proto base-url model api-key provider extra-hdrs) (cfg-resolve-endpoint cfg)
     (session-set-endpoint! ss cfg proto base-url model api-key provider extra-hdrs)))
@@ -573,7 +583,7 @@
                             (equal? (ss-provider ss) provider)
                             (equal? (ss-model ss) model))))
          (items (ss-items-vec ss))
-         (convert? (not (eq? (proto-schema-family old-proto) (proto-schema-family proto))))
+         (convert? (transcript-conversion? old-proto proto))
          (sent (if (and switch? (not (ss-tree-pending ss)) (zero? (vector-length (ss-prev-items-vec ss))))
                    (handoff-items (ss-dir ss) items) items)))
     (when switch? (session-ensure-tree! ss))
@@ -634,7 +644,7 @@
                            (and (string? role)
                                 (or (string=? role "user") (string=? role "assistant"))
                                 (assoc "content" it))))
-                        ((openai-responses codex)
+                        ((openai-responses codex grok)
                          (or (string? (json-alist-ref it "type" #f))
                              (string? (json-alist-ref it "role" #f))))
                         (else
@@ -1111,7 +1121,7 @@
 
 ;; images: ((media-type . base64) ...), carried in the provider's own form.
 (define (user-item proto text images)
-  (let* ((responses? (memq proto '(openai-responses codex)))
+  (let* ((responses? (memq proto '(openai-responses codex grok)))
          (content (cond ((or (eq? proto 'gemini) (pair? images)) (user-content-with-images proto text images))
                         (responses? (vector `(("type" . "input_text") ("text" . ,text))))
                         (else text)))
@@ -1181,7 +1191,7 @@
                   tool-calls))))
        (list `(("role" . "assistant")
                ("content" . ,(if (null? blocks) "" (list->vector blocks)))))))
-    ((openai-responses codex)
+    ((openai-responses codex grok)
      (append
       thinking-blocks
       (if (and (> (string-length text) 0)
@@ -1506,6 +1516,7 @@
         (model-used! (ss-provider ss) (ss-model ss))
         (session-append-user! ss prompt)
         (let turn-loop ((reverted-once? #f))
+          (session-renew-oauth! ss cfg)
           (check-stop!)
           (session-ingest-child-costs! ss)
           (session-ingest-name! ss)

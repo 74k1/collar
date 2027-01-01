@@ -101,7 +101,7 @@
                        ("source" . (("type" . "base64") ("media_type" . ,(car im)) ("data" . ,(cdr im))))))
                    images)
               (list `(("type" . "text") ("text" . ,text)))))
-     ((openai-responses codex)
+     ((openai-responses codex grok)
       (cons `(("type" . "input_text") ("text" . ,text))
             (map (lambda (im) `(("type" . "input_image") ("image_url" . ,(data-url im)))) images)))
      (else

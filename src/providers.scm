@@ -43,7 +43,7 @@
       ((codex)
        (if (str-suffix? "/responses" b) b
            (string-append b "/responses")))
-      ((openai-responses)
+      ((openai-responses grok)
        (if (str-suffix? "/responses" b) b
            (if (str-suffix? "/v1" b)
                (string-append b "/responses")
@@ -82,7 +82,7 @@
        `(("name" . ,shell-name)
          ("description" . ,desc)
          ("inputSchema" . ,schema)))
-      ((openai-responses)
+      ((openai-responses grok)
        `(("type" . "function")
          ("name" . ,shell-name)
          ("description" . ,desc)
@@ -185,7 +185,7 @@
           (if eff
               `(("reasoning" . (("effort" . ,eff) ("summary" . "auto"))))
               '()))))
-      ((openai-responses)
+      ((openai-responses grok)
        (let ((eff (thinking-effort th)))
          (append
           `(("model" . ,model)
@@ -347,7 +347,7 @@
 
 ;; Write the message array last so the file and the request share the encoded items.
 (define (prov-write-request! path proto req)
-  (let* ((key (case proto ((codex openai-responses) "input") ((gemini) "contents") (else "messages")))
+  (let* ((key (case proto ((codex openai-responses grok) "input") ((gemini) "contents") (else "messages")))
          (field (assoc key req))
          (messages (cdr field))
          (system? (not (memq proto '(anthropic gemini))))
@@ -392,6 +392,8 @@
 (define (prov-start-stream! proto base-url api-key req-obj work-dir
                             #!key (on-text #f) (on-thinking #f) (extra-headers '()) (idle-s 300)
                                   (on-continue #f))
+  (when (and (eq? proto 'grok) (string=? api-key ""))
+    (error "Not signed in to Grok. Run /login grok."))
   (prices-refresh!)
   (mkdir-p-mode! work-dir #o700)
   (if (eq? proto 'claude-code)
@@ -802,7 +804,7 @@
                    (case (ps-proto ps)
                      ((gemini)                 (ps-handle-gemini-json! ps obj))
                      ((anthropic)              (ps-handle-anthropic-json! ps obj))
-                     ((openai-responses codex) (ps-handle-openai-responses-json! ps obj))
+                     ((openai-responses codex grok) (ps-handle-openai-responses-json! ps obj))
                      (else                     (ps-handle-openai-chat-json! ps obj)))
                    (ps-note-error! ps obj))))))
           (else
@@ -836,7 +838,7 @@
                       (ps-ensure-tool-block! ps i (json-alist-ref b "id" "") (json-alist-ref b "name" ""))
                       (ps-append-tool-args! ps i (json->string (json-alist-ref b "input" '()))))))))
              (ps-apply-anthropic-usage! ps u)))
-          ((openai-responses codex)
+          ((openai-responses codex grok)
            (ps-finish-responses! ps obj (json-alist-ref obj "status" #f))
            (let ((output (json-alist-ref obj "output" #())))
              (when (vector? output)

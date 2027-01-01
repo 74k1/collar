@@ -175,6 +175,7 @@ only with the provider it was given for.
 One of
 .Cm anthropic ,
 .Cm gemini ,
+.Cm grok ,
 .Cm openrouter ,
 .Cm openai ,
 .Cm codex ,
@@ -189,6 +190,17 @@ Use the model name without the
 prefix. The default is
 .Li gemini-3.5-flash-lite .
 The transcript keeps signed parts in order, including signatures on shell calls.
+The
+.Cm grok
+provider uses a Grok subscription through the xAI Responses API
+.Pq Li /login grok .
+The default model is
+.Li grok-4.7 .
+The endpoint is fixed at
+.Li https://api.x.ai/v1
+so that
+.Fl -base-url
+cannot redirect the subscription token.
 The
 .Cm claude-code
 provider uses a Claude subscription through the
@@ -617,7 +629,8 @@ mouse just did, and go away by themselves.
 The last line shows the directory, session name, turn count, context size, cost, running jobs, model and
 thinking level.
 With the
-.Cm claude-code
+.Cm claude-code ,
+.Cm grok ,
 and
 .Cm codex
 providers the cost is followed by
@@ -894,13 +907,22 @@ Open the
 tab of
 .Cm /settings .
 With a provider name, sign in directly.
-For OpenRouter and Codex,
+For Grok,
+.Nm
+copies the code to the clipboard and shows it in the prompt.
+Paste it at
+.Lk https://accounts.x.ai/oauth2/device .
+Press Esc to cancel.
+For Grok, OpenRouter and Codex,
 .Nm
 shows the sign-in URL.
 On a local desktop it also tries to open the URL with
 .Xr xdg-open 1 .
 .It /logout Op Ar provider
 Sign out.
+For Grok,
+.Nm
+asks xAI to revoke the refresh token and removes the local credentials.
 .It /resume Op Ar id
 Open another session.
 Without an id, press Tab to switch between
@@ -1246,7 +1268,7 @@ again.
 An image may be 5 MB at most.
 If the model list says the current model reads no images, a row under the images
 says so, also after a model switch.
-Anthropic, OpenRouter and codex say which models read images; OpenAI's model
+Anthropic, Grok, OpenRouter and codex say which models read images; OpenAI's model
 list and the servers that copy it do not, and get no row.
 .Ss Pastes
 Ten lines or a thousand characters pasted at once stand in the prompt as one
@@ -1640,6 +1662,8 @@ does not remove.
 .It Pa ~/.local/state/collar/auth.lock
 Locked while a
 .Cm codex
+or
+.Cm grok
 token is renewed, so that two processes never use one refresh token.
 .It Pa ~/.local/state/collar/models-used.sexp
 When each model was last used, and the thinking level last chosen for it.

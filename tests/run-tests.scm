@@ -702,7 +702,7 @@
                         (else (json-alist-ref t0 "name" "")))))
           (check-equal (format "tool name ~A/~A" proto sh) tname sh))))
     '("bash" "nu")))
- '(gemini anthropic openai-chat openai-responses codex claude-code))
+ '(gemini anthropic openai-chat openai-responses codex grok claude-code))
 
 (let* ((ps (make-prov-stream 'gemini -1 -1 #f #f -1 '() "" '() '() '() '() 200 #f 0 0 0 #f #f #f))
        (req (prov-build-request 'gemini "gemini-test" "sys" #() "bash"))
@@ -1193,14 +1193,66 @@
   (auth-save! "codex" '((type . "oauth") (client-id . "oaiapp_1") (host-id . "urn:uuid:x")
                         (access . "tok-abc") (refresh . "ref-xyz") (expires . 9999999999)))
   (check-equal "auth-get openrouter key" (sexp-ref (auth-get "openrouter") 'key #f) "sk-or-test-key")
-  (check-equal "auth-resolve-codex! access token" (auth-resolve-codex!) "tok-abc")
+  (check-equal "Codex access token" (auth-resolve-oauth! "codex") "tok-abc")
   (auth-save! "codex" (codex-record (auth-get "codex")))
   (check-true "a codex registration without tokens is no sign-in"
-              (and (not (auth-resolve-codex!))
+              (and (not (auth-resolve-oauth! "codex"))
                    (not (member "codex" (auth-logged-in-providers)))
                    (equal? (sexp-ref (auth-get "codex") 'client-id #f) "oaiapp_1")))
   (auth-delete! "openrouter")
   (check-equal "auth-delete! removes provider" (auth-get "openrouter") #f)
+  (let* ((ls (make-grok-login #f #f #f 0 0 0))
+         (device '(("device_code" . "private") ("user_code" . "ABCD") ("expires_in" . 1800))))
+    (check-true "Grok rejects another verification site"
+                (not (grok-device! ls (cons '("verification_uri" . "https://example.org") device) 0)))
+    (check-equal "Grok displays the user code, not the polling credential"
+                 (begin (grok-device! ls (cons (cons "verification_uri" *grok-verify-url*) device) 0)
+                        (gl-user ls)) "ABCD")
+    (check-equal "a pending device request waits"
+                 (grok-response! ls '(400 . "{\"error\":\"authorization_pending\"}") 10) #f)
+    (grok-response! ls '(400 . "{\"error\":\"slow_down\"}") 20)
+    (check-equal "slow_down adds five seconds" (gl-interval ls) 10000)
+    (check-equal "a device code expires without another request" (car (grok-poll! ls 1800000)) 'error)
+    (check-equal "a malformed token cannot become a header"
+                 (grok-record #f '(("access_token" . "a\nb") ("refresh_token" . "r"))) #f))
+  (let ((curl (make-pathname tmp "grok-curl")))
+    (write-file-atomic! curl #<<SH
+#!/bin/sh
+set -eu
+while [ "$1" != -K ]; do shift; done
+case $(cat "$2") in
+  */device/code*) echo '{"verification_uri":"https://accounts.x.ai/oauth2/device","device_code":"private","user_code":"ABCD","expires_in":300}' ;;
+  *device_code=private*) echo '{"access_token":"old","refresh_token":"refresh"}' ;;
+  */token*) grep -q 'refresh_token=refresh' "${4#@}"; echo '{"access_token":"new"}' ;;
+  */revoke*) grep -q 'token=refresh' "${4#@}"; echo ;;
+  *) exit 1 ;;
+esac
+echo '__COLLAR_STATUS__:200'
+SH
+      #o700)
+    (set-environment-variable! "COLLAR_CURL" curl)
+    (let ((ls (grok-start!)))
+      (define (poll now)
+        (let wait ((n 200))
+          (or (grok-poll! ls now) (and (> n 0) (begin (sleep-ms 5) (wait (- n 1)))))))
+      (check-equal "Grok opens the device page" (poll 0) (cons 'open *grok-verify-url*))
+      (check-equal "Grok respects the polling interval" (begin (grok-poll! ls 4999) (gl-job ls)) #f)
+      (check-equal "Grok exchanges the device code" (car (poll 5000)) 'ok))
+    (receive (proto url model key provider headers) (cfg-resolve-endpoint (load-config '("--provider" "grok")))
+      (check-equal "Grok subscription endpoint" (list (prov-endpoint-url proto url) model key)
+                   '("https://api.x.ai/v1/responses" "grok-4.7" "old")))
+    (auth-save! "grok" (cons '(expires . 0) (auth-get "grok")))
+    (check-equal "Grok refreshes an expired token" (auth-resolve-oauth! "grok") "new")
+    (check-equal "Grok retains and revokes the previous refresh token" (auth-logout! "grok") #f)
+    (check-equal "Grok logout removes the credential" (auth-get "grok") #f)
+    (unset-environment-variable! "COLLAR_CURL"))
+  (check-equal "Grok uses the levels and default from xAI"
+               (let ((m (car (catalog-parse-output "grok" 'grok
+                               "{\"data\":[{\"id\":\"grok-test\",\"capabilities\":{\"reasoning_effort\":[\"none\",\"high\"],\"default_reasoning_effort\":\"high\"}}]}"))))
+                 (list (me-levels m) (me-default-level m)))
+               '(("off" "high") "high"))
+  (check-equal "Grok reasoning does not cross Responses providers"
+               (map transcript-conversion? '(grok grok codex) '(grok codex grok)) '(#f #t #t))
   (save-user-defaults! "codex" "gpt-5.3-codex")
   (let ((defs (user-saved-defaults)))
     (check-equal "saved default provider" (vector-ref defs 0) "codex")
@@ -5197,7 +5249,7 @@
                               (tool-result-items proto `((,a . "x\n[exit 1]") (,b . "/tmp\n[timed out after 2s; exit 1]"))
                                                  "\n[harness] turn 1" (car msg))
                               (assistant-items proto "Done." '() '()))))))
-           (protos '(gemini anthropic openai-responses codex openai-chat)))
+           (protos '(gemini anthropic openai-responses codex grok openai-chat)))
       (for-each
        (lambda (from)
          (for-each

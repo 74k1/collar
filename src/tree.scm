@@ -445,8 +445,7 @@
          (let ((adapted
                 (if (and target
                          (> (vector-length items) 0)
-                         (not (eq? (proto-schema-family (tn-proto target))
-                                   (proto-schema-family (ss-proto ss)))))
+                         (transcript-conversion? (tn-proto target) (ss-proto ss)))
                     (transcript-convert (ss-proto ss) items)
                     items)))
            (ss-items-vec-set! ss adapted)
@@ -508,8 +507,7 @@
          (items (if (= target-id 0) #() (and target (tree-reconstruct-items nodes target-id)))))
     (and chain items
          (let* ((adapted (if (and target (> (vector-length items) 0)
-                                  (not (eq? (proto-schema-family (tn-proto target))
-                                            (proto-schema-family (ss-proto ss)))))
+                                  (transcript-conversion? (tn-proto target) (ss-proto ss)))
                              (transcript-convert (ss-proto ss) items)
                              items))
                 (moved? (or (ss-moved? ss) (not (= target-id (ss-tree-head ss)))))

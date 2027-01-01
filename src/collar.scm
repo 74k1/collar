@@ -2,6 +2,7 @@
 (include "text.scm")
 (include "config.scm")
 (include "auth.scm")
+(include "grok.scm")
 (include "prices.scm")
 (include "spinners.scm")
 (include "render.scm")
