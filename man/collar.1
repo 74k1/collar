@@ -1573,6 +1573,15 @@ names an optional read-only instructions file, read when a session starts
 .Pa memory.md
 and
 .Pa AGENTS.md .
+In the system prompt file, put instructions for interactive sessions between
+.Li <!-- if:interactive -->
+and
+.Li <!-- endif -->
+on separate lines.
+An optional
+.Li <!-- else -->
+starts the section for noninteractive sessions.
+A resumed session keeps the text selected at its first model turn.
 .It Pa ~/.config/collar/AGENTS.md
 Personal instructions, followed by project instructions from
 .Pa AGENTS.md

@@ -5974,6 +5974,14 @@
                       (and (file-exists? mem) (str-contains? p "Keep me."))))
         ;; system-prompt: read-only operator instructions, ordered before memory.md
         (let ((sys-f (make-pathname tmp "sys-prompt.md")))
+          (write-file-atomic! sys-f "Shared.\n<!-- if:interactive -->\nChat.\n<!-- else -->\nPipe.\n<!-- endif -->\n" #o600)
+          (cfg-system-prompt-set! cfg sys-f)
+          (check-true "interactive sessions include only the chat branch"
+                      (str-prefix? "\n\nShared.\nChat.\n\n"
+                                   (session-prompt-files! (session-create! cfg #t) cfg)))
+          (check-true "headless sessions include only the pipe branch"
+                      (str-prefix? "\n\nShared.\nPipe.\n\n"
+                                   (session-prompt-files! (session-create! cfg #f) cfg)))
           (write-file-atomic! sys-f "# Engineering\n\nCheck every syscall.\n" #o444)
           (check-equal "config-problems accepts system-prompt key"
                        (config-problems `(collar-config-v1 (system-prompt . ,sys-f)))

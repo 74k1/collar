@@ -679,7 +679,8 @@
 (define (session-prompt-files! ss cfg)
   (let ((path (make-pathname (ss-dir ss) "prompt.md")))
     (or (read-file-string path)
-        (let ((text (load-prompt-files (cfg-default-memory cfg) (cfg-system-prompt cfg))))
+        (let ((text (load-prompt-files (cfg-default-memory cfg) (cfg-system-prompt cfg)
+                                       (ss-interactive? ss))))
           (write-file-atomic! path text #o600)
           text))))
 

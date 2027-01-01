@@ -896,11 +896,8 @@
 (define (nixos-host?)
   (file-exists? "/etc/NIXOS"))
 
-;; Evaluate optional single-line host markers inside a default-memory seed:
-;;   <!-- if:nixos -->  /  <!-- if:not-nixos -->  /  <!-- else -->  /  <!-- endif -->
-;; Seeds without markers pass through unchanged.
-(define (filter-memory-seed text nixos?)
-  (if (not (str-contains? text "<!--"))
+(define (filter-prompt-blocks text conditions)
+  (if (not (any (lambda (entry) (str-contains? text (car entry))) conditions))
       text
       (let loop ((ls (str-split-lines text)) (state 'always) (keep? #t) (acc '()))
         (if (null? ls)
@@ -921,10 +918,8 @@
             (let* ((line (car ls))
                    (trimmed (str-trim line)))
               (cond
-                ((string=? trimmed "<!-- if:nixos -->")
-                 (loop (cdr ls) 'cond nixos? acc))
-                ((string=? trimmed "<!-- if:not-nixos -->")
-                 (loop (cdr ls) 'cond (not nixos?) acc))
+                ((assoc trimmed conditions)
+                 => (lambda (entry) (loop (cdr ls) 'cond (cdr entry) acc)))
                 ((and (eq? state 'cond) (string=? trimmed "<!-- else -->"))
                  (loop (cdr ls) 'else (not keep?) acc))
                 ((and (not (eq? state 'always)) (string=? trimmed "<!-- endif -->"))
@@ -933,6 +928,10 @@
                  (loop (cdr ls) state keep? (cons line acc)))
                 (else
                  (loop (cdr ls) state keep? acc))))))))
+
+(define (filter-memory-seed text nixos?)
+  (filter-prompt-blocks text `(("<!-- if:nixos -->" . ,nixos?)
+                               ("<!-- if:not-nixos -->" . ,(not nixos?)))))
 
 ;; One-shot lazy seed: if memory.md does not exist yet and a seed file is configured,
 ;; filter optional host markers and create memory.md atomically (0600, O_CREAT|O_EXCL).
@@ -954,16 +953,17 @@
 
 (define *system-prompt-cap* 32768)
 
-(define (load-system-prompt-section path)
+(define (load-system-prompt-section path interactive?)
   (if (or (not path) (not (string? path)) (= (string-length path) 0))
       ""
       (let ((raw (handle-exceptions _ #f (file-head-regular path (+ *system-prompt-cap* 1)))))
-        (if (or (not raw) (= (string-length (str-trim raw)) 0))
+        (if (or (not raw) (string=? (str-trim raw) ""))
             ""
-            (let ((body (if (> (string-length raw) *system-prompt-cap*)
-                            (string-append (utf8-truncate-prefix raw *system-prompt-cap*) "\n[truncated]")
-                            (str-trim-right raw))))
-              (string-append "\n\n" body))))))
+            (let* ((body (if (> (string-length raw) *system-prompt-cap*)
+                             (string-append (utf8-truncate-prefix raw *system-prompt-cap*) "\n[truncated]")
+                             raw))
+                   (text (filter-prompt-blocks body `(("<!-- if:interactive -->" . ,interactive?)))))
+              (if (string=? text "") "" (string-append "\n\n" (str-trim-right text))))))))
 
 (define (load-memory-md-section)
   (if (memory-disabled?)
@@ -1001,10 +1001,10 @@
 
 ;; What your files and the environment add to the prompt. The environment changes most often,
 ;; so it is last: a provider can reuse only what comes before a change.
-(define (load-prompt-files seed-path sys-path)
+(define (load-prompt-files seed-path sys-path #!optional (interactive? #f))
   (when seed-path (seed-memory-if-missing! seed-path))
   (let* ((cwd (current-directory)) (root (vcs-root (vcs-detect cwd))))
-    (string-append (load-system-prompt-section sys-path)
+    (string-append (load-system-prompt-section sys-path interactive?)
                    (load-memory-md-section)
                    (load-project-index root)
                    (load-agents-md-section cwd)
@@ -1036,7 +1036,7 @@
            (string-append
             "Your persistent memory across sessions is " (collar-memory-path)
             ". You can edit it; changes take effect in the next session. Leave it as it is unless a later session would go wrong without something you learned in this one. If you do edit it, read it again first, because other sessions edit it too, and keep it under 12 KB: every prompt carries the whole file.\n"))
-       "\nAfter each turn the framework appends one line with the turn number, last reported context size, tokens and cost so far, elapsed time, and background job status. `collar --help` lists local commands (`bg`, `jobs`, `kill`, etc.).\n"
+       "\nAfter each turn the framework appends one line with the turn number, current context size, tokens and cost so far, elapsed time, and background job status. `collar --help` lists local commands (`bg`, `jobs`, `kill`, etc.).\n"
        (if (find-in-path "websearch")
            "Web search: `websearch \"query\"` returns titles, URLs and snippets.\n"
            "")
