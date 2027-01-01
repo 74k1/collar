@@ -1392,10 +1392,15 @@
 ;; /btw is a side conversation above the prompt. While it is open, what you send goes to it.
 ;; The model gets the main conversation as it is at that moment, up to the last complete
 ;; exchange, and then the side conversation, which is kept nowhere.
-;; The panel: #(stream origin exchanges top follow?), the last exchange first.
+;; The panel: #(stream origin exchanges top follow? total-rows), the last exchange first.
 ;; An exchange: #(shown-question question images answer error?).
 (define (tui-btw-stream ts)
   (let ((p (ts-btw-panel ts))) (and p (vector-ref p 0))))
+
+(define (tui-btw-open! ts)
+  (unless (ts-btw-panel ts)
+    (ts-btw-panel-set! ts (vector #f #f '() 0 #t 0))
+    (ts-dirty?-set! ts #t)))
 
 (define (tui-btw-ask! ts question)
   (if (tui-btw-stream ts)
@@ -1429,7 +1434,7 @@
                                          extra-headers: (ss-extra-headers ss) idle-s: (cfg-idle-s (ts-cfg ts))
                                          on-text: (lambda (d) (ts-dirty?-set! ts #t)))))
             (ts-btw-panel-set! ts (vector ps (list (ss-provider ss) (ss-model ss) (ss-thinking ss))
-                                          (cons exchange earlier) 0 #t))
+                                          (cons exchange earlier) 0 #t 0))
             (ts-dirty?-set! ts #t))))))
 
 (define (tui-pump-btw! ts)
@@ -1450,13 +1455,14 @@
 (define (tui-btw-close! ts)
   (when (tui-btw-stream ts) (prov-abort! (tui-btw-stream ts)))
   (ts-btw-panel-set! ts #f)
+  (ts-sb-drag?-set! ts #f)
   (ts-dirty?-set! ts #t))
 
 ;; Esc stops the answer and keeps what there is of it. With no answer to stop it closes /btw.
 (define (tui-btw-esc! ts)
   (let* ((p (ts-btw-panel ts)) (ps (vector-ref p 0)) (exchanges (vector-ref p 2))
          (text (if ps (string-concat-rev (ps-text-acc ps)) ""))
-         (left (if (string=? (str-trim text) "") (cdr exchanges) exchanges)))
+         (left (if (and ps (string=? (str-trim text) "")) (cdr exchanges) exchanges)))
     (if (or (not ps) (null? left))
         (tui-btw-close! ts)
         (begin
@@ -1475,25 +1481,39 @@
 (define (btw-page-size rows)
   (max 1 (- (quotient rows 2) 2)))
 
-;; The rows above the prompt, drawn as the transcript draws them.
+;; The rows above the prompt, drawn as the transcript draws them, with a scroll bar at the
+;; right edge when they do not all fit.
 (define (btw-rows ts width rows)
   (let* ((p (ts-btw-panel ts)) (ps (vector-ref p 0)) (exchanges (vector-ref p 2)) (page (btw-page-size rows))
-         (body (cdr (append-map
+         (text-w (- width 1))
+         (body (drop (append-map
                      (lambda (x)
                        (let ((text (strip-terminal-sequences
                                     (if (and ps (eq? x (car exchanges))) (string-concat-rev (ps-text-acc ps)) (vector-ref x 3)))))
-                         (append (render-user-item (vector-ref x 0) #f width)
+                         (append (render-user-item (vector-ref x 0) #f text-w)
                                  (cond ((string=? text "") '())
-                                       ((vector-ref x 4) (render-notice-item text #t width))
-                                       (else (receive (rs _) (markdown-rows text width (gutter-width) #f)
+                                       ((vector-ref x 4) (render-notice-item text #t text-w))
+                                       (else (receive (rs _) (markdown-rows text text-w (gutter-width) #f)
                                                (cons "" (drop-blank-tail rs))))))))
-                     (reverse exchanges))))
+                     (reverse exchanges))
+                     1))
          (limit (max 0 (- (length body) page)))
-         (top (if (vector-ref p 4) limit (min (vector-ref p 3) limit))))
+         (top (if (vector-ref p 4) limit (min (vector-ref p 3) limit)))
+         (sb (tui-scrollbar-geom (length body) page top))
+         (shown (take (drop body top) page)))
     (vector-set! p 3 top)
     (vector-set! p 4 (= top limit))
+    (vector-set! p 5 (length body))
     (append (list (string-append (if ps (tui-spinner-mark ts) (gutter-pad)) (theme-fg 'muted "/btw")))
-            (take (drop body top) page)
+            (if sb
+                (let loop ((ls shown) (r 0))
+                  (if (null? ls)
+                      '()
+                      (let ((line (truncate-to-width (car ls) text-w "")))
+                        (cons (string-append line (make-string (max 0 (- text-w (visible-width line))) #\space)
+                                             (tui-scrollbar-cell ts 'btw sb r))
+                              (loop (cdr ls) (+ r 1))))))
+                shown)
             (list ""))))
 
 ;; The keys that are not the prompt's while /btw is open. #f for one that is.

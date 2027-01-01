@@ -76,6 +76,11 @@
     ((dotted)   (theme-fg 'dim (str-repeat "┄" (max 1 width))))
     (else       "")))
 
+(define (rows-on-bg lines width bg)
+  (map (lambda (l)
+         (string-append (apply-row-bg l bg) (make-string (max 0 (- width (visible-width l))) #\space) "\x1b[49m"))
+       lines))
+
 (define (wrap-panel-chrome lines width)
   (case *panel-style*
     ((hairline)
@@ -84,13 +89,7 @@
      (cons (theme-fg 'dim (str-repeat "┄" (max 1 width))) lines))
     ((recessed)
      (let ((bg (theme-panel-bg-code)))
-       (if (string=? bg "")
-           lines
-           (map (lambda (l)
-                  (let* ((lw (visible-width l))
-                         (pad (make-string (max 0 (- width lw)) #\space)))
-                    (string-append (apply-row-bg l bg) pad "\x1b[49m")))
-                lines))))
+       (if (string=? bg "") lines (rows-on-bg lines width bg))))
     (else lines)))
 
 ;; Item forms:

@@ -133,7 +133,7 @@
   (choice-prompt      ts-choice-prompt      ts-choice-prompt-set!)  ;; #f | #(title rows index on-done)
   (held-model         ts-held-model         ts-held-model-set!)     ;; #f | (prov id thinking save?) chosen during a turn
   (usage-panel        ts-usage-panel        ts-usage-panel-set!)    ;; #f | (#(provider job rows) ...) while /usage is open
-  (btw-panel          ts-btw-panel          ts-btw-panel-set!)     ;; #f | #(stream question origin scroll answer)
+  (btw-panel          ts-btw-panel          ts-btw-panel-set!)     ;; #f | #(stream origin exchanges top follow? total-rows)
   (user-job           ts-user-job           ts-user-job-set!)       ;; #f | #(sj tool-item queue): your ! or !! command
   (retry              ts-retry              ts-retry-set!)          ;; #f | (retries . due-ms)
   (outcome            ts-outcome            ts-outcome-set!))       ;; #f | done | stopped | failed: the last run, until a key or focus
@@ -601,6 +601,18 @@
                             (inexact->exact (round (* max-off (/ scroll-top max-st)))))))
         (vector thumb-top thumb-h max-st))))
 
+;; Row `r` of the scroll bar `bar`: transcript or btw.
+(define (tui-scrollbar-cell ts bar sb r)
+  (if (and (>= r (vector-ref sb 0)) (< r (+ (vector-ref sb 0) (vector-ref sb 1))))
+      (theme-fg (if (or (eq? (ts-sb-drag? ts) bar) (eq? (ts-sb-hover? ts) bar)) 'accent 'dim) "┃")
+      (theme-fg 'bg-dim "│")))
+
+;; Is /btw what the dock shows? Other panels stand in its place while they are open.
+(define (tui-btw-shown? ts)
+  (and (ts-btw-panel ts)
+       (not (or (tui-any-panel-open? ts) (ts-askpass ts) (ts-secret ts) (ts-egress-gate ts) *find*
+                (and *voice* (eq? (vs-mode *voice*) 'record))))))
+
 (define (tui-render-dock ts cols rows now)
   (cond
     ((or (ts-askpass ts) (ts-secret ts))
@@ -667,9 +679,15 @@
                           (cond ((not btw?) #f)
                                 ((tui-btw-stream ts) "↑↓ scroll · esc stops")
                                 (else "enter asks /btw · ↑↓ scroll · esc closes")))
-         (let* ((sep (dock-separator-row cols))
+         (let* ((sep (if (and btw? (not (eq? *panel-style* 'dotted)))
+                         (theme-fg 'dim (str-repeat "─" cols))
+                         (dock-separator-row cols)))
                 (body (append qrows crows ed-lines))
-                (styled (if (eq? *panel-style* 'recessed) (wrap-panel-chrome body cols) body)))
+                (styled (cond ((eq? *panel-style* 'recessed) (wrap-panel-chrome body cols))
+                              ;; on the theme's own background /btw is a raised surface
+                              ((and btw? (not (string=? (theme-screen-bg-code) "")))
+                               (rows-on-bg body cols (rgb-bg-code (mix-rgb (palette-rgb 'bg) (palette-rgb 'text) 0.07))))
+                              (else body))))
            (values (cons sep styled)
                    (and cur-r (+ 1 (length qrows) (length crows) cur-r))
                    cur-c)))))))
@@ -720,7 +738,10 @@
           (when (>= (ts-scroll-top ts) max-st) (ts-follow-end?-set! ts #t))))
     (let* ((st (ts-scroll-top ts))
            (sb (tui-scrollbar-geom tot vp-h st))
-           (screen (make-vector rows "")))
+           (screen (make-vector rows ""))
+           (btw? (tui-btw-shown? ts))
+           (shade (lambda (r s)
+                    (if (and btw? (>= r (- vp-h 8))) (shade-row s (* 0.08 (- 9 (- vp-h r)))) s))))
       ;; Populate transcript viewport [0 .. vp-h - 1]
       (do ((r 0 (+ r 1)))
           ((= r vp-h))
@@ -730,6 +751,11 @@
                             (slice-by-column raw 0 (- cols 1) #t)
                             raw)))
           (vector-set! screen r clipped)))
+      ;; /btw stands in front of the conversation: the rows above it are in its shadow
+      (when btw?
+        (do ((r (max 0 (- vp-h 8)) (+ r 1)))
+            ((= r vp-h))
+          (vector-set! screen r (shade r (vector-ref screen r)))))
       ;; Apply mouse selection highlight on viewport (cell-aware for tables!)
       (when (and (ts-sel-anchor ts) (ts-sel-focus ts))
         (let* ((norm (sel-normalize (ts-sel-anchor ts) (ts-sel-focus ts)))
@@ -758,17 +784,11 @@
                 (loop (cdr ns) (- r 1))))))
       ;; Draw right-edge scrollbar if overflowing
       (when sb
-        (let ((ttop (vector-ref sb 0))
-              (th (vector-ref sb 1))
-              (thumb (theme-fg (if (or (ts-sb-drag? ts) (ts-sb-hover? ts)) 'accent 'dim) "┃"))
-              (track (theme-fg 'bg-dim "│")))
-          (do ((r 0 (+ r 1)))
-              ((= r vp-h))
-            (let* ((line (vector-ref screen r))
-                   (lw (visible-width line))
-                   (pad (make-string (max 0 (- (- cols 1) lw)) #\space))
-                   (glyph (if (and (>= r ttop) (< r (+ ttop th))) thumb track)))
-              (vector-set! screen r (string-append line pad glyph))))))
+        (do ((r 0 (+ r 1)))
+            ((= r vp-h))
+          (let* ((line (vector-ref screen r))
+                 (pad (make-string (max 0 (- cols 1 (visible-width line))) #\space)))
+            (vector-set! screen r (string-append line pad (shade r (tui-scrollbar-cell ts 'transcript sb r)))))))
       ;; Scroll-to-end badge if scrolled up
       (when (and (not (ts-follow-end? ts)) (< st max-st) (>= vp-h 2))
         (let* ((badge (theme-bg 'sel-bg (theme-fg 'accent " ↓ jump to bottom ")))
@@ -898,7 +918,26 @@
   (let* ((cols (ts-cols ts))
          (vp-h (tui-viewport-height ts))
          (tot (vector-length (ts-content-vec ts)))
-         (sb (tui-scrollbar-geom tot vp-h (ts-scroll-top ts)))
+         (btw (and (if (ts-sb-drag? ts) (eq? (ts-sb-drag? ts) 'btw) (>= y vp-h))
+                   (tui-btw-shown? ts)
+                   (ts-btw-panel ts)))
+         (bar (if btw 'btw 'transcript))
+         (bar-y (if btw (+ vp-h 2) 0))           ; below the separator and the name
+         (bar-h (if btw (btw-page-size (max 5 (ts-rows ts))) vp-h))
+         (bar-x (- (if btw (tui-text-width (max 10 cols)) cols) 1))
+         (sb (if btw
+                 (tui-scrollbar-geom (vector-ref btw 5) bar-h (vector-ref btw 3))
+                 (tui-scrollbar-geom tot vp-h (ts-scroll-top ts))))
+         (drag-to! (lambda (grab)
+                     (let* ((max-st (vector-ref sb 2))
+                            (max-off (max 1 (- bar-h (vector-ref sb 1))))
+                            (toff (max 0 (min max-off (- y bar-y grab))))
+                            (new-st (inexact->exact (round (* max-st (/ toff max-off))))))
+                       (if btw
+                           (tui-btw-scroll! ts (- new-st (vector-ref btw 3)))
+                           (begin
+                             (ts-scroll-top-set! ts new-st)
+                             (ts-follow-end?-set! ts (>= new-st max-st)))))))
          (motion? (not (= (bitwise-and btn 32) 0)))
          (wheel?  (not (= (bitwise-and btn 64) 0)))
          (alt?    (not (= (bitwise-and btn 8) 0)))
@@ -911,7 +950,7 @@
              (let ((ask (or (ts-askpass ts) (ts-secret ts))))
                (vector-set! ask 4 (max 0 (+ (or (vector-ref ask 4) 0) (* dir 3))))
                (ts-dirty?-set! ts #t))
-             (if (and (>= y vp-h) (ts-btw-panel ts) (not (tui-any-panel-open? ts)))
+             (if btw
                  (tui-btw-scroll! ts (* dir 3))
                  (tui-scroll-by! ts (* dir (if alt? 15 3)))))))
       ;; Active scrollbar drag
@@ -919,35 +958,23 @@
        (if release?
            (begin (ts-sb-drag?-set! ts #f) (ts-dirty?-set! ts #t))
            (when sb
-             (let* ((th (vector-ref sb 1))
-                    (max-st (vector-ref sb 2))
-                    (max-off (max 1 (- vp-h th)))
-                    (toff (max 0 (min max-off (- y (ts-sb-grab-off ts)))))
-                    (new-st (inexact->exact (round (* max-st (/ toff max-off))))))
-               (ts-scroll-top-set! ts new-st)
-               (ts-follow-end?-set! ts (>= new-st max-st))
-               (ts-dirty?-set! ts #t)))))
+             (drag-to! (ts-sb-grab-off ts))
+             (ts-dirty?-set! ts #t))))
       ((and (ts-askpass ts) (>= y vp-h) (not release?) (not motion?) (= low 0))
        (tui-toggle-askpass! ts))
       ;; Hover / press on scrollbar column
-      ((and sb (= x (- cols 1)) (>= y 0) (< y vp-h) (not (ts-sel-press? ts)))
-       (ts-sb-hover?-set! ts #t)
+      ((and sb (= x bar-x) (>= y bar-y) (< y (+ bar-y bar-h)) (not (ts-sel-press? ts)))
+       (ts-sb-hover?-set! ts bar)
        (tui-set-pointer! ts #t)
        (when (and (not release?) (not motion?) (= low 0))
          (tui-clear-selection! ts)
-         (let* ((ttop (vector-ref sb 0))
+         (let* ((ttop (+ bar-y (vector-ref sb 0)))
                 (th (vector-ref sb 1))
                 (on-thumb? (and (>= y ttop) (< y (+ ttop th))))
                 (grab (if on-thumb? (- y ttop) (quotient th 2))))
-           (ts-sb-drag?-set! ts #t)
+           (ts-sb-drag?-set! ts bar)
            (ts-sb-grab-off-set! ts grab)
-           (unless on-thumb?
-             (let* ((max-st (vector-ref sb 2))
-                    (max-off (max 1 (- vp-h th)))
-                    (toff (max 0 (min max-off (- y grab))))
-                    (new-st (inexact->exact (round (* max-st (/ toff max-off))))))
-               (ts-scroll-top-set! ts new-st)
-               (ts-follow-end?-set! ts (>= new-st max-st))))))
+           (unless on-thumb? (drag-to! grab))))
        (ts-dirty?-set! ts #t))
       ;; Release left button: finish selection & auto-copy
       ((and release? (ts-sel-press? ts))

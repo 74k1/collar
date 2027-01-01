@@ -332,6 +332,29 @@
               (clamp-byte (* (+ g m) 255.0))
               (clamp-byte (* (+ b m) 255.0))))))
 
+;; `line` with its text colours moved toward the background by `factor`. The terminal palette
+;; has no colours to mix, so its text is faint. An image row stays: its colour is its id.
+(define (shade-row line factor)
+  (define bg (palette-rgb 'bg))
+  (define text (if (string=? *palette-name* "terminal") "\x1b[2m" (rgb-fg-code (mix-rgb (palette-rgb 'text) bg factor))))
+  (define (shaded seq)
+    (let ((rgb (and (str-prefix? "\x1b[38;2;" seq)
+                    (map string->number (string-split (substring seq 7 (- (string-length seq) 1)) ";")))))
+      (cond ((and rgb (= (length rgb) 3) (not (memv #f rgb)))
+             (rgb-fg-code (mix-rgb (list->vector rgb) bg factor)))
+            ((member seq '("\x1b[0m" "\x1b[m" "\x1b[39m" "\x1b[22m")) (string-append seq text))
+            (else seq))))
+  (if (or (string=? line "") (str-contains? line (utf8-encode-cp #x10EEEE)))
+      line
+      (let ((len (string-length line)))
+        (let loop ((i 0) (start 0) (acc (list text)))
+          (cond
+            ((= i len) (string-concat-rev (cons "\x1b[0m" (cons (substring line start len) acc))))
+            ((ansi-seq-end line i)
+             => (lambda (end)
+                  (loop end end (cons (shaded (substring line i end)) (cons (substring line start i) acc)))))
+            (else (loop (+ i 1) start acc)))))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; Thinking slider (ported from ../pi-agent/extensions/lib/ui/thinking-slider.ts)
 ;;; ---------------------------------------------------------------------------
