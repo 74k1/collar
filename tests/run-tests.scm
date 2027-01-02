@@ -2562,7 +2562,7 @@ SH
       (check-equal "tui dock idle cursor col" cur-c 3))
     ;; Streaming with queued steering: blank above queue, queue, blank, prompt, blank
     (ts-phase-set! ts 'streaming)
-    (ts-steer-queue-set! ts '("check tests"))
+    (ts-steer-queue-set! ts '(#("check tests" ("local" "m" "low") #f)))
     (receive (dock cur-r _cur-c) (tui-render-dock ts 80 24 0)
       (check-equal "tui dock queued starts with blank line above queued rail" (car dock) "")
       (check-true "tui dock queued shows steer row on line 1"
@@ -2749,6 +2749,52 @@ SH
                   (and (str-contains? (json->string last) "printf idle")
                        (null? (ts-steer-queue ts)) (null? (ts-followup-queue ts))
                        (eq? (ts-phase ts) 'idle)))))
+  ;; Stop at the budget check, after delivery but before any network request.
+  (let* ((cfg (load-config '())) (ts (tui-state-new cfg 80 24 #f)))
+    (cfg-shell-set! cfg "sh")
+    (let* ((ss (tui-ensure-session! ts)) (prov (ss-provider ss))
+           (cmd "printf 'finished %s' 'test-password'")
+           (call (vector "live" "sh" `(("command" . ,cmd)) "{}"))
+           (later (vector "later" "sh" `(("command" . ,cmd)) "{}")))
+      (ss-budget-set! ss 0.01)
+      (ss-total-cost-set! ss 1.0)
+      (session-append-user! ss "start")
+      (session-append-assistant! ss "" "" (list call later))
+      (ts-pending-tcs-set! ts (list call later))
+      (tui-start-next-tool! ts)
+      (ts-ephemeral-secrets-set! ts '(("password" . "test-password")))
+      (let ((sj (car (ts-tool-job ts))))
+        (ts-in-buf-set! ts "send now\x18\x13")
+        (tui-drain-input! ts)
+        (check-true "force-send transfers the same shell, without stopping it"
+                    (and (not (ts-tool-job ts)) (ts-user-job ts) (eq? sj (vector-ref (ts-user-job ts) 0))))
+        (let ((text (json->string (ss-items-vec ss))))
+          (check-true "force-send skips remaining commands"
+                      (and (null? (ts-pending-tcs ts)) (str-contains? text skipped-result)))
+          (check-true "the running call has a result before the new prompt"
+                      (< (str-index-of text "Still running") (str-index-of text "send now"))))
+        (ts-phase-set! ts 'streaming)
+        (let wait ((n 0)) (unless (or (shell-job-pump! sj) (> n 400)) (sleep-ms 5) (wait (+ n 1))))
+        (tui-finish-user-job! ts)
+        (check-true "background output follows once, without the password"
+                    (and (= 1 (length (ts-followup-queue ts)))
+                         (str-contains? (cdar (ts-followup-queue ts)) "finished")
+                         (not (str-contains? (cdar (ts-followup-queue ts)) "test-password")))))
+      (tui-apply-model! ts prov "queue-a" "high" #f)
+      (tui-handle-key! ts "first") (tui-handle-key! ts 'enter)
+      (tui-apply-model! ts prov "queue-b" #f #f)
+      (tui-handle-slash! ts "/thinking low")
+      (tui-handle-key! ts "second") (tui-handle-key! ts 'enter)
+      (let ((active (tui-active-settings ts)))
+        (ts-retry-set! ts (cons (make-retries 0 0 0 0) 0))
+        (tui-tick-async! ts)
+        (check-equal "retry keeps the original settings" (tui-active-settings ts) active)
+        (check-equal "retry leaves the selection pending" (tui-selected-settings ts) (list prov "queue-b" "low")))
+      (tui-deliver-steering! ts)
+      (check-equal "first prompt keeps its model and thinking" (tui-active-settings ts) (list prov "queue-a" "high"))
+      (check-equal "different settings split the request" (length (ts-steer-queue ts)) 1)
+      (tui-deliver-steering! ts)
+      (check-equal "thinking applies to the selected model" (tui-active-settings ts) (list prov "queue-b" "low"))))
   ;; /export
   (let ((tool (make-tool-item "c1" "sh" "cat x" 10 'error "```\nin\n```" #t)))
     (vector-set! tool 10 1)
@@ -3682,7 +3728,7 @@ SH
     (voice-insert! ts v "Another. Send tweet!")
     (check-equal "changed draft blocks insertion and submission" (ed-text ed) "Run a test")
     (voice-insert! ts (make-voice #f 'record 0 0 "off" "Run a test" 10 "" 0 0 "" #f 'manual) "Send tweet.")
-    (check-equal "spoken command alone sends the draft" (ts-steer-queue ts) '("Run a test"))
+    (check-equal "spoken command alone sends the draft" (map (lambda (m) (vector-ref m 0)) (ts-steer-queue ts)) '("Run a test"))
     (tui-open-settings! ts 5)
     (for-each (lambda (k) (tui-handle-key! ts k))
               '(down right down down enter ctrl-u "ship it" enter down down left esc alt-r))
@@ -3691,7 +3737,7 @@ SH
                    (list (cfg-recognizer saved) (cfg-voice-phrase saved) (cfg-voice-auto-send saved) (cfg-voice-silence saved))
                    '("parakeet" "ship it" #t 1)))
     (voice-insert! ts v "Go, ship it.")
-    (check-equal "custom command is removed before submission" (ts-steer-queue ts) '("Run a test" "Go"))
+    (check-equal "custom command is removed before submission" (map (lambda (m) (vector-ref m 0)) (ts-steer-queue ts)) '("Run a test" "Go"))
     (vs-partial-set! v "Run it")
     (vs-quiet-set! v #f)
     (quiet! 40)
@@ -3703,7 +3749,7 @@ SH
     (check-equal "32 quiet frames finish the recording" (voice-trigger v cfg) 'silence)
     (vs-finish-set! v 'silence)
     (voice-insert! ts v "Run it")
-    (check-equal "silence sends final text" (ts-steer-queue ts) '("Run a test" "Go" "Run it"))
+    (check-equal "silence sends final text" (map (lambda (m) (vector-ref m 0)) (ts-steer-queue ts)) '("Run a test" "Go" "Run it"))
     (voice-level! v 40)
     (check-equal "speech resets the delay" (voice-trigger v cfg) #f)
     (voice-insert! ts v "Not done")
@@ -3954,6 +4000,13 @@ SH
       (cfg-session-dir-set! cfg auto)
       (session-append-user! (tui-ensure-session! ts) "review tests")
       (check-equal "a first prompt does not count as an explicit name" (json-alist-ref (session-read-meta auto) "named" #t) #f)
+      (check-equal "exact session id" (session-find "named-test") dir)
+      (check-equal "unique session suffix" (session-find "matic-test") auto)
+      (check-equal "ambiguous session suffix" (session-find "test") 'ambiguous)
+      (for-each (lambda (selector)
+                  (check-equal "invalid explicit session exits before prompt processing"
+                               (proc-run-fg (list "build/collar" "-c" selector "-p" "hello") '()) 2))
+                '("test" "no-such-session"))
       (tui-handle-slash! ts "/resume")
       (tui-handle-key! ts "review")
       (check-equal "/resume opens on Here tab with both named and unnamed sessions matching"
@@ -3987,6 +4040,10 @@ SH
         (tui-handle-slash! ts "/name empty second")
         (check-true "clearing and naming immediately creates a separate session"
                     (not (string=? first (ss-dir (ts-session ts)))))
+        (tui-handle-slash! ts "/name empty first")
+        (check-equal "duplicate session name" (session-find "empty first") 'ambiguous)
+        (tui-handle-slash! ts "/name named-test")
+        (check-equal "id wins over name" (session-find "named-test") dir)
         (tui-resume! ts first)
         (check-equal "a session named before its first prompt can be resumed" (ss-name (ts-session ts)) "empty first")
         (check-true "the exit note follows the resumed session" (str-contains? (tui-exit-note ts) first)))
@@ -6132,6 +6189,40 @@ SH
             ;; Choose Conversation and files (Down + Enter)
             (tui-handle-key! ts 'down)
             (tui-handle-key! ts 'enter)
+            (let ((preview (str-join (choice-prompt-render ts 80) "\n")))
+              (check-true "preview lists deletes and restores without changing files"
+                          (and (str-contains? preview "nested/sub/added.txt") (str-contains? preview "keep.txt")
+                               (file-exists? "nested/sub/added.txt"))))
+            (write-file-atomic! "late.txt" "new\n" #o644)
+            (tui-handle-key! ts 'down) (tui-handle-key! ts 'enter)
+            (check-true "a stale preview resets to cancel and lists the new file"
+                        (and (ts-choice-prompt ts) (zero? (vector-ref (ts-choice-prompt ts) 2))
+                             (str-contains? (str-join (choice-prompt-render ts 80) "\n") "late.txt")
+                             (file-exists? "late.txt")))
+            ;; First fail after deleting a file. Then simulate a concurrent edit.
+            (let ((path (get-environment-variable "PATH")) (head (ss-tree-head ss))
+                  (git (make-pathname tmp "git")))
+              (write-file-atomic! git
+                (string-append "#!" (find-in-path "sh") "\n"
+                               "if [ \"$1\" = read-tree ] && [ ! -f \"$GIT_DIR/fault\" ]; then\n"
+                               "  touch \"$GIT_DIR/fault\"; rm late.txt; exit 1\nfi\n"
+                               "if [ \"$1\" = read-tree ] && [ -f late.txt ] && [ ! -f \"$GIT_DIR/race\" ]; then\n"
+                               "  touch \"$GIT_DIR/race\"; echo concurrent > keep.txt; exit 1\nfi\n"
+                               "exec " (shell-word (find-in-path "git")) " \"$@\"\n") #o755)
+              (set-environment-variable! "PATH" (string-append tmp ":" path))
+              (tui-handle-key! ts 'down) (tui-handle-key! ts 'enter)
+              (check-equal "failed checkout leaves the conversation in place" (ss-tree-head ss) head)
+              (check-true "partial checkout rolls back" (and (file-exists? "late.txt")
+                                                            (equal? (read-file-string "late.txt") "new\n")))
+              (tui-preview-rewind! ts n1 (tn-vcs-tree n1) #f)
+              (tui-handle-key! ts 'down) (tui-handle-key! ts 'enter)
+              (set-environment-variable! "PATH" path)
+              (delete-file git)
+              (check-equal "rollback preserves a concurrent edit" (read-file-string "keep.txt") "concurrent\n")
+              (check-equal "rollback conflict keeps the conversation" (ss-tree-head ss) head)
+              (write-file-atomic! "keep.txt" "manual-edit\n" #o644))
+            (tui-preview-rewind! ts n1 (tn-vcs-tree n1) #f)
+            (tui-handle-key! ts 'down) (tui-handle-key! ts 'enter)
             (check-equal "rewind dock closes after Enter" (ts-choice-prompt ts) #f)
             (check-equal "keep.txt restored to v1" (read-file-string "keep.txt") "v1\n")
             (check-equal "deleted file gone-later.txt restored" (read-file-string "gone-later.txt") "original\n")
@@ -6146,7 +6237,8 @@ SH
               (check-true "pre-rewind working tree saved as a recoverable branch node"
                           (and safety (vcs-id? (tn-vcs-tree safety))))
               (when safety
-                (tui-tree-checkout! ts safety (tn-vcs-tree safety))
+                (tui-preview-rewind! ts safety (tn-vcs-tree safety) #f)
+                (tui-handle-key! ts 'down) (tui-handle-key! ts 'enter)
                 (check-equal "jumping back to safety node restores manual-edit"
                              (read-file-string "keep.txt") "manual-edit\n")
                 (check-equal "jumping back restores nested/sub/added.txt"

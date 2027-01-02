@@ -391,8 +391,8 @@
                         acc)))))))
 
 
-(define (tui-start-llm-turn! ts)
-  (tui-apply-held-model! ts)
+(define (tui-start-llm-turn! ts #!optional (settings #f))
+  (tui-apply-held-model! ts settings)
   (tui-run-begin! ts)
   (let ((ss (tui-ensure-session! ts)))
     (session-ingest-child-costs! ss)
@@ -451,14 +451,19 @@
                 (ts-stream-sync-set! ts sync)
                 (ts-phase-set! ts 'streaming))))))))
 
+;; Local prompts are #(text (provider model thinking) force?). Commands and RPC
+;; messages have no selection of their own. A request can use only one model.
 (define (tui-deliver-steering! ts)
-  (let ((ss (tui-ensure-session! ts))
-        (sq (ts-steer-queue ts)))
-    (ts-steer-queue-set! ts '())
-    (for-each (lambda (msg)
-                (tui-send-queued! ts ss msg))
-              sq)
-    (tui-start-llm-turn! ts)))
+  (let ((ss (tui-ensure-session! ts)))
+    (let loop ((q (ts-steer-queue ts)) (settings #f) (forced? #f))
+      (let ((next (and (pair? q) (vector? (car q)) (vector-ref (car q) 1))))
+        (if (or forced? (null? q) (and settings next (not (equal? settings next))))
+            (begin
+              (ts-steer-queue-set! ts q)
+              (tui-start-llm-turn! ts settings))
+            (begin
+              (tui-send-queued! ts ss (car q))
+              (loop (cdr q) (or settings next) (and next (vector-ref (car q) 2)))))))))
 
 (define (tui-start-next-tool! ts)
   (let ((tcs (ts-pending-tcs ts))
@@ -513,14 +518,17 @@
            (ts-tool-job-set! ts (cons sj t-item))
            (ts-phase-set! ts 'tool)))))))
 
-(define (tui-cancel-active! ts #!optional (discard? #f))
+(define (tui-stop-stream! ts)
   (ts-retry-set! ts #f)
   (when (ts-session ts) (session-cache-stop! (ts-session ts)))
   (when (ts-stream ts)
     (tui-flush-stream! ts (ts-stream ts) (now-ms) #t)
     (prov-abort! (ts-stream ts))
     (ts-stream-set! ts #f)
-    (ts-stream-sync-set! ts #f))
+    (ts-stream-sync-set! ts #f)))
+
+(define (tui-cancel-active! ts #!optional (discard? #f))
+  (tui-stop-stream! ts)
   (when (ts-question ts) (tui-answer-question! ts #f))
   (when (ts-askpass ts)
     (tui-fifo-answer! (ts-askpass ts) #f)
@@ -582,53 +590,47 @@
 ;;; Slash commands
 ;;; ---------------------------------------------------------------------------
 
-;; `thinking` is a level chosen for this model now, which the model then remembers, or
-;; #f for the level the model has already.
-;; During a turn the transcript holds a call whose result is not in yet, and the next
-;; reply comes in the format of the model that runs. So a model chosen then is held,
-;; and runs from the next request on, or from the end of the turn.
+(define (tui-active-settings ts)
+  (let ((ss (ts-session ts)) (cfg (ts-cfg ts)))
+    (if ss (list (ss-provider ss) (ss-model ss) (ss-thinking ss))
+        (let ((mp (cfg-display-model-provider cfg)))
+          (list (cdr mp) (car mp) (model-resolve-thinking cfg (cdr mp) (car mp) (cfg-thinking cfg)))))))
+
+(define (tui-selected-settings ts)
+  (or (ts-held-model ts) (tui-active-settings ts)))
+
+;; Remember choices at selection time. Replaying a queued prompt must not
+;; overwrite the user's later preferences.
 (define (tui-apply-model! ts prov id thinking save?)
-  (if (eq? (ts-phase ts) 'idle)
-      (tui-switch-model! ts prov id thinking save?)
-      (begin
-        (ts-held-model-set! ts (list prov id thinking save?))
-        (tui-flash! ts (string-append "model · " id " · from the next request") 2000))))
-
-(define (tui-apply-held-model! ts)
-  (let ((h (ts-held-model ts)))
-    (when h
-      (ts-held-model-set! ts #f)
-      (apply tui-switch-model! ts h))))
-
-(define (tui-switch-model! ts prov id thinking save?)
-  (let ((cfg (ts-cfg ts)))
-    (unless (and (not thinking) (equal? prov (cfg-provider cfg)) (equal? id (cfg-model cfg)))
-      (cfg-thinking-set! cfg thinking))
-    (unless (equal? prov (cfg-provider cfg)) (cfg-base-url-set! cfg #f))
-    (cfg-provider-set! cfg prov)
-    (cfg-model-set! cfg id)
-    (if (ts-session ts)
-        (session-refresh-endpoint! (ts-session ts) cfg)
-        (cfg-resolve-thinking! cfg prov id))
+  (let* ((cfg (ts-cfg ts))
+         (level (model-resolve-thinking cfg prov id thinking)))
     (when thinking
-      (handle-exceptions _ #f (model-used-put! prov id (cfg-thinking cfg))))
+      (handle-exceptions _ #f (model-used-put! prov id level)))
     (when save?
       (handle-exceptions _ #f (save-user-defaults! prov id)))
-    (tui-flash! ts
-                (string-append (if save? (string-append "default · " prov "/") "model · ")
-                               id " · " (cfg-thinking cfg))
-                2000)))
+    (ts-held-model-set! ts (list prov id level))
+    (if (eq? (ts-phase ts) 'idle)
+        (tui-apply-held-model! ts)
+        (tui-flash! ts (string-append "next · " id " · " level) 2000))))
 
-;; The model in use remembers `level`. With #f it forgets, and is back at its own level.
+;; Switch only at a request boundary, after all tool calls have results.
+(define (tui-apply-held-model! ts #!optional (queued #f))
+  (let ((choice (or queued (ts-held-model ts))))
+    (when choice
+      (when (equal? choice (ts-held-model ts)) (ts-held-model-set! ts #f))
+      (unless (equal? choice (tui-active-settings ts))
+        (let ((cfg (ts-cfg ts)) (prov (car choice)) (id (cadr choice)) (level (caddr choice)))
+          (unless (equal? prov (cfg-provider cfg)) (cfg-base-url-set! cfg #f))
+          (cfg-provider-set! cfg prov)
+          (cfg-model-set! cfg id)
+          (cfg-thinking-set! cfg level)
+          (when (ts-session ts) (session-refresh-endpoint! (ts-session ts) cfg))
+          (tui-flash! ts (string-append "model · " id " · " level) 2000))))))
+
 (define (tui-apply-thinking! ts level)
-  (let* ((cfg (ts-cfg ts))
-         (ss (ts-session ts))
-         (cur (if ss (cons (ss-model ss) (ss-provider ss)) (cfg-display-model-provider cfg))))
-    (handle-exceptions _ #f (model-used-put! (cdr cur) (car cur) level))
-    (cfg-thinking-set! cfg level)
-    (let ((th (cfg-resolve-thinking! cfg (cdr cur) (car cur))))
-      (when ss (ss-thinking-set! ss th))
-      (tui-flash! ts (string-append (if level "thinking · " "thinking · reset · ") th) 1600))))
+  (let* ((cur (tui-selected-settings ts)) (prov (car cur)) (id (cadr cur)))
+    (unless level (handle-exceptions _ #f (model-used-put! prov id #f)))
+    (tui-apply-model! ts prov id level #f)))
 
 ;; Split "provider/model-id" at the first '/' so OpenRouter ids ("openrouter/a/b") stay intact.
 (define (split-model-key k)
@@ -639,9 +641,8 @@
 ;; Alt+N: cycle through favourite models (or recent models if no favourites are starred).
 (define (tui-cycle-model! ts)
   (let* ((cfg (ts-cfg ts))
-         (ss (ts-session ts))
-         (cur (if ss (cons (ss-model ss) (ss-provider ss)) (cfg-display-model-provider cfg)))
-         (cur-key (model-key (cdr cur) (car cur)))
+         (cur (tui-selected-settings ts))
+         (cur-key (model-key (car cur) (cadr cur)))
          (pool (cond
                  ((pair? *favourites*) *favourites*)
                  (else
@@ -649,7 +650,7 @@
                     (if (>= (length rec) 2)
                         (take rec (min 8 (length rec)))
                         (map (lambda (m) (model-key (me-provider m) (me-id m)))
-                             (collect-available-models cfg (cdr cur) (car cur)))))))))
+                             (collect-available-models cfg (car cur) (cadr cur)))))))))
     (if (< (length pool) 2)
         (tui-flash! ts "star models in /models (ctrl+f) to cycle" 1800)
         (let* ((n (length pool))
@@ -665,10 +666,9 @@
 (define (tui-open-models-panel! ts #!optional (initial-query ""))
   (tui-close-panels! ts)
   (let* ((cfg (ts-cfg ts))
-         (ss (ts-session ts))
-         (cur-pair (if ss (cons (ss-model ss) (ss-provider ss)) (cfg-display-model-provider cfg)))
-         (cur-model (car cur-pair))
-         (cur-prov (cdr cur-pair))
+         (cur (tui-selected-settings ts))
+         (cur-model (cadr cur))
+         (cur-prov (car cur))
          (saved (user-saved-defaults))
          (saved-prov (vector-ref saved 0))
          (saved-model (vector-ref saved 1))
@@ -687,7 +687,7 @@
                      (catalog-start-refreshes! cfg #t))))
          (mp (make-model-panel raw-models '() 0 (or initial-query "")
                                cur-prov cur-model saved-prov saved-model (cfg-default-thinking cfg)
-                               (cfg-thinking cfg) #f
+                               (caddr cur) #f
                                jobs
                                (if (pair? jobs) "Refreshing model catalogs…" #f)
                                'dim
@@ -713,11 +713,10 @@
 (define (tui-open-thinking-panel! ts)
   (tui-close-panels! ts)
   (let* ((cfg (ts-cfg ts))
-         (ss (ts-session ts))
-         (mp (if ss (cons (ss-model ss) (ss-provider ss)) (cfg-display-model-provider cfg)))
-         (m (model-lookup-entry (cdr mp) (car mp)))
+         (choice (tui-selected-settings ts))
+         (m (model-lookup-entry (car choice) (cadr choice)))
          (levels (me-levels m))
-         (cur (cfg-resolve-thinking! cfg (cdr mp) (car mp)))
+         (cur (caddr choice))
          ;; where the model is when it remembers no level
          (saved (entry-resolve-thinking m #f #f (cfg-default-thinking cfg)))
          (idx (let loop ((xs levels) (i 0))
@@ -899,6 +898,7 @@
                 (string-append
                  "`enter` send. while it works: steer live if available, else with the next request\n"
                  "`alt+enter` queue for when it is done · `up` take queued messages back\n"
+                 "`ctrl+x ctrl+s` send now · a running command continues in the background\n"
                  "`esc` cancel · `esc` twice on empty prompt: session tree (`/tree`)\n"
                  "`ctrl+c` clear prompt (twice to leave) · `ctrl+d` leave\n"
                  "`ctrl+o` cycle commands: collapsed · compact · expanded · `ctrl+t` toggle thoughts\n"
@@ -955,16 +955,15 @@
       ((string=? cmd "/models")
        (tui-open-models-panel! ts arg))
       ((string=? cmd "/thinking")
-       (let* ((ss (ts-session ts))
-              (cur (if ss (cons (ss-model ss) (ss-provider ss)) (cfg-display-model-provider (ts-cfg ts))))
-              (levels (model-thinking-levels (cdr cur) (car cur))))
+       (let* ((cur (tui-selected-settings ts))
+              (levels (model-thinking-levels (car cur) (cadr cur))))
          (cond
            ((= (string-length arg) 0) (tui-open-thinking-panel! ts))
            ((string=? arg "reset") (tui-apply-thinking! ts #f))
            ((member arg levels) (tui-apply-thinking! ts arg))
            (else
             (tui-append-item! ts (vector 'notice
-                                         (string-append "`" (car cur) "` has no thinking level `" arg
+                                         (string-append "`" (cadr cur) "` has no thinking level `" arg
                                                         "`. It has: `" (str-join levels "`, `")
                                                         "`. `/thinking reset` forgets the level chosen for it.")
                                          #t))))))
@@ -990,9 +989,9 @@
        (if (= (string-length arg) 0)
            (tui-open-resume-picker! ts)
            (let ((dir (session-find arg)))
-             (if dir
+             (if (string? dir)
                  (tui-resume-or-ask-dir! ts dir)
-                 (tui-append-item! ts (vector 'notice (string-append "No session matches `" arg "`") #t))))))
+                 (tui-append-item! ts (vector 'notice (session-match-error dir arg) #t))))))
       ((string=? cmd "/tree")
        (tui-open-tree-panel! ts))
       ((string=? cmd "/name")
@@ -1074,6 +1073,7 @@
          (code (or (sj-exit-code sj) 0))
          (err? (or (not (= code 0)) (sj-timed-out? sj)))
          (private? (string=? (vector-ref (vector-ref job 1) 2) "!!"))
+         (background? (eq? (vector-ref job 2) 'background))
          (ephem (ts-ephemeral-secrets ts)))
     (tui-end-user-job! ts (if err? 'error 'success) (if (sj-timed-out? sj) 'timeout code))
     (unless (ts-tool-job ts) (ts-ephemeral-secrets-set! ts '())) ; a password may be for the model's
@@ -1083,14 +1083,19 @@
       (handle-exceptions exn
         (tui-append-item! ts (vector 'notice (format "Not added to the transcript: ~A" exn) #t))
         (let* ((ss (tui-ensure-session! ts))
-               (msg (string-append "I ran this myself:\n```\n$ " (sj-command sj) "\n"
-                                   (shell-job-format-result sj (ss-dir ss) (session-next-cmd-seq! ss) ephem)
-                                   "\n```")))
+               (result (shell-job-format-result sj (ss-dir ss) (session-next-cmd-seq! ss) ephem))
+               ;; A background result can arrive during another egress prompt.
+               ;; Redact it here rather than replacing that prompt.
+               (msg (if background?
+                        (string-append "Background command finished: " (sj-call-id sj) "\n"
+                          (egress-redact result (append (egress-scan-own result (cfg-own-secrets (ts-cfg ts)))
+                                                        (egress-scan-patterns result))))
+                        (string-append "I ran this myself:\n```\n$ " (sj-command sj) "\n" result "\n```"))))
           (cond
             ((eq? (ts-phase ts) 'idle)
              (tui-take-up-edit! ts ss)       ; the command may have been an edit of the transcript
              (session-append-user! ss msg #f))
-            ((eq? (vector-ref job 2) 'followup)
+            ((or background? (eq? (vector-ref job 2) 'followup))
              (ts-followup-queue-set! ts (append (ts-followup-queue ts) (list (cons 'command msg)))))
             (else
              (ts-steer-queue-set! ts (append (ts-steer-queue ts) (list (cons 'command msg)))))))))))
@@ -1108,6 +1113,8 @@
          (text (if mode (string-append (if (eq? mode 'private) "!! " "! ") typed) typed)))
     (cond
       ((= (string-length typed) 0) #f)
+      ((and (eq? queue-mode 'force) (ts-tool-job ts) (ts-user-job ts))
+       (tui-flash! ts "both shells are busy · draft kept" 1800))
       ((and mode (ts-user-job ts))
        (tui-flash! ts "a command of yours is running" 1400))
       ((and (tui-btw-stream ts) (not mode) (not (slash-command-text? text)))
@@ -1137,12 +1144,26 @@
             (when (eq? (car res) 'ok)
               (tui-flash! ts (string-append "logged in · " (ls-provider ls)) 2200))))
          ((ts-btw-panel ts) (tui-btw-ask! ts text))
-         ((not (eq? (ts-phase ts) 'idle))
-          (if (eq? queue-mode 'followup)
-              (ts-followup-queue-set! ts (append (ts-followup-queue ts) (list text)))
-              (ts-steer-queue-set! ts (append (ts-steer-queue ts) (list text))))
+         ((and (eq? queue-mode 'force) (ts-tool-job ts))
+          ;; Transfer the running process and its output pipe. Close this call
+          ;; now, then use the usual batch and egress checks for the rest.
+          (let* ((job (ts-tool-job ts)) (sj (car job))
+                 (result (cons (sj-call-id sj) "Still running in the background. Do not restart this command.")))
+            (ts-user-job-set! ts (vector sj (cdr job) 'background))
+            (ts-tool-job-set! ts #f)
+            (ts-tool-results-set! ts (cons result (ts-tool-results ts)))
+            (ts-steer-queue-set! ts (cons (vector text (tui-selected-settings ts) #t) (ts-steer-queue ts)))
+            (tui-start-next-tool! ts)))
+         ((and (not (eq? queue-mode 'force)) (not (eq? (ts-phase ts) 'idle)))
+          (let ((msg (vector text (tui-selected-settings ts) #f)))
+            (if (eq? queue-mode 'followup)
+                (ts-followup-queue-set! ts (append (ts-followup-queue ts) (list msg)))
+                (ts-steer-queue-set! ts (append (ts-steer-queue ts) (list msg)))))
           (ts-dirty?-set! ts #t))
          (else
+          (when (eq? (ts-phase ts) 'streaming)
+            (tui-stop-stream! ts)
+            (tui-run-end! ts #t))
           (let ((ss (tui-ensure-session! ts)))
             (tui-send-user! ts ss text)
             (tui-start-llm-turn! ts))))))))

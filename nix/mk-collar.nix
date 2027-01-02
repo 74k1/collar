@@ -150,7 +150,7 @@ stdenv.mkDerivation {
     $CC -O2 -Wall -Wextra -Werror \
       -DCOLLAR_CONFIG_PATH='"${configSexp}"' \
       -DCOLLAR_NAME='"${name}"' \
-      -DCOLLAR_CORE_BIN='"${collarCore}/bin/collar-core"' \
+      -DCOLLAR_CORE_BIN='"${collarCore}/bin/collar"' \
       -DCOLLAR_EXTRA_PATH='"${extraPath}"' \
       ${shimSource} -o "${name}"
     runHook postBuild

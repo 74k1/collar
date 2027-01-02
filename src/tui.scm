@@ -24,7 +24,7 @@
                   editor picker model-panel thinking-panel login-session
                   steer-queue followup-queue wake-queue wake-after-queue
                   flash-msg flash-until-ms
-                  ctrl-c-ms
+                  key-prefix
                   ;; Agent runtime state
                   session last-dir phase stream stream-sync pending-tcs tool-job tool-results reverted-once?
                   ;; Spinner state
@@ -80,7 +80,7 @@
   (wake-after-queue   ts-wake-after-queue   ts-wake-after-queue-set!)
   (flash-msg          ts-flash-msg          ts-flash-msg-set!)
   (flash-until-ms     ts-flash-until-ms     ts-flash-until-ms-set!)
-  (ctrl-c-ms          ts-ctrl-c-ms          ts-ctrl-c-ms-set!)
+  (key-prefix          ts-key-prefix          ts-key-prefix-set!)
   (session            ts-session            ts-session-set!)
   (last-dir           ts-last-dir           ts-last-dir-set!)
   (phase              ts-phase              ts-phase-set!) ;; 'idle | 'streaming | 'tool
@@ -131,10 +131,10 @@
   (dir-prompt         ts-dir-prompt         ts-dir-prompt-set!)     ;; #f | #(dir cwd exists? index)
   (tree-panel         ts-tree-panel         ts-tree-panel-set!)     ;; #f | tree-panel-state
   (choice-prompt      ts-choice-prompt      ts-choice-prompt-set!)  ;; #f | #(title rows index on-done)
-  (held-model         ts-held-model         ts-held-model-set!)     ;; #f | (prov id thinking save?) chosen during a turn
+  (held-model         ts-held-model         ts-held-model-set!)     ;; #f | (prov id thinking) chosen during a turn
   (usage-panel        ts-usage-panel        ts-usage-panel-set!)    ;; #f | (#(provider job rows) ...) while /usage is open
   (btw-panel          ts-btw-panel          ts-btw-panel-set!)     ;; #f | #(stream origin exchanges top follow? total-rows)
-  (user-job           ts-user-job           ts-user-job-set!)       ;; #f | #(sj tool-item queue): your ! or !! command
+  (user-job           ts-user-job           ts-user-job-set!)       ;; #f | #(sj tool-item steer/followup/background)
   (retry              ts-retry              ts-retry-set!)          ;; #f | (retries . due-ms)
   (outcome            ts-outcome            ts-outcome-set!))       ;; #f | done | stopped | failed: the last run, until a key or focus
 
@@ -614,6 +614,12 @@
                 (and *voice* (eq? (vs-mode *voice*) 'record))))))
 
 (define (tui-render-dock ts cols rows now)
+  (define (labels q)
+    (map (lambda (m)
+           (let ((choice (vector-ref m 1)))
+             (string-append (tui-pills-expand ts (vector-ref m 0) 'label) " · "
+                            (cadr choice) " · " (caddr choice))))
+         (filter vector? q)))
   (cond
     ((or (ts-askpass ts) (ts-secret ts))
      (values (credential-render ts cols rows) #f #f))
@@ -649,8 +655,8 @@
      (let* ((btw? (and (ts-btw-panel ts) #t))
             (qrows (if btw?
                        (btw-rows ts cols rows)
-                       (render-queued-rail-rows (map (lambda (s) (tui-pills-expand ts s 'label)) (filter string? (ts-steer-queue ts)))
-                                                (map (lambda (s) (tui-pills-expand ts s 'label)) (filter string? (ts-followup-queue ts)))
+                       (render-queued-rail-rows (labels (ts-steer-queue ts))
+                                                (labels (ts-followup-queue ts))
                                                 cols (max 3 (quotient rows 3)))))
             (matches (tui-completions ts))
             (steps (tui-path-steps ts))
@@ -1192,6 +1198,11 @@
     (ts-dirty?-set! ts #t)))
 
 (define (tui-handle-key! ts key)
+  (let ((prev (ts-key-prefix ts)))
+    (ts-key-prefix-set! ts #f)
+    (when (and prev (<= (- (now-ms) (cdr prev)) 1500))
+      (cond ((and (eq? (car prev) 'ctrl-x) (eq? key 'ctrl-s)) (set! key 'force-send))
+            ((eq? key (car prev)) (ts-key-prefix-set! ts prev)))))
   ;; How the last run ended shows in the title until you press a key or come back.
   (when (and (ts-outcome ts) (not (eq? key 'focus-out)))
     (ts-outcome-set! ts #f)
@@ -1263,6 +1274,9 @@
              (before-cursor (ed-cursor ed)))
         (unless (memq key '(tab shift-tab)) (set! *path-steps* #f) (set! *bash-matches* #f))
         (cond
+          ((eq? key 'ctrl-x)
+           (ts-key-prefix-set! ts (cons 'ctrl-x (now-ms))))
+          ((eq? key 'force-send) (tui-submit-input! ts 'force))
           ((and (ts-btw-panel ts) (null? (tui-completions ts)) (tui-btw-key! ts key)) #f)
           ((eq? key 'ctrl-c)
            (cond
@@ -1274,12 +1288,10 @@
               (ed-text-set! ed "") (ed-cursor-set! ed 0) (ts-dirty?-set! ts #t))
              ((ts-shell-mode ts)
               (ts-shell-mode-set! ts #f) (ts-dirty?-set! ts #t))
-             ((and (pair? (ts-ctrl-c-ms ts))
-                   (eq? (car (ts-ctrl-c-ms ts)) 'ctrl-c)
-                   (<= (- (now-ms) (cdr (ts-ctrl-c-ms ts))) 1500))
+             ((ts-key-prefix ts)
               (tui-request-quit! ts))
              (else
-              (ts-ctrl-c-ms-set! ts (cons 'ctrl-c (now-ms)))
+              (ts-key-prefix-set! ts (cons 'ctrl-c (now-ms)))
               (tui-flash! ts "ctrl+c again to quit" 1500))))
           ((eq? key 'ctrl-d)
            (when (= (string-length (ed-text ed)) 0)
@@ -1294,16 +1306,14 @@
               (ts-shell-mode-set! ts #f) (ts-dirty?-set! ts #t))
              ((ts-sel-anchor ts) (tui-clear-selection! ts) (ts-dirty?-set! ts #t))
              ((= (string-length (ed-text ed)) 0)
-              (if (and (pair? (ts-ctrl-c-ms ts))
-                       (eq? (car (ts-ctrl-c-ms ts)) 'esc)
-                       (<= (- (now-ms) (cdr (ts-ctrl-c-ms ts))) 1500))
+              (if (ts-key-prefix ts)
                   (begin
-                    (ts-ctrl-c-ms-set! ts #f)
+                    (ts-key-prefix-set! ts #f)
                     (tui-open-tree-panel! ts))
                   (when (let ((ss (ts-session ts)))
                           (and ss (or (not (null? (ss-tree-nodes ss)))
                                       (> (vector-length (ss-items-vec ss)) 0))))
-                    (ts-ctrl-c-ms-set! ts (cons 'esc (now-ms)))
+                    (ts-key-prefix-set! ts (cons 'esc (now-ms)))
                     (tui-flash! ts "esc again for tree" 1500))))))
           ((eq? key 'ctrl-l)
            (tui-open-models-panel! ts ""))
@@ -1546,7 +1556,7 @@
       (session-append-assistant! ss (sexp-ref res 'text) (sexp-ref res 'thinking) '()
                                  (sexp-ref res 'thinking-blocks)))
     (ts-steer-queue-set! ts (cdr queue))
-    (tui-send-user! ts ss (car queue))
+    (tui-send-queued! ts ss (car queue))
     (vector-set! sync 0 asst)
     (tui-append-item! ts asst)
     (vector-set! (ts-run ts) 5 (now-ms))))
@@ -1652,20 +1662,21 @@
            (when (eq? (car res) 'ok)
              (tui-flash! ts (string-append "logged in · " (if grok? "grok" (ls-provider ls))) 2200))))))
     (when (and (ts-retry ts) (not (ts-stream ts)) (>= now (cdr (ts-retry ts))))
-      (tui-start-llm-turn! ts))
+      (tui-start-llm-turn! ts (tui-active-settings ts)))
     ;; Active LLM stream
     (when (and (eq? (ts-phase ts) 'streaming) (ts-stream ts))
       (let* ((ps (ts-stream ts))
              (done? (prov-pump! ps)))
         (let ((ws (ps-ws ps)) (q (ts-steer-queue ts)))
           (when (and ws (not done?) (ws-id ws) (eq? (ws-state ws) 'ready)
-                     (pair? q) (string? (car q)) (not (ts-held-model ts))
+                     (pair? q) (vector? (car q))
+                     (equal? (vector-ref (car q) 1) (tui-active-settings ts))
                      (not (ss-budget (ts-session ts))) (null? (ps-tool-blocks ps))
                      (not (any (lambda (pill)
                                  (and (eq? (vector-ref pill 1) 'image)
-                                      (str-contains? (car q) (vector-ref pill 0))))
+                                      (str-contains? (vector-ref (car q) 0) (vector-ref pill 0))))
                                (ts-pills ts))))
-            (ws-steer! ps (tui-pills-expand ts (car q) 'model))))
+            (ws-steer! ps (tui-pills-expand ts (vector-ref (car q) 0) 'model))))
         (tui-flush-stream! ts ps now done?)
         (when done?
           (let* ((res (prov-stream-result ps))
@@ -1692,18 +1703,18 @@
                     (> (vector-length (ss-prev-items-vec ss)) 0))
                (ts-reverted-once?-set! ts #t)
                (tui-append-item! ts (vector 'notice (session-rollback-transcript! ss (cdr (assoc 'error res))) #t))
-               (tui-start-llm-turn! ts))
+               (tui-start-llm-turn! ts (tui-active-settings ts)))
               ;; refused as too long: start over from a pointer to the record, and ask again
               ((and (not (cdr (assoc 'ok? res)))
                     (oversize-refusal? (cdr (assoc 'status res)) (cdr (assoc 'error res)))
                     (tui-start-over-and-say! ts ss))
-               (tui-start-llm-turn! ts))
+               (tui-start-llm-turn! ts (tui-active-settings ts)))
               ((and (not (cdr (assoc 'ok? res)))
                     (thinking-refusal? (cdr (assoc 'status res)) (cdr (assoc 'error res)))
                     (session-drop-thinking! ss))
                => (lambda (note)
                     (tui-append-item! ts (vector 'notice note #f))
-                    (tui-start-llm-turn! ts)))
+                    (tui-start-llm-turn! ts (tui-active-settings ts))))
               ((not (cdr (assoc 'ok? res)))
                (tui-append-item! ts (vector 'notice (cdr (assoc 'error res)) #t))
                (ts-phase-set! ts 'idle)
@@ -1741,7 +1752,7 @@
                             (ts-followup-queue-set! ts (cdr (ts-followup-queue ts)))
                             (tui-run-end! ts #f)
                             (tui-send-queued! ts ss next-msg)
-                            (tui-start-llm-turn! ts)))
+                            (tui-start-llm-turn! ts (and (vector? next-msg) (vector-ref next-msg 1)))))
                          (else
                           (ts-phase-set! ts 'idle))))))))))))
     ;; Active shell tool job
@@ -1834,9 +1845,8 @@
           (define (first-frame!) (tui-render-frame! ts (tui-enter-alt-seq cfg)))
           (cond ((not r) #f)
                 ((eq? r 'pick) (tui-open-resume-picker! ts))
-                ((session-find r) => (lambda (dir) (tui-resume! ts dir first-frame!)))
-                ((string? r)
-                 (tui-append-item! ts (vector 'notice (string-append "No session matches `" r "`") #t))))
+                ((string? r) (tui-resume! ts r first-frame!))
+                ((session-find #t) => (lambda (dir) (tui-resume! ts dir first-frame!))))
           (for-each (lambda (p) (tui-append-item! ts (vector 'notice p #t))) *config-problems*)
           (unless (ts-prev-screen ts) (first-frame!)))
         ;; The thinking level needs the stops of the model, and those are a file

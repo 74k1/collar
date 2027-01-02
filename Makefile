@@ -76,9 +76,10 @@ bench: $(BUILD_DIR)/collar
 	bash tests/startup-bench.sh $(BUILD_DIR)/collar
 
 install: build
-	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/man/man1
-	install -m 0755 $(BUILD_DIR)/collar $(DESTDIR)$(PREFIX)/bin/collar
-	install -m 0755 $(BUILD_DIR)/collar-ws $(DESTDIR)$(PREFIX)/bin/collar-ws
+	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/libexec/collar $(DESTDIR)$(PREFIX)/share/man/man1
+	install -m 0755 $(BUILD_DIR)/collar $(DESTDIR)$(PREFIX)/libexec/collar/collar-core
+	ln -sf ../libexec/collar/collar-core $(DESTDIR)$(PREFIX)/bin/collar
+	install -m 0755 $(BUILD_DIR)/collar-ws $(DESTDIR)$(PREFIX)/libexec/collar/collar-ws
 	install -m 0644 man/collar.1 $(DESTDIR)$(PREFIX)/share/man/man1/collar.1
 
 clean:

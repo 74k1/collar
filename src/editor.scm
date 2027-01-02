@@ -772,9 +772,9 @@
     (tui-append-item! ts (vector 'user (str-trim (tui-pills-expand ts text 'display)) #f))
     (session-append-user! ss (tui-pills-expand ts text 'model) #t (tui-take-images! ts ss text) #t snap)))
 
-;; Only local strings can return to the editor. Command output is on screen already.
+;; Only local prompts can return to the editor. Command output is on screen already.
 (define (tui-send-queued! ts ss m)
-  (cond ((string? m) (tui-send-user! ts ss m))
+  (cond ((vector? m) (tui-send-user! ts ss (vector-ref m 0)))
         ((eq? (car m) 'rpc)
          (tui-take-up-edit! ts ss)
          (tui-append-item! ts (vector 'user (string-append "rpc · " (cdr m)) #f))

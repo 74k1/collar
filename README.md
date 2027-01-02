@@ -74,7 +74,7 @@ raw verifier counts, not an official [ranking](https://frontierharness.org/leade
 ## Build and test
 
 CHICKEN Scheme 5, no eggs. Requires `curl` at run time.
-On Linux, `collar-ws` uses libcurl with WebSocket support for live steering.
+On Linux, the private helper `libexec/collar/collar-ws` uses libcurl with WebSocket support for live steering.
 Without the helper, collar uses HTTPS and queues updates for the next request.
 
 ```sh

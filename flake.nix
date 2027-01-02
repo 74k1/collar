@@ -142,7 +142,7 @@
           collar-unit-tests = pkgs.runCommand "collar-unit-tests"
             {
               nativeBuildInputs = [
-                pkgs.chicken pkgs.gcc pkgs.gnumake pkgs.bash pkgs.curl pkgs.coreutils
+                pkgs.chicken pkgs.gcc pkgs.gnumake pkgs.bash pkgs.curl pkgs.coreutils pkgs.gitMinimal
               ];
             } ''
             export HOME="$TMPDIR"
@@ -151,7 +151,7 @@
             cd src
             # the tests run the binary of the package, which is newer than the sources just copied
             mkdir -p build
-            install -m 0755 ${core}/bin/collar-core build/collar
+            install -m 0755 ${core}/bin/collar build/collar
             make test \
               CSC="${pkgs.chicken}/bin/csc" \
               COLLAR_VERSION="${collarVersion}" \

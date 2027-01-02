@@ -237,7 +237,8 @@ static int run_smoke(char **argv) {
     /* Open tabbed /settings, verify tabs & background toggle, open spinner picker (row 4), close with Esc. */
     len = 0; buf[0] = '\0';
     write_all(master, "/settings\r");
-    if (!read_until(master, buf, 262144, &len, "background", 2000) || !strstr(buf, "Agent & Safety")) {
+    if (!read_until(master, buf, 262144, &len, "panel chrome", 2000) ||
+        !strstr(buf, "Agent & Safety") || !strstr(buf, "background")) {
         fprintf(stderr, "smoke FAIL: /settings did not render tabbed Appearance view\n");
         goto fail;
     }

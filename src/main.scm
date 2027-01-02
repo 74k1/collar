@@ -59,7 +59,7 @@ static void __attribute__((constructor)) collar_heap_reserve(void) {
     "      --spinner <name|random>, --label <text|random>, --no-nsfw\n"
     "  -v, --version\n"
     "  -h, --help\n\n"
-    "exit status: 0 answered, 1 failed.  See collar(1).\n")))
+    "exit status: 0 answered, 1 failed, 2 invalid arguments.  See collar(1).\n")))
 
 (define (collar-main args)
   (let ((cmd (and (pair? args) (car args))))
@@ -95,6 +95,13 @@ static void __attribute__((constructor)) collar_heap_reserve(void) {
               (prompt (cond ((and p piped) (string-append p "\n\n" piped))
                             (p p)
                             (else piped))))
+         ;; Resolve an explicit selector before entering raw mode.
+         (when (string? (cfg-resume cfg))
+           (let* ((which (cfg-resume cfg)) (dir (session-find which)))
+             (unless (string? dir)
+               (fprintf (current-error-port) "collar: ~A\n" (session-match-error dir which))
+               (exit 2))
+             (cfg-resume-set! cfg dir)))
          (if prompt
              (begin
                (for-each (lambda (p) (fprintf (current-error-port) "collar: ~a\n" p)) *config-problems*)

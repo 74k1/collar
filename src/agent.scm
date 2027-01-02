@@ -762,20 +762,26 @@
                           (directory root))
               (lambda (a b) (> (meta-int (cdr a) "updated" 0) (meta-int (cdr b) "updated" 0)))))))
 
-;; which: #t is the latest session of this directory; a string is an id, the tail of an id,
-;; a name, or an absolute --session directory. #f when there is none.
+;; An exact id takes precedence over names and suffixes. Bare -c is local to cwd.
 (define (session-find which)
-  (let ((all (sessions-list)) (cwd (current-directory)))
-    (cond
-      ((and (string? which) (absolute-pathname? which) (session-dir? which)) which)
-      (else
-       (let ((hit (find (if (string? which)
-                            (lambda (e)
-                              (let ((id (meta-str (cdr e) "id")) (nm (meta-str (cdr e) "name")))
-                                (or (string=? id which) (string=? nm which) (str-suffix? which id))))
-                            (lambda (e) (string=? (meta-str (cdr e) "cwd") cwd)))
-                        all)))
-         (and hit (car hit)))))))
+  (cond
+    ((not (string? which))
+     (let* ((cwd (current-directory))
+            (hit (find (lambda (e) (string=? (meta-str (cdr e) "cwd") cwd)) (sessions-list))))
+       (and hit (car hit))))
+    ((string=? which "") #f)
+    ((absolute-pathname? which) (and (session-dir? which) which))
+    (else
+     (let* ((all (sessions-list))
+            (exact (filter (lambda (e) (string=? (meta-str (cdr e) "id") which)) all))
+            (hits (if (pair? exact) exact
+                      (filter (lambda (e) (or (string=? (meta-str (cdr e) "name") which)
+                                             (str-suffix? which (meta-str (cdr e) "id")))) all))))
+       (cond ((null? hits) #f) ((pair? (cdr hits)) 'ambiguous) (else (caar hits)))))))
+
+(define (session-match-error hit which)
+  (string-append (if (eq? hit 'ambiguous) "ambiguous session: " "no session matches ")
+                 (display-safe-text which)))
 
 ;; Open a stored session with the provider, model and base URL it last ran, unless the
 ;; command line named one. If the wire format changed since (another provider), the
@@ -1413,7 +1419,7 @@
           (ss-name-set! ss name)
           (session-write-meta! ss))))))
 
-;; What every command of a session sees. The directory of this binary leads PATH, so
+;; The public bin directory, not libexec/collar, leads PATH, so
 ;; `collar bg` and the other commands use this binary.
 ;; Strips collar's own API keys from child shells, sets non-interactive editor/pager
 ;; defaults (children have no controlling TTY), injects session secrets (from
@@ -1422,6 +1428,9 @@
 ;; `collar bg` job wake the session when it ends. Every other shell has it unset.
 (define (session-child-env ss #!optional (cfg #f) (wake? #f))
   (let* ((self (self-exe-path))
+         (dir (or (pathname-directory self) "."))
+         (bin (if (equal? (pathname-strip-directory self) "collar-core")
+                  (normalize-pathname (make-pathname dir "../../bin")) dir))
          (api-vars (if cfg
                        (cfg-api-env-names cfg)
                        '("ANTHROPIC_API_KEY" "GEMINI_API_KEY" "OPENAI_API_KEY" "OPENROUTER_API_KEY" "COLLAR_API_KEY")))
@@ -1458,7 +1467,7 @@
        ("COLLAR_JOBS"         . ,(jobs-dir))
        ("COLLAR_COST_FILE"    . ,cost-path)
        ("COLLAR_BIN"          . ,self)
-       ("PATH"                . ,(string-append (or (pathname-directory self) ".") ":"
+       ("PATH"                . ,(string-append bin ":"
                                                 (or (get-environment-variable "PATH") "")))))))
 
 ;;; ---------------------------------------------------------------------------
@@ -1492,7 +1501,7 @@
 (define (agent-run-headless! cfg prompt)
   (let* ((ephemeral? (and (cfg-ephemeral? cfg) (not (cfg-session-dir cfg)) (not (cfg-resume cfg))))
          (asked (cfg-thinking cfg))
-         (dir (and (cfg-resume cfg) (session-find (cfg-resume cfg))))
+         (dir (and (cfg-resume cfg) (if (string? (cfg-resume cfg)) (cfg-resume cfg) (session-find #t))))
          (ss (cond ((and dir (session-load! cfg dir #f)))
                    ((string? (cfg-resume cfg))
                     (fprintf (current-error-port) "collar: no session matches ~a\n" (cfg-resume cfg))

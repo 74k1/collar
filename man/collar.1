@@ -1,4 +1,4 @@
-.Dd December 27, 2026
+.Dd January 2, 2027
 .Dt COLLAR 1
 .Os
 .Sh NAME
@@ -146,6 +146,7 @@ If there is none, a new one starts.
 .Ar id
 is a session id, the tail of one, a session name, or the absolute path to a
 session directory.
+An exact id takes precedence. Otherwise the match must be unique.
 The session runs with the provider and model it last ran, and with the base URL
 if one was given, unless
 .Fl -provider ,
@@ -679,6 +680,14 @@ the update goes with the next request.
 A running command finishes first. Commands that have not started are skipped.
 .It Alt+Enter
 Queue the message for when the run is over.
+Both Enter and Alt+Enter keep the provider, model and thinking level selected
+when you queue each prompt. A change of settings starts a separate request.
+.It Ctrl+X Ctrl+S
+Send the prompt now. Stop the current response and skip commands that
+have not started. A running command continues in the background with its
+original timeout. Its output follows the current run or, if idle, goes
+into the conversation for the next prompt. Leaving the session stops it.
+If both shell slots are busy, the prompt stays in the editor.
 .It Up
 In an empty prompt: take queued messages back, except while a live update is pending.
 With none queued: the messages of this session, along the current branch of its tree.
@@ -976,11 +985,14 @@ When a turn has a saved snapshot, Enter offers
 .Cm Conversation only
 (default; files on disk unchanged, next prompt notifies the model) or
 .Cm Conversation and files
-(snapshots the current working tree first as a recoverable branch tip, then
-restores only the paths that changed, leaving
-.Pa .git ,
-.Pa .jj ,
-and gitignored files untouched).
+(preview the files to delete or restore).
+Use PgUp and PgDn to scroll. Cancel is the default.
+If the working tree changed, check the new preview and confirm again.
+On success, the previous files are available on the old branch.
+If the file update fails, the conversation stays in place and
+.Nm
+tries to restore the previous files. If rollback fails, it reports the
+snapshot directory and tree id.
 .It /name Op Ar text
 Name this session, or print its id and name.
 .It /clear , /new
@@ -1756,6 +1768,7 @@ A job that ended more than a week ago is removed when the next one starts.
 .Sh EXIT STATUS
 .Nm
 exits 0 when the model answered and 1 when the run failed.
+An unknown or ambiguous session selector exits with status 2.
 On INT, TERM or HUP, a headless run stops the active request or command
 and exits with 128 plus the signal number.
 With
@@ -1898,8 +1911,8 @@ Further calls to that endpoint omit it until exit.
 The provider may then omit token counts and cost.
 .Pp
 On Linux, the interactive client uses
-.Pa collar-ws
-beside the main executable for live steering, once per request.
+.Pa libexec/collar/collar-ws
+for live steering, once per request.
 The helper uses libcurl with WebSocket support.
 If the helper is absent or the upgrade is unsupported, the client uses HTTPS.
 On other systems, the client uses HTTPS without starting the helper.

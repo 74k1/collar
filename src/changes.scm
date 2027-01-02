@@ -182,73 +182,35 @@
                                    (string=? seg ".git") (string=? seg ".jj")))
                  (string-split p "/" #t)))))
 
-;; Remove empty parent directories strictly below `root` after deleting `rel-path`.
-(define (vcs-prune-empty-parents! root rel-path)
-  (let ((norm-root (normalize-pathname root)))
-    (let loop ((dir (pathname-directory (make-pathname norm-root rel-path))))
-      (when (and dir
-                 (not (string=? (normalize-pathname dir) norm-root))
-                 (str-prefix? (string-append norm-root "/") (string-append (normalize-pathname dir) "/")))
-        (when (handle-exceptions _ #f (begin (delete-directory dir) #t))
-          (loop (pathname-directory dir)))))))
-
 ;; Parse `git diff --no-renames --name-status -z cur target` into (cons to-delete to-checkout),
 ;; or #f if any path fails safety validation.
 (define (vcs-parse-restore-diff out)
   (let loop ((fields (vcs-split-nul out)) (del '()) (chk '()))
     (cond
       ((null? fields) (cons (reverse del) (reverse chk)))
-      ((string=? (car fields) "") (loop (cdr fields) del chk))
-      ((null? (cdr fields)) #f)
-      (else
-       (let ((st (car fields))
-             (path (cadr fields)))
-         (if (not (vcs-safe-rel-path? path))
-             #f
-             (if (char=? (string-ref st 0) #\D)
-                 (loop (cddr fields) (cons path del) chk)
-                 (loop (cddr fields) del (cons path chk)))))))))
+      ((or (null? (cdr fields)) (not (vcs-safe-rel-path? (cadr fields)))) #f)
+      ((equal? (car fields) "D") (loop (cddr fields) (cons (cadr fields) del) chk))
+      ((member (car fields) '("A" "M" "T")) (loop (cddr fields) del (cons (cadr fields) chk)))
+      (else #f))))
 
-;; Restore the working tree from `cur-tree` to `target-tree` using only the read-only overlay.
-;; Touches only paths that differ between the two trees: never touches .git/, .jj/, or gitignored files.
-;; Returns (cons deleted-count restored-count), or #f on error.
-(define (vcs-restore-tree! vcs snap-dir cur-tree target-tree)
-  (and (vector? vcs)
-       (vcs-id? cur-tree)
-       (vcs-id? target-tree)
-       (if (string=? cur-tree target-tree)
-           (cons 0 0)
-           (let* ((diff-cmd (string-append
-                             (vcs-overlay-prelude vcs snap-dir)
-                             "git --no-pager diff --no-ext-diff --no-renames --name-status -z "
-                             cur-tree " " target-tree " 2>/dev/null"))
-                  (dres (vcs-run-cmd diff-cmd 10))
-                  (parsed (and (car dres) (vcs-parse-restore-diff (cdr dres)))))
-             (and parsed
-                  (let* ((root (vcs-root vcs))
-                         (to-del (car parsed))
-                         (to-chk (cdr parsed)))
-                    (for-each (lambda (rel)
-                                (let ((full (make-pathname root rel)))
-                                  (handle-exceptions _ #f (delete-file* full))
-                                  (vcs-prune-empty-parents! root rel)))
-                              to-del)
-                    (if (null? to-chk)
-                        (cons (length to-del) 0)
-                        (let ((rt (vcs-run-cmd
-                                   (string-append (vcs-overlay-prelude vcs snap-dir)
-                                                  "git read-tree " target-tree " 2>/dev/null")
-                                   10)))
-                          (and (car rt)
-                               (let batch ((xs to-chk))
-                                 (if (null? xs)
-                                     (cons (length to-del) (length to-chk))
-                                     (let* ((chunk (if (> (length xs) 128) (take xs 128) xs))
-                                            (rest  (if (> (length xs) 128) (drop xs 128) '()))
-                                            (cmd (string-append
-                                                  (vcs-overlay-prelude vcs snap-dir)
-                                                  "git checkout-index -f -- "
-                                                  (str-join (map shell-word chunk) " ")
-                                                  " 2>/dev/null"))
-                                            (cr (vcs-run-cmd cmd 10)))
-                                       (and (car cr) (batch rest))))))))))))))
+(define (vcs-restore-plan vcs snap-dir before target)
+  (and (vcs-id? before) (vcs-id? target)
+       (let ((res (vcs-run-cmd
+                   (string-append (vcs-overlay-prelude vcs snap-dir)
+                                  "git diff --no-ext-diff --no-renames --name-status -z " before " " target) 10)))
+         (and (car res) (vcs-parse-restore-diff (cdr res))))))
+
+;; The preview validates both trees. Git can report success after a checkout
+;; error. Refresh the private index from disk before the reverse merge so Git
+;; refuses to overwrite a file that matches neither tree.
+(define (vcs-restore-tree! vcs snap-dir before target)
+  (define (update from to)
+    (car (vcs-run-cmd (string-append (vcs-overlay-prelude vcs snap-dir)
+                                    "git read-tree -m -u " from " " to) 10)))
+  (let* ((ok? (update before target))
+         (actual (vcs-capture-snapshot vcs snap-dir)))
+    (cond ((and ok? (equal? actual target)) 'ok)
+          ((equal? actual before) 'failed)
+          ((and actual (update target before)
+                (equal? before (vcs-capture-snapshot vcs snap-dir))) 'failed)
+          (else 'rollback-failed))))

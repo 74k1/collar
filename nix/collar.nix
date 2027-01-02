@@ -40,11 +40,7 @@ stdenv.mkDerivation {
 
   installPhase = ''
     runHook preInstall
-    mkdir -p "$out/bin"
-    install -m 0755 build/collar "$out/bin/collar-core"
-    install -m 0755 build/collar-ws "$out/bin/collar-ws"
-    ln -s collar-core "$out/bin/collar"
-    install -Dm 0644 man/collar.1 "$out/share/man/man1/collar.1"
+    make install PREFIX="$out"
     runHook postInstall
   '';
 
