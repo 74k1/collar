@@ -62,6 +62,15 @@ without opening the microphone. Shuffle picks once per recording.
 
 Medians on a _low-end_ Linux device.
 
+## FrontierHarness
+
+With DeepSeek-V4.1-Flash-1214, two builds of Collar each passed
+**[44 of 58 tasks](assets/frontierharness.tsv) (75.9%)**. The highest count
+among the [22 published configurations](https://frontierharness.org/api/live)
+was 42 on the same tasks (KimiCode and Oh My Pi). We ran each task once per
+build on Baseten via OpenRouter. The published runs used MiniMax. These are
+raw verifier counts, not an official [ranking](https://frontierharness.org/leaderboard/v1.1/deepseek-v4.1-flash-1214/).
+
 ## Build and test
 
 CHICKEN Scheme 5, no eggs. Requires `curl` at run time.
